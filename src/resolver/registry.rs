@@ -1,0 +1,494 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::{Component, Path, PathBuf};
+
+use super::versions::{Interval, Release};
+use super::{Edge, Package, PackageVersions};
+use serde::{Deserialize, de::DeserializeOwned};
+
+const GENERAL: &str = "23338594-aafe-5451-b93e-139f81909106";
+pub(super) const JULIA: &str = "1222c4b2-2114-5bfd-aeef-88e4692bbb3e";
+
+fn parse<T: DeserializeOwned>(data: &[u8], path: &Path) -> io::Result<T> {
+    toml::from_slice(data).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
+}
+
+fn relative(path: &Path) -> io::Result<&Path> {
+    if path
+        .components()
+        .all(|p| matches!(p, Component::CurDir | Component::Normal(_)))
+    {
+        Ok(path)
+    } else {
+        Err(io::Error::other(format!(
+            "expected relative registry path: {}",
+            path.display()
+        )))
+    }
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    name: String,
+    path: PathBuf,
+}
+#[derive(Deserialize)]
+struct Index {
+    name: String,
+    uuid: String,
+    packages: BTreeMap<String, Entry>,
+}
+#[derive(Deserialize)]
+struct Descriptor {
+    uuid: String,
+    path: PathBuf,
+}
+
+enum Files {
+    Directory(PathBuf),
+    Archive(HashMap<PathBuf, Vec<u8>>),
+}
+
+impl Files {
+    fn open(path: &Path) -> io::Result<Self> {
+        if path.is_dir() {
+            return Ok(Self::Directory(path.into()));
+        }
+        let archive = if path.extension().is_some_and(|e| e == "toml") {
+            let desc: Descriptor = parse(&fs::read(path)?, path)?;
+            path.with_file_name(relative(&desc.path)?)
+        } else {
+            path.into()
+        };
+        let mut input = BufReader::new(File::open(&archive)?);
+        let header = input.fill_buf()?;
+        let reader: Box<dyn Read> = if header.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            Box::new(zstd::stream::read::Decoder::with_buffer(input)?)
+        } else if header.starts_with(&[0x1f, 0x8b]) {
+            Box::new(flate2::read::MultiGzDecoder::new(input))
+        } else {
+            Box::new(input)
+        };
+        let mut files = HashMap::new();
+        for entry in tar::Archive::new(reader).entries()? {
+            let mut entry = entry?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let path = entry.path()?.into_owned();
+            if path.extension().is_some_and(|e| e == "toml") {
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes)?;
+                files.insert(
+                    relative(&path)?
+                        .components()
+                        .filter_map(|c| match c {
+                            Component::Normal(s) => Some(s),
+                            _ => None,
+                        })
+                        .collect(),
+                    bytes,
+                );
+            }
+        }
+        Ok(Self::Archive(files))
+    }
+
+    fn read<T: DeserializeOwned>(&self, path: &Path) -> io::Result<T> {
+        let path = relative(path)?;
+        match self {
+            Self::Directory(dir) => parse(&fs::read(dir.join(path))?, &dir.join(path)),
+            Self::Archive(files) => parse(
+                files.get(path).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("missing {}", path.display()),
+                    )
+                })?,
+                path,
+            ),
+        }
+    }
+
+    fn table<T: DeserializeOwned + Default>(&self, dir: &Path, file: &str) -> io::Result<T> {
+        match self.read(&dir.join(file)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+            other => other,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Builtin {
+    pub(super) name: String,
+    pub(super) version: String,
+    pub(super) directory: PathBuf,
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Requirement {
+    pub uuid: String,
+    pub spec: Vec<String>,
+    pub optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Specs {
+    One(String),
+    Many(Vec<String>),
+}
+impl Specs {
+    fn list(&self) -> Vec<String> {
+        match self {
+            Self::One(s) => vec![s.clone()],
+            Self::Many(v) => v.clone(),
+        }
+    }
+}
+
+type Blocks<T> = Vec<(Interval, BTreeMap<String, T>)>;
+fn blocks<T: DeserializeOwned>(files: &Files, dir: &Path, file: &str) -> io::Result<Blocks<T>> {
+    let data: BTreeMap<String, BTreeMap<String, T>> = files.table(dir, file)?;
+    data.into_iter()
+        .map(|(key, values)| Ok((Interval::parse(&key)?, values)))
+        .collect()
+}
+
+struct Rules {
+    deps: Blocks<String>,
+    weak: Blocks<String>,
+    compat: Blocks<Specs>,
+    weak_compat: Blocks<Specs>,
+    names: HashMap<String, String>,
+}
+impl Rules {
+    fn read(files: &Files, dir: &Path) -> io::Result<Self> {
+        let deps: Blocks<String> = blocks(files, dir, "Deps.toml")?;
+        let weak: Blocks<String> = blocks(files, dir, "WeakDeps.toml")?;
+        let mut names: HashMap<_, _> = deps
+            .iter()
+            .chain(&weak)
+            .flat_map(|(_, entries)| {
+                entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_ascii_lowercase()))
+            })
+            .collect();
+        names.insert("julia".into(), JULIA.into());
+        Ok(Self {
+            deps,
+            weak,
+            names,
+            compat: blocks(files, dir, "Compat.toml")?,
+            weak_compat: blocks(files, dir, "WeakCompat.toml")?,
+        })
+    }
+
+    fn for_version(&self, version: &Release, legacy_compat: bool) -> io::Result<Vec<Requirement>> {
+        let mut selected = BTreeMap::from([(JULIA.to_string(), (false, vec!["*".into()]))]);
+        for (table, weak) in [(&self.deps, false), (&self.weak, true)] {
+            for (_, entries) in table.iter().filter(|(range, _)| range.contains(version)) {
+                for uuid in entries.values() {
+                    selected.insert(uuid.to_ascii_lowercase(), (weak, vec!["*".into()]));
+                }
+            }
+        }
+        for (table, weak) in [(&self.compat, false), (&self.weak_compat, true)] {
+            for (_, entries) in table.iter().filter(|(range, _)| range.contains(version)) {
+                for (name, spec) in entries {
+                    if legacy_compat {
+                        // Older Pkg joins each compat table only to active dependencies of the same kind.
+                        let active = self.names.get(name).and_then(|uuid| selected.get_mut(uuid));
+                        if let Some((optional, target)) = active
+                            && *optional == weak
+                        {
+                            *target = spec.list();
+                        }
+                        continue;
+                    }
+                    let uuid = self.names.get(name).ok_or_else(|| {
+                        io::Error::other(format!("unknown dependency {name} in registry compat"))
+                    })?;
+                    selected.entry(uuid.clone()).or_default().1 = spec.list();
+                }
+            }
+        }
+        Ok(selected
+            .into_iter()
+            .map(|(uuid, (optional, spec))| Requirement {
+                uuid,
+                optional,
+                spec,
+            })
+            .collect())
+    }
+}
+
+pub(super) struct Registry {
+    files: Files,
+    index: Index,
+    builtins: HashMap<String, Builtin>,
+    runtime: String,
+    legacy_compat: bool,
+    releases: HashMap<String, Vec<Release>>,
+    rules: HashMap<String, Rules>,
+}
+
+impl Registry {
+    pub fn open(
+        explicit: Option<&Path>,
+        depots: &[PathBuf],
+        packed: bool,
+        legacy_compat: bool,
+        builtins: HashMap<String, Builtin>,
+        runtime: String,
+    ) -> io::Result<Self> {
+        let (files, mut index) = if let Some(path) = explicit {
+            let files = Files::open(path)?;
+            let index: Index = files.read(Path::new("Registry.toml"))?;
+            (files, index)
+        } else {
+            Self::general(depots, packed)?
+        };
+        index.packages = index
+            .packages
+            .into_iter()
+            .map(|(id, e)| (id.to_ascii_lowercase(), e))
+            .collect();
+        Ok(Self {
+            files,
+            index,
+            builtins,
+            runtime,
+            legacy_compat,
+            releases: HashMap::new(),
+            rules: HashMap::new(),
+        })
+    }
+
+    fn general(depots: &[PathBuf], packed: bool) -> io::Result<(Files, Index)> {
+        for depot in depots {
+            let directory = depot.join("registries");
+            if !directory.is_dir() {
+                continue;
+            }
+            let mut paths = fs::read_dir(directory)?
+                .map(|e| e.map(|e| e.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            paths.sort();
+            for path in paths {
+                if path.is_dir() && path.join("Registry.toml").is_file() {
+                    if packed && path.with_extension("toml").is_file() {
+                        continue;
+                    }
+                } else if packed && path.extension().is_some_and(|e| e == "toml") {
+                    let Ok(desc) = parse::<Descriptor>(&fs::read(&path)?, &path) else {
+                        continue;
+                    };
+                    if !desc.uuid.eq_ignore_ascii_case(GENERAL) {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+                let files = Files::open(&path)?;
+                let index: Index = files.read(Path::new("Registry.toml"))?;
+                if index.uuid.eq_ignore_ascii_case(GENERAL) {
+                    return Ok((files, index));
+                }
+            }
+        }
+        Err(io::Error::other(
+            "General is unavailable in the selected depots; pass --registry with a local snapshot",
+        ))
+    }
+
+    pub fn builtins(&self) -> &HashMap<String, Builtin> {
+        &self.builtins
+    }
+
+    pub fn name(&self) -> &str {
+        &self.index.name
+    }
+
+    pub fn find_name(&self, name: &str) -> io::Result<String> {
+        let mut ids = self.index.packages.iter().filter(|(_, e)| e.name == name);
+        let (id, _) = ids.next().ok_or_else(|| {
+            io::Error::other(format!("package {name} is missing from {}", self.name()))
+        })?;
+        if ids.next().is_some() {
+            return Err(io::Error::other(format!(
+                "package name {name} is ambiguous in {}",
+                self.name()
+            )));
+        }
+        Ok(id.clone())
+    }
+
+    fn package_name(&self, uuid: &str) -> Option<&str> {
+        if uuid == JULIA {
+            Some("Julia")
+        } else if let Some(b) = self.builtins.get(uuid) {
+            Some(&b.name)
+        } else {
+            self.index.packages.get(uuid).map(|e| e.name.as_str())
+        }
+    }
+
+    fn releases(&mut self, id: &str) -> io::Result<&[Release]> {
+        if !self.releases.contains_key(id) {
+            let mut versions = if id == JULIA {
+                vec![Release::parse(&self.runtime)?]
+            } else if let Some(b) = self.builtins.get(id) {
+                vec![Release::parse(&b.version)?]
+            } else {
+                #[derive(Deserialize)]
+                struct Info {
+                    #[serde(default)]
+                    yanked: bool,
+                    #[serde(rename = "git-tree-sha1")]
+                    tree: String,
+                }
+                let entry = self
+                    .index
+                    .packages
+                    .get(id)
+                    .ok_or_else(|| io::Error::other(format!("unknown registry UUID {id}")))?;
+                #[derive(Deserialize)]
+                struct PackageHeader {
+                    name: String,
+                }
+                let package: PackageHeader = self.files.read(&entry.path.join("Package.toml"))?;
+                if package.name != entry.name {
+                    return Err(io::Error::other(format!(
+                        "package name mismatch at {}",
+                        entry.path.display()
+                    )));
+                }
+                let data: BTreeMap<String, Info> =
+                    self.files.table(&entry.path, "Versions.toml")?;
+                let mut releases = Vec::with_capacity(data.len());
+                for (s, info) in data {
+                    if info.tree.len() != 40 || !info.tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(io::Error::other(format!(
+                            "invalid git-tree-sha1 for {} {s}",
+                            entry.name
+                        )));
+                    }
+                    let release = Release::parse(&s)?;
+                    if !info.yanked {
+                        releases.push(release);
+                    }
+                }
+                releases
+            };
+            versions.sort();
+            versions.dedup();
+            self.releases.insert(id.into(), versions);
+        }
+        Ok(&self.releases[id])
+    }
+
+    pub fn versions(&mut self, id: &str) -> io::Result<PackageVersions> {
+        Ok(PackageVersions {
+            builtin: id == JULIA || self.builtins.contains_key(id),
+            versions: self.releases(id)?.iter().map(ToString::to_string).collect(),
+        })
+    }
+
+    pub fn dependencies(&mut self, id: &str, ordinal: usize) -> io::Result<Vec<Edge>> {
+        let reqs = if id == JULIA {
+            vec![]
+        } else if let Some(b) = self.builtins.get(id) {
+            #[derive(Deserialize)]
+            struct ProjectDeps {
+                #[serde(default)]
+                deps: BTreeMap<String, String>,
+                #[serde(default)]
+                weakdeps: BTreeMap<String, String>,
+            }
+            let path = ["JuliaProject.toml", "Project.toml"]
+                .map(|p| b.directory.join(p))
+                .into_iter()
+                .find(|p| p.is_file())
+                .ok_or_else(|| {
+                    io::Error::other(format!("missing stdlib project for {}", b.name))
+                })?;
+            let p: ProjectDeps = parse(&fs::read(&path)?, &path)?;
+            p.deps
+                .iter()
+                .filter(|(name, id)| p.weakdeps.get(*name) != Some(*id))
+                .map(|(_, v)| (v, false))
+                .chain(p.weakdeps.values().map(|v| (v, true)))
+                .map(|(uuid, optional)| Requirement {
+                    uuid: uuid.to_ascii_lowercase(),
+                    optional,
+                    spec: vec!["*".into()],
+                })
+                .collect()
+        } else {
+            let version = self.releases(id)?[ordinal - 1].clone();
+            if !self.rules.contains_key(id) {
+                let rules = Rules::read(&self.files, &self.index.packages[id].path)?;
+                self.rules.insert(id.into(), rules);
+            }
+            self.rules[id].for_version(&version, self.legacy_compat)?
+        };
+        self.encode(reqs)
+    }
+
+    pub fn encode(&mut self, reqs: Vec<Requirement>) -> io::Result<Vec<Edge>> {
+        let mut groups: BTreeMap<String, Vec<Requirement>> = BTreeMap::new();
+        for req in reqs {
+            groups.entry(req.uuid.clone()).or_default().push(req);
+        }
+        let mut result = Vec::new();
+        for (uuid, group) in groups {
+            let optional = group.iter().all(|r| r.optional);
+            let Some(name) = self.package_name(&uuid).map(str::to_owned) else {
+                if optional {
+                    continue;
+                }
+                return Err(io::Error::other(format!(
+                    "dependency {uuid} is outside the selected registry {}",
+                    self.name()
+                )));
+            };
+            let specs = group
+                .iter()
+                .map(|r| {
+                    r.spec
+                        .iter()
+                        .map(|s| Interval::parse(s))
+                        .collect::<io::Result<Vec<_>>>()
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            let compat = group
+                .iter()
+                .map(|r| r.spec.join(", "))
+                .collect::<Vec<_>>()
+                .join(" & ");
+            let mut ranges: Vec<[usize; 2]> = Vec::new();
+            for (i, v) in self.releases(&uuid)?.iter().enumerate() {
+                if specs.iter().all(|spec| spec.iter().any(|r| r.contains(v))) {
+                    if let Some(last) = ranges.last_mut()
+                        && last[1] == i
+                    {
+                        last[1] = i + 1;
+                    } else {
+                        ranges.push([i + 1, i + 1]);
+                    }
+                }
+            }
+            result.push(Edge {
+                package: Package { uuid, name },
+                optional,
+                ranges,
+                compat,
+            });
+        }
+        Ok(result)
+    }
+}

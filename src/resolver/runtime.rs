@@ -1,0 +1,344 @@
+use super::environment::{project_file, read_toml};
+use super::registry::Builtin;
+use super::versions::Release;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+fn executable(command: &Path) -> io::Result<PathBuf> {
+    if command.is_absolute() || command.components().count() > 1 {
+        return command.canonicalize();
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    for dir in env::split_paths(&path) {
+        let candidate = dir.join(command);
+        if candidate.is_file() {
+            return candidate.canonicalize();
+        }
+        #[cfg(windows)]
+        if candidate.with_extension("exe").is_file() {
+            return candidate.with_extension("exe").canonicalize();
+        }
+    }
+    Err(io::Error::other(format!(
+        "cannot locate Julia executable {}",
+        command.display()
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Installation {
+    path: PathBuf,
+    binary_path: Option<PathBuf>,
+}
+impl Installation {
+    fn binary(&self, root: &Path) -> PathBuf {
+        if let Some(p) = &self.binary_path {
+            return root.join(p);
+        }
+        let path = root.join(&self.path);
+        let bundle = path.join("Contents/Resources/julia/bin/julia");
+        if bundle.is_file() {
+            return bundle;
+        }
+        path.join("bin")
+            .join(format!("julia{}", env::consts::EXE_SUFFIX))
+    }
+}
+#[derive(Deserialize)]
+#[serde(untagged, rename_all_fields = "PascalCase")]
+enum Channel {
+    Linked {
+        command: PathBuf,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    Alias {
+        target: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    Direct(Installation),
+    System {
+        version: String,
+    },
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Override {
+    path: PathBuf,
+    channel: String,
+}
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct Settings {
+    manifest_version_detect: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Config {
+    default: Option<String>,
+    installed_versions: HashMap<String, Installation>,
+    installed_channels: HashMap<String, Channel>,
+    #[serde(default)]
+    overrides: Vec<Override>,
+    #[serde(default)]
+    settings: Settings,
+}
+
+// Juliaup's opt-in manifest detection consults the explicit manifest first,
+// then the highest versioned manifest, then the ordinary manifest.
+fn manifest_runtime(project: &Path) -> io::Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct ProjectHint {
+        manifest: Option<PathBuf>,
+    }
+    #[derive(Deserialize)]
+    struct ManifestHint {
+        julia_version: Option<String>,
+    }
+    let Some(file) = project_file(project) else {
+        return Ok(None);
+    };
+    let hint: ProjectHint = read_toml(&file)?;
+    let mut manifest = hint
+        .manifest
+        .map(|p| project.join(p))
+        .filter(|p| p.is_file());
+    if manifest.is_none() {
+        let mut choices = Vec::new();
+        for entry in fs::read_dir(project)? {
+            let path = entry?.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .and_then(|n| n.strip_suffix(".toml"))
+            else {
+                continue;
+            };
+            for prefix in ["Manifest-v", "JuliaManifest-v"] {
+                if let Some(v) = name.strip_prefix(prefix)
+                    && let Ok(version) = Release::parse(v)
+                    && path.is_file()
+                {
+                    choices.push((version, prefix == "JuliaManifest-v", path.clone()));
+                }
+            }
+        }
+        manifest = choices.into_iter().max().map(|(_, _, path)| path);
+    }
+    let path = manifest.or_else(|| {
+        ["JuliaManifest.toml", "Manifest.toml"]
+            .into_iter()
+            .map(|n| project.join(n))
+            .find(|p| p.is_file())
+    });
+    path.map(|p| read_toml::<ManifestHint>(&p))
+        .transpose()
+        .map(|v| v.and_then(|m| m.julia_version))
+}
+
+fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf> {
+    let depot = match env::var("JULIAUP_DEPOT_PATH") {
+        Ok(s) if !s.trim().is_empty() => {
+            let p = PathBuf::from(s.trim());
+            if !p.is_absolute() {
+                return Err(io::Error::other("JULIAUP_DEPOT_PATH must be absolute"));
+            }
+            p
+        }
+        _ => home()?.join(".julia"),
+    };
+    let root = depot.join("juliaup");
+    let config_path = root.join("juliaup.json");
+    let data = fs::read(&config_path)
+        .map_err(|e| io::Error::other(format!("{}: {e}", config_path.display())))?;
+    let config: Config = serde_json::from_slice(&data).map_err(io::Error::other)?;
+    let cwd = env::current_dir()?.canonicalize()?;
+    let env_channel = env::var("JULIAUP_CHANNEL").ok();
+    let channel = requested.or(env_channel.as_deref()).or_else(|| {
+        config
+            .overrides
+            .iter()
+            .filter(|r| cwd.starts_with(&r.path))
+            .max_by_key(|r| r.path.components().count())
+            .map(|r| r.channel.as_str())
+    });
+    let auto = if channel.is_none() && config.settings.manifest_version_detect {
+        manifest_runtime(project)?
+    } else {
+        None
+    };
+    if let Some(version) = &auto
+        && !config.installed_channels.contains_key(version)
+    {
+        return Err(io::Error::other(format!(
+            "manifest requests Julia {version}; select an installed channel with --channel or a distribution with --julia"
+        )));
+    }
+    let mut name = channel
+        .or(auto.as_deref())
+        .or(config.default.as_deref())
+        .ok_or_else(|| io::Error::other("no default Juliaup channel"))?;
+    let mut seen = HashSet::new();
+    loop {
+        if !seen.insert(name) {
+            return Err(io::Error::other("cycle in Juliaup channel aliases"));
+        }
+        match config.installed_channels.get(name) {
+            Some(Channel::System { version }) => {
+                return config
+                    .installed_versions
+                    .get(version)
+                    .map(|v| v.binary(&root))
+                    .ok_or_else(|| {
+                        io::Error::other(format!("missing Juliaup installation {version}"))
+                    });
+            }
+            Some(Channel::Direct(install)) => return Ok(install.binary(&root)),
+            Some(Channel::Linked { command, args }) if args.is_empty() => {
+                return executable(command);
+            }
+            Some(Channel::Alias { target, args }) if args.is_empty() => name = target,
+            Some(_) => {
+                return Err(io::Error::other(
+                    "Juliaup channel supplies extra launch arguments; specify its runtime with --julia /path/to/bin/julia",
+                ));
+            }
+            None => {
+                return Err(io::Error::other(format!(
+                    "Juliaup channel {name} is not installed"
+                )));
+            }
+        }
+    }
+}
+
+fn home() -> io::Result<PathBuf> {
+    env::home_dir().ok_or_else(|| io::Error::other("cannot locate home directory"))
+}
+
+pub(super) struct Runtime {
+    pub version: Release,
+    pub stdlibs: HashMap<String, Builtin>,
+    pub depots: Vec<PathBuf>,
+}
+
+impl Runtime {
+    pub fn read(
+        project: &Path,
+        command: &OsStr,
+        channel: Option<&str>,
+        depot_path: Option<&OsStr>,
+    ) -> io::Result<Self> {
+        let mut binary = executable(Path::new(command))?;
+        if binary.file_stem() == Some(OsStr::new("julialauncher"))
+            || (binary
+                .with_file_name(format!("juliaup{}", env::consts::EXE_SUFFIX))
+                .is_file()
+                && !binary
+                    .parent()
+                    .and_then(Path::parent)
+                    .is_some_and(|p| p.join("include/julia/julia_version.h").is_file()))
+        {
+            binary = juliaup_binary(channel, project)?.canonicalize()?;
+        } else if channel.is_some() {
+            return Err(io::Error::other("--channel requires a Juliaup launcher"));
+        }
+        let root = binary
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("invalid Julia binary path"))?;
+        let header = root.join("include/julia/julia_version.h");
+        let contents = fs::read_to_string(&header).map_err(|e| {
+            io::Error::other(format!(
+                "read {}: {e}; pass --julia pointing to a Julia installation's bin/julia",
+                header.display()
+            ))
+        })?;
+        let version = contents
+            .lines()
+            .find_map(|l| l.strip_prefix("#define JULIA_VERSION_STRING "))
+            .ok_or_else(|| io::Error::other("missing JULIA_VERSION_STRING"))?;
+        let version = Release::parse(version.trim().trim_matches('"'))?;
+        let [major, minor, _] = version.core;
+        let stdlib_dir = root.join(format!("share/julia/stdlib/v{major}.{minor}"));
+        let mut stdlibs = HashMap::new();
+        for entry in fs::read_dir(&stdlib_dir)? {
+            let directory = entry?.path();
+            let Some(file) = project_file(&directory) else {
+                continue;
+            };
+            let name = directory
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if name == "DelimitedFiles" || (name == "Statistics" && version.core >= [1, 11, 0]) {
+                continue;
+            }
+            #[derive(Deserialize)]
+            struct Header {
+                uuid: Option<Uuid>,
+                version: Option<String>,
+            }
+            let h: Header = read_toml(&file)?;
+            if let Some(id) = h.uuid {
+                let v = h
+                    .version
+                    .map(|s| Release::parse(&s))
+                    .transpose()?
+                    .unwrap_or_else(|| version.clone());
+                stdlibs.insert(
+                    id.to_string(),
+                    Builtin {
+                        name,
+                        version: v.to_string(),
+                        directory,
+                    },
+                );
+            }
+        }
+        let depots = depots(root, depot_path, version.core)?;
+        Ok(Self {
+            version,
+            stdlibs,
+            depots,
+        })
+    }
+}
+
+fn depots(root: &Path, path: Option<&OsStr>, version: [u32; 3]) -> io::Result<Vec<PathBuf>> {
+    let home = home()?;
+    let user = home.join(".julia");
+    let bundled = [root.join("local/share/julia"), root.join("share/julia")];
+    let configured = env::var_os("JULIA_DEPOT_PATH");
+    let Some(path) = path.or(configured.as_deref()) else {
+        return Ok(std::iter::once(user).chain(bundled).collect());
+    };
+    if path.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for (index, p) in env::split_paths(path).enumerate() {
+        if p.as_os_str().is_empty() {
+            if index == 0 || version < [1, 11, 0] {
+                entries.push(user.clone());
+            }
+            entries.extend(bundled.iter().cloned());
+        } else if let Ok(suffix) = p.strip_prefix("~") {
+            entries.push(home.join(suffix));
+        } else {
+            entries.push(p);
+        }
+    }
+    let mut seen = HashSet::new();
+    entries.retain(|p| seen.insert(p.clone()));
+    Ok(entries)
+}

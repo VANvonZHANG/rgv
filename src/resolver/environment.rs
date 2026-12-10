@@ -1,0 +1,315 @@
+use super::compat::project_ranges;
+use super::registry::{Builtin, JULIA, Registry, Requirement};
+use super::versions::Release;
+use super::{LockedVersion, Package, Project};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+use uuid::Uuid;
+
+pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
+    ["JuliaProject.toml", "Project.toml"]
+        .iter()
+        .map(|f| dir.join(f))
+        .find(|p| p.is_file())
+}
+pub(super) fn read_toml<T: DeserializeOwned>(file: &Path) -> io::Result<T> {
+    let bytes =
+        fs::read(file).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", file.display())))?;
+    toml::from_slice(&bytes).map_err(|e| io::Error::other(format!("{}: {e}", file.display())))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProjectFile {
+    name: Option<String>,
+    uuid: Option<Uuid>,
+    version: Option<String>,
+    manifest: Option<PathBuf>,
+    deps: BTreeMap<String, Uuid>,
+    weakdeps: BTreeMap<String, Uuid>,
+    extras: BTreeMap<String, Uuid>,
+    compat: BTreeMap<String, String>,
+    targets: BTreeMap<String, Vec<String>>,
+    sources: toml::Table,
+    workspace: toml::Table,
+}
+
+fn in_workspace(dir: &Path) -> io::Result<bool> {
+    #[derive(Deserialize, Default)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<PathBuf>,
+    }
+    #[derive(Deserialize)]
+    struct Parent {
+        #[serde(default)]
+        workspace: Workspace,
+    }
+    let home = env::home_dir().filter(|h| dir.starts_with(h));
+    for parent in dir.ancestors().skip(1) {
+        if home.as_ref().is_some_and(|h| !parent.starts_with(h)) {
+            break;
+        }
+        if let Some(file) = project_file(parent) {
+            let p: Parent = read_toml(&file)?;
+            if p.workspace
+                .projects
+                .iter()
+                .any(|member| parent.join(member).canonicalize().is_ok_and(|p| p == dir))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn manifest_file(dir: &Path, version: &Release, explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(file) = explicit {
+        return Some(dir.join(file));
+    }
+    let [major, minor, _] = version.core;
+    let mut names = Vec::new();
+    if version.core >= [1, 10, 8] {
+        names.extend([
+            format!("JuliaManifest-v{major}.{minor}.toml"),
+            format!("Manifest-v{major}.{minor}.toml"),
+        ]);
+    }
+    names.extend(["JuliaManifest.toml".into(), "Manifest.toml".into()]);
+    if version.core >= [1, 12, 0] {
+        names.push("AppManifest.toml".into());
+    }
+    names
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Links {
+    Names(Vec<String>),
+    Ids(BTreeMap<String, Uuid>),
+}
+#[derive(Deserialize)]
+struct ManifestEntry {
+    uuid: Uuid,
+    version: Option<String>,
+    path: Option<String>,
+    #[serde(rename = "repo-url")]
+    url: Option<String>,
+    #[serde(rename = "repo-rev")]
+    rev: Option<String>,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(rename = "git-tree-sha1")]
+    tree: Option<String>,
+    deps: Option<Links>,
+    weakdeps: Option<Links>,
+}
+type Entries = BTreeMap<String, Vec<ManifestEntry>>;
+
+fn check_links(links: &Links, weak: bool, entries: &Entries) -> io::Result<()> {
+    match links {
+        Links::Names(names) => {
+            let mut seen = HashSet::new();
+            for name in names {
+                if !seen.insert(name) || !entries.get(name).is_some_and(|v| v.len() == 1) {
+                    return Err(io::Error::other(format!(
+                        "missing, duplicated or ambiguous dependency {name} in manifest"
+                    )));
+                }
+            }
+        }
+        Links::Ids(ids) if !weak => {
+            for (name, id) in ids {
+                if !entries
+                    .get(name)
+                    .is_some_and(|v| v.iter().any(|e| e.uuid == *id))
+                {
+                    return Err(io::Error::other(format!(
+                        "missing dependency {name}={id} in manifest"
+                    )));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<LockedVersion>> {
+    let mut raw: toml::Table = match read_toml(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    let data = if raw.get("manifest_format").is_some_and(toml::Value::is_str) {
+        if let Some(v) = raw.get("julia_version") {
+            Release::parse(
+                v.as_str()
+                    .ok_or_else(|| io::Error::other("invalid julia_version in manifest"))?,
+            )?;
+        }
+        let fmt = Release::parse(raw["manifest_format"].as_str().unwrap())?;
+        if !matches!(fmt.core[0], 1 | 2) {
+            return Err(io::Error::other("unknown Julia manifest format"));
+        }
+        raw.remove("deps")
+            .unwrap_or_else(|| toml::Value::Table(toml::Table::new()))
+    } else {
+        toml::Value::Table(raw)
+    };
+    let entries: Entries = data.try_into().map_err(io::Error::other)?;
+    let mut locked = Vec::new();
+    let mut seen = HashSet::new();
+    for (name, group) in &entries {
+        for e in group {
+            if e.path.is_some() || e.url.is_some() || e.rev.is_some() || e.pinned {
+                return Err(io::Error::other(format!(
+                    "{name} uses a path, Git source or pin; use Pkg's resolver for this project"
+                )));
+            }
+            if !seen.insert(e.uuid) {
+                return Err(io::Error::other(format!(
+                    "duplicate UUID {} in manifest",
+                    e.uuid
+                )));
+            }
+            if e.tree
+                .as_ref()
+                .is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(io::Error::other(format!(
+                    "invalid git-tree-sha1 for {name} in manifest"
+                )));
+            }
+            for (links, weak) in [(&e.deps, false), (&e.weakdeps, true)] {
+                if let Some(links) = links {
+                    check_links(links, weak, &entries)?;
+                }
+            }
+            let uuid = e.uuid.to_string();
+            if let Some(v) = &e.version {
+                let version = Release::parse(v)?.to_string();
+                if !builtins.contains_key(&uuid) {
+                    locked.push(LockedVersion {
+                        package: Package {
+                            uuid,
+                            name: name.clone(),
+                        },
+                        version,
+                    });
+                }
+            }
+        }
+    }
+    Ok(locked)
+}
+
+pub(super) fn load(
+    dir: &Path,
+    version: &Release,
+    registry: &mut Registry,
+    add: Option<&str>,
+    update: Option<&str>,
+) -> io::Result<Project> {
+    let path = project_file(dir).ok_or_else(|| io::Error::other("no Julia project file"))?;
+    let mut p: ProjectFile = read_toml(&path)?;
+    if !p.workspace.is_empty() || (version.core >= [1, 12, 0] && in_workspace(dir)?) {
+        return Err(io::Error::other(
+            "workspace projects are outside this resolver's supported inputs",
+        ));
+    }
+    if !p.sources.is_empty() {
+        return Err(io::Error::other("[sources] requires Pkg's resolver"));
+    }
+    if let Some(v) = &p.version {
+        Release::parse(v)?;
+    }
+    p.deps.retain(|name, id| p.weakdeps.get(name) != Some(id));
+    for table in [&p.deps, &p.weakdeps, &p.extras] {
+        if table.values().collect::<HashSet<_>>().len() != table.len() {
+            return Err(io::Error::other(
+                "two dependencies in the same project table share a UUID",
+            ));
+        }
+    }
+    let listed = |name: &str| {
+        p.deps.contains_key(name) || p.weakdeps.contains_key(name) || p.extras.contains_key(name)
+    };
+    for names in p.targets.values() {
+        if names.iter().collect::<HashSet<_>>().len() != names.len()
+            || names.iter().any(|n| !listed(n))
+        {
+            return Err(io::Error::other(
+                "duplicate or undeclared dependency in project targets",
+            ));
+        }
+    }
+    let mut specs = HashMap::new();
+    for (name, raw) in &p.compat {
+        if name != "julia" && !listed(name) {
+            return Err(io::Error::other(format!(
+                "compat for undeclared dependency {name}"
+            )));
+        }
+        specs.insert(name.as_str(), project_ranges(raw)?);
+    }
+    let ranges = |name: &str| specs.get(name).cloned().unwrap_or_else(|| vec!["*".into()]);
+    let mut reqs = vec![Requirement {
+        uuid: JULIA.into(),
+        optional: false,
+        spec: ranges("julia"),
+    }];
+    for (table, optional) in [(&p.deps, false), (&p.weakdeps, true)] {
+        for (name, id) in table {
+            reqs.push(Requirement {
+                uuid: id.to_string(),
+                optional,
+                spec: ranges(name),
+            });
+        }
+    }
+    if let Some(add) = add {
+        let (name, spec) = match add.split_once('@') {
+            Some((name, value)) => (name, project_ranges(value)?),
+            None => (add, vec!["*".into()]),
+        };
+        let id = match p.deps.get(name) {
+            Some(id) => id.to_string(),
+            None => registry.find_name(name)?,
+        };
+        if p.name.as_deref() == Some(name) || p.uuid.is_some_and(|u| u.to_string() == id) {
+            return Err(io::Error::other("the project cannot depend on itself"));
+        }
+        reqs.push(Requirement {
+            uuid: id,
+            spec,
+            optional: false,
+        });
+    }
+    let update = update
+        .map(|name| {
+            p.deps
+                .get(name)
+                .map(ToString::to_string)
+                .ok_or_else(|| io::Error::other(format!("{name} is not a direct dependency")))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let locked = manifest_file(dir, version, p.manifest.as_deref())
+        .map(|path| manifest(&path, registry.builtins()))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Project {
+        project: p.name.unwrap_or_else(|| "project".into()),
+        julia: version.to_string(),
+        registry: registry.name().into(),
+        locked,
+        update,
+        dependencies: registry.encode(reqs)?,
+    })
+}
