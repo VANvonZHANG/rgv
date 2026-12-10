@@ -1,0 +1,58 @@
+[
+  {
+    "case": "stoch",
+    "round": 0,
+    "seconds": 3.17102698,
+    "compile_s": 0.723387057,
+    "recompile_s": 0.0
+  },
+  {
+    "case": "stoch",
+    "round": 1,
+    "seconds": 2.004836776,
+    "compile_s": 0.0,
+    "recompile_s": 0.0
+  },
+  {
+    "case": "stoch",
+    "round": 2,
+    "seconds": 1.982618083,
+    "compile_s": 0.0,
+    "recompile_s": 0.0
+  },
+  {
+    "case": "stoch",
+    "round": 3,
+    "seconds": 2.015274423,
+    "compile_s": 0.0,
+    "recompile_s": 0.0
+  },
+  {
+    "case": "hard8",
+    "round": 0,
+    "seconds": 19.966778645,
+    "compile_s": 0.1120968,
+    "recompile_s": 0.0
+  },
+  {
+    "case": "hard8",
+    "round": 1,
+    "seconds": 19.864500174,
+    "compile_s": 0.0,
+    "recompile_s": 0.0
+  },
+  {
+    "case": "hard8",
+    "round": 2,
+    "seconds": 20.004478404,
+    "compile_s": 0.0,
+    "recompile_s": 0.0
+  },
+  {
+    "case": "hard8",
+    "round": 3,
+    "seconds": 19.839509695,
+    "compile_s": 0.0,
+    "recompile_s": 0.0
+  }
+]

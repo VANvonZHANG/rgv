@@ -1,7 +1,14 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
+
+mod cache;
+mod github;
+
+pub(super) use github::revision as github_revision;
 
 use super::versions::{Interval, Release};
 use super::{Edge, Package, PackageVersions};
@@ -48,12 +55,31 @@ struct Descriptor {
 enum Files {
     Directory(PathBuf),
     Archive(HashMap<PathBuf, Vec<u8>>),
+    Cached(cache::Snapshot),
+    Github(Box<github::Github>),
+}
+
+#[derive(Default, serde::Serialize)]
+pub(super) struct RegistryPreparation {
+    fingerprint_ms: f64,
+    archive_unpack_ms: f64,
+    index_ms: f64,
+    cache_open_ms: f64,
+    cache_write_ms: f64,
 }
 
 impl Files {
-    fn open(path: &Path) -> io::Result<Self> {
+    fn open(
+        path: &Path,
+        cache_root: Option<&Path>,
+        timing: &mut RegistryPreparation,
+    ) -> io::Result<(Self, Index)> {
         if path.is_dir() {
-            return Ok(Self::Directory(path.into()));
+            let files = Self::Directory(path.into());
+            let start = Instant::now();
+            let index = files.read_index()?;
+            timing.index_ms = super::ms(start.elapsed());
+            return Ok((files, index));
         }
         let archive = if path.extension().is_some_and(|e| e == "toml") {
             let desc: Descriptor = parse(&fs::read(path)?, path)?;
@@ -61,7 +87,54 @@ impl Files {
         } else {
             path.into()
         };
-        let mut input = BufReader::new(File::open(&archive)?);
+        let mut archive = File::open(archive)?;
+        let start = Instant::now();
+        let cached = cache_root
+            .map(|dir| -> io::Result<_> {
+                let hash = cache::fingerprint(&mut archive)?;
+                let path = dir
+                    .join("registry-snapshot-v1")
+                    .join(format!("{hash}.sqlite3"));
+                Ok((hash, path))
+            })
+            .transpose()?;
+        timing.fingerprint_ms = super::ms(start.elapsed());
+        if let Some((_, path)) = &cached {
+            let start = Instant::now();
+            let db = cache::Snapshot::open(path);
+            timing.cache_open_ms = super::ms(start.elapsed());
+            if let Ok((db, index)) = db {
+                return Ok((Self::Cached(db), index));
+            }
+        }
+
+        let start = Instant::now();
+        let files = Self::Archive(Self::unpack(&archive)?);
+        timing.archive_unpack_ms = super::ms(start.elapsed());
+        let start = Instant::now();
+        let index = files.read_index()?;
+        timing.index_ms = super::ms(start.elapsed());
+        if let (Self::Archive(entries), Some((hash, path))) = (&files, cached) {
+            archive.rewind()?;
+            let start = Instant::now();
+            let after = cache::fingerprint(&mut archive)?;
+            timing.fingerprint_ms += super::ms(start.elapsed());
+            if after != hash {
+                return Err(io::Error::other(
+                    "registry archive changed while reading it",
+                ));
+            }
+            let start = Instant::now();
+            if let Err(error) = cache::publish(&path, entries, &index) {
+                eprintln!("jv: registry cache {}: {error}", path.display());
+            }
+            timing.cache_write_ms = super::ms(start.elapsed());
+        }
+        Ok((files, index))
+    }
+
+    fn unpack(archive: &File) -> io::Result<HashMap<PathBuf, Vec<u8>>> {
+        let mut input = BufReader::new(archive);
         let header = input.fill_buf()?;
         let reader: Box<dyn Read> = if header.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
             Box::new(zstd::stream::read::Decoder::with_buffer(input)?)
@@ -92,30 +165,58 @@ impl Files {
                 );
             }
         }
-        Ok(Self::Archive(files))
+        Ok(files)
+    }
+
+    fn read_index(&self) -> io::Result<Index> {
+        let mut index: Index = self.read(Path::new("Registry.toml"))?;
+        index.packages = index
+            .packages
+            .into_iter()
+            .map(|(id, entry)| (id.to_ascii_lowercase(), entry))
+            .collect();
+        Ok(index)
     }
 
     fn read<T: DeserializeOwned>(&self, path: &Path) -> io::Result<T> {
+        parse(&self.bytes(path)?, path)
+    }
+
+    fn bytes(&self, path: &Path) -> io::Result<Cow<'_, [u8]>> {
         let path = relative(path)?;
         match self {
-            Self::Directory(dir) => parse(&fs::read(dir.join(path))?, &dir.join(path)),
-            Self::Archive(files) => parse(
-                files.get(path).ok_or_else(|| {
+            Self::Directory(dir) => fs::read(dir.join(path)).map(Cow::Owned),
+            Self::Github(github) => github.read(path).map(Cow::Owned),
+            Self::Cached(cache) => cache
+                .read(
+                    &path
+                        .components()
+                        .filter_map(|c| match c {
+                            Component::Normal(part) => Some(part),
+                            _ => None,
+                        })
+                        .collect::<PathBuf>(),
+                )
+                .map(Cow::Owned),
+            Self::Archive(files) => files
+                .get(path)
+                .map(|bytes| Cow::Borrowed(bytes.as_slice()))
+                .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::NotFound,
                         format!("missing {}", path.display()),
                     )
-                })?,
-                path,
-            ),
+                }),
         }
     }
 
-    fn table<T: DeserializeOwned + Default>(&self, dir: &Path, file: &str) -> io::Result<T> {
-        match self.read(&dir.join(file)) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-            other => other,
+    fn tables<const N: usize>(&self, paths: &[PathBuf; N]) -> [io::Result<Cow<'_, [u8]>>; N] {
+        if let Self::Github(remote) = self
+            && paths.iter().all(|path| relative(path).is_ok())
+        {
+            return remote.read_many(paths).map(|result| result.map(Cow::Owned));
         }
+        std::array::from_fn(|i| self.bytes(&paths[i]))
     }
 }
 
@@ -149,8 +250,22 @@ impl Specs {
 }
 
 type Blocks<T> = Vec<(Interval, BTreeMap<String, T>)>;
-fn blocks<T: DeserializeOwned>(files: &Files, dir: &Path, file: &str) -> io::Result<Blocks<T>> {
-    let data: BTreeMap<String, BTreeMap<String, T>> = files.table(dir, file)?;
+fn optional_table<T: DeserializeOwned + Default>(
+    bytes: io::Result<Cow<'_, [u8]>>,
+    path: &Path,
+) -> io::Result<T> {
+    match bytes {
+        Ok(bytes) => parse(&bytes, path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(error),
+    }
+}
+
+fn blocks<T: DeserializeOwned>(
+    bytes: io::Result<Cow<'_, [u8]>>,
+    path: &Path,
+) -> io::Result<Blocks<T>> {
+    let data: BTreeMap<String, BTreeMap<String, T>> = optional_table(bytes, path)?;
     data.into_iter()
         .map(|(key, values)| Ok((Interval::parse(&key)?, values)))
         .collect()
@@ -165,8 +280,16 @@ struct Rules {
 }
 impl Rules {
     fn read(files: &Files, dir: &Path) -> io::Result<Self> {
-        let deps: Blocks<String> = blocks(files, dir, "Deps.toml")?;
-        let weak: Blocks<String> = blocks(files, dir, "WeakDeps.toml")?;
+        let paths = [
+            "Deps.toml",
+            "WeakDeps.toml",
+            "Compat.toml",
+            "WeakCompat.toml",
+        ]
+        .map(|name| dir.join(name));
+        let [deps, weak, compat, weak_compat] = files.tables(&paths);
+        let deps: Blocks<String> = blocks(deps, &paths[0])?;
+        let weak: Blocks<String> = blocks(weak, &paths[1])?;
         let mut names: HashMap<_, _> = deps
             .iter()
             .chain(&weak)
@@ -181,8 +304,8 @@ impl Rules {
             deps,
             weak,
             names,
-            compat: blocks(files, dir, "Compat.toml")?,
-            weak_compat: blocks(files, dir, "WeakCompat.toml")?,
+            compat: blocks(compat, &paths[2])?,
+            weak_compat: blocks(weak_compat, &paths[3])?,
         })
     }
 
@@ -226,37 +349,58 @@ impl Rules {
     }
 }
 
+pub(super) enum RegistrySource<'a> {
+    Installed { depots: &'a [PathBuf], packed: bool },
+    Snapshot(&'a Path),
+    Github { commit: &'a str, offline: bool },
+}
+
+struct RegisteredRelease {
+    version: Release,
+    tree: Option<String>,
+}
+
 pub(super) struct Registry {
     files: Files,
     index: Index,
     builtins: HashMap<String, Builtin>,
     runtime: String,
     legacy_compat: bool,
-    releases: HashMap<String, Vec<Release>>,
+    releases: HashMap<String, Vec<RegisteredRelease>>,
     rules: HashMap<String, Rules>,
 }
 
 impl Registry {
     pub fn open(
-        explicit: Option<&Path>,
-        depots: &[PathBuf],
-        packed: bool,
+        source: RegistrySource<'_>,
+        use_cache: bool,
         legacy_compat: bool,
         builtins: HashMap<String, Builtin>,
         runtime: String,
+        timing: &mut RegistryPreparation,
     ) -> io::Result<Self> {
-        let (files, mut index) = if let Some(path) = explicit {
-            let files = Files::open(path)?;
-            let index: Index = files.read(Path::new("Registry.toml"))?;
-            (files, index)
-        } else {
-            Self::general(depots, packed)?
+        let cache = use_cache.then(cache::root).flatten();
+        let (files, index) = match source {
+            RegistrySource::Snapshot(path) => Files::open(path, cache.as_deref(), timing)?,
+            RegistrySource::Installed { depots, packed } => {
+                Self::general(depots, packed, cache.as_deref(), timing)?
+            }
+            RegistrySource::Github { commit, offline } => {
+                let files = Files::Github(Box::new(github::Github::new(
+                    commit,
+                    cache.as_deref(),
+                    offline,
+                )));
+                let start = Instant::now();
+                let mut index = files.read_index()?;
+                timing.index_ms = super::ms(start.elapsed());
+                if !index.uuid.eq_ignore_ascii_case(GENERAL) {
+                    return Err(io::Error::other("remote registry is not General"));
+                }
+                index.name = format!("{}@{commit}", index.name);
+                (files, index)
+            }
         };
-        index.packages = index
-            .packages
-            .into_iter()
-            .map(|(id, e)| (id.to_ascii_lowercase(), e))
-            .collect();
         Ok(Self {
             files,
             index,
@@ -268,7 +412,12 @@ impl Registry {
         })
     }
 
-    fn general(depots: &[PathBuf], packed: bool) -> io::Result<(Files, Index)> {
+    fn general(
+        depots: &[PathBuf],
+        packed: bool,
+        cache: Option<&Path>,
+        timing: &mut RegistryPreparation,
+    ) -> io::Result<(Files, Index)> {
         for depot in depots {
             let directory = depot.join("registries");
             if !directory.is_dir() {
@@ -293,16 +442,31 @@ impl Registry {
                 } else {
                     continue;
                 }
-                let files = Files::open(&path)?;
-                let index: Index = files.read(Path::new("Registry.toml"))?;
+                let (files, index) = Files::open(&path, cache, timing)?;
                 if index.uuid.eq_ignore_ascii_case(GENERAL) {
                     return Ok((files, index));
                 }
             }
         }
         Err(io::Error::other(
-            "General is unavailable in the selected depots; pass --registry with a local snapshot",
+            "General is unavailable in the selected depots; pass --registry with a local snapshot or --github-general with a commit",
         ))
+    }
+
+    pub fn storage(&self) -> &'static str {
+        match self.files {
+            Files::Directory(_) => "directory",
+            Files::Archive(_) => "archive",
+            Files::Cached(_) => "snapshot-cache",
+            Files::Github(_) => "github",
+        }
+    }
+
+    pub fn traffic(&self) -> (u64, u64) {
+        match &self.files {
+            Files::Github(remote) => remote.traffic(),
+            _ => (0, 0),
+        }
     }
 
     pub fn builtins(&self) -> &HashMap<String, Builtin> {
@@ -337,12 +501,18 @@ impl Registry {
         }
     }
 
-    fn releases(&mut self, id: &str) -> io::Result<&[Release]> {
+    fn releases(&mut self, id: &str) -> io::Result<&[RegisteredRelease]> {
         if !self.releases.contains_key(id) {
             let mut versions = if id == JULIA {
-                vec![Release::parse(&self.runtime)?]
+                vec![RegisteredRelease {
+                    version: Release::parse(&self.runtime)?,
+                    tree: None,
+                }]
             } else if let Some(b) = self.builtins.get(id) {
-                vec![Release::parse(&b.version)?]
+                vec![RegisteredRelease {
+                    version: Release::parse(&b.version)?,
+                    tree: None,
+                }]
             } else {
                 #[derive(Deserialize)]
                 struct Info {
@@ -360,15 +530,16 @@ impl Registry {
                 struct PackageHeader {
                     name: String,
                 }
-                let package: PackageHeader = self.files.read(&entry.path.join("Package.toml"))?;
+                let paths = ["Package.toml", "Versions.toml"].map(|name| entry.path.join(name));
+                let [header, versions] = self.files.tables(&paths);
+                let package: PackageHeader = parse(&header?, &paths[0])?;
                 if package.name != entry.name {
                     return Err(io::Error::other(format!(
                         "package name mismatch at {}",
                         entry.path.display()
                     )));
                 }
-                let data: BTreeMap<String, Info> =
-                    self.files.table(&entry.path, "Versions.toml")?;
+                let data: BTreeMap<String, Info> = optional_table(versions, &paths[1])?;
                 let mut releases = Vec::with_capacity(data.len());
                 for (s, info) in data {
                     if info.tree.len() != 40 || !info.tree.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -379,13 +550,16 @@ impl Registry {
                     }
                     let release = Release::parse(&s)?;
                     if !info.yanked {
-                        releases.push(release);
+                        releases.push(RegisteredRelease {
+                            version: release,
+                            tree: Some(info.tree),
+                        });
                     }
                 }
                 releases
             };
-            versions.sort();
-            versions.dedup();
+            versions.sort_by(|a, b| a.version.cmp(&b.version));
+            versions.dedup_by(|a, b| a.version == b.version);
             self.releases.insert(id.into(), versions);
         }
         Ok(&self.releases[id])
@@ -394,8 +568,20 @@ impl Registry {
     pub fn versions(&mut self, id: &str) -> io::Result<PackageVersions> {
         Ok(PackageVersions {
             builtin: id == JULIA || self.builtins.contains_key(id),
-            versions: self.releases(id)?.iter().map(ToString::to_string).collect(),
+            versions: self
+                .releases(id)?
+                .iter()
+                .map(|release| release.version.to_string())
+                .collect(),
         })
+    }
+
+    pub fn tree(&self, id: &str, ordinal: usize) -> io::Result<&str> {
+        self.releases
+            .get(id)
+            .and_then(|entries| ordinal.checked_sub(1).and_then(|i| entries.get(i)))
+            .and_then(|release| release.tree.as_deref())
+            .ok_or_else(|| io::Error::other(format!("missing selected source tree for {id}")))
     }
 
     pub fn dependencies(&mut self, id: &str, ordinal: usize) -> io::Result<Vec<Edge>> {
@@ -429,7 +615,7 @@ impl Registry {
                 })
                 .collect()
         } else {
-            let version = self.releases(id)?[ordinal - 1].clone();
+            let version = self.releases(id)?[ordinal - 1].version.clone();
             if !self.rules.contains_key(id) {
                 let rules = Rules::read(&self.files, &self.index.packages[id].path)?;
                 self.rules.insert(id.into(), rules);
@@ -472,7 +658,10 @@ impl Registry {
                 .join(" & ");
             let mut ranges: Vec<[usize; 2]> = Vec::new();
             for (i, v) in self.releases(&uuid)?.iter().enumerate() {
-                if specs.iter().all(|spec| spec.iter().any(|r| r.contains(v))) {
+                if specs
+                    .iter()
+                    .all(|spec| spec.iter().any(|r| r.contains(&v.version)))
+                {
                     if let Some(last) = ranges.last_mut()
                         && last[1] == i
                     {

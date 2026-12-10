@@ -1,2 +1,5 @@
 /target/
+/profiles/fixtures/
+/pubgrub/
 .tgrep/
+__pycache__/

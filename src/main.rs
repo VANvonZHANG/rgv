@@ -58,19 +58,7 @@ enum Action {
     },
 
     /// Preview a dependency solution and conflicts without changing the project.
-    Resolve {
-        /// Preview adding a registered package, optionally with NAME@COMPAT.
-        #[arg(long, conflicts_with = "update")]
-        add: Option<String>,
-
-        /// Prefer a newer version of this existing direct dependency.
-        #[arg(long)]
-        update: Option<String>,
-
-        /// Read this local registry snapshot instead of the installed General registry.
-        #[arg(long)]
-        registry: Option<PathBuf>,
-    },
+    Resolve(resolver::Options),
 
     /// Warm Julia's package caches and print per-package compilation timings.
     Precompile {
@@ -115,20 +103,8 @@ impl Cli {
             .as_deref()
             .map(|writable| depot_path(writable, &self.reuse_depot))
             .transpose()?;
-        if let Action::Resolve {
-            add,
-            update,
-            registry,
-        } = &self.action
-        {
-            resolver::run(
-                self,
-                &project,
-                depots.as_deref(),
-                add.as_deref(),
-                update.as_deref(),
-                registry.as_deref(),
-            )?;
+        if let Action::Resolve(options) = &self.action {
+            resolver::run(self, &project, depots.as_deref(), options)?;
             return Ok(ExitCode::SUCCESS);
         }
         let mut julia = Command::new(&self.julia);
@@ -147,7 +123,7 @@ impl Cli {
         }
 
         let phase = match &self.action {
-            Action::Resolve { .. } => unreachable!(),
+            Action::Resolve(_) => unreachable!(),
             Action::Sync { locked } => {
                 let script = if *locked {
                     LOCKED_INSTANTIATE

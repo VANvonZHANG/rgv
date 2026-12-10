@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use pubgrub::{
     DefaultStringReporter, Dependencies, DependencyProvider, PackageResolutionStatistics,
@@ -13,10 +14,76 @@ use pubgrub::{
 
 mod compat;
 mod environment;
+mod fetch;
 mod registry;
 mod runtime;
 mod versions;
-use registry::Registry;
+use registry::{Registry, RegistrySource};
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Preview adding a registered package, optionally with NAME@COMPAT.
+    #[arg(long, conflicts_with = "update")]
+    add: Option<String>,
+
+    /// Prefer a newer version of this existing direct dependency.
+    #[arg(long)]
+    update: Option<String>,
+
+    /// Read this local registry directory, descriptor or archive.
+    #[arg(long, conflicts_with = "github_general")]
+    registry: Option<PathBuf>,
+
+    /// Read General metadata on demand from this full GitHub commit SHA.
+    #[arg(long, value_parser = registry::github_revision)]
+    github_general: Option<String>,
+
+    /// Use local metadata and source caches only.
+    #[arg(long)]
+    offline: bool,
+
+    /// Bypass the persistent registry cache.
+    #[arg(long)]
+    no_registry_cache: bool,
+
+    /// Download the selected package source trees to the Julia depot.
+    #[arg(long)]
+    fetch: bool,
+
+    /// Emit stage timings and metadata traffic as a JSON line on stderr.
+    #[arg(long)]
+    profile: bool,
+}
+
+#[derive(Default, serde::Serialize)]
+struct Profile {
+    runtime_ms: f64,
+    registry_ms: f64,
+    project_ms: f64,
+    metadata_ms: f64,
+    search_ms: f64,
+    output_ms: f64,
+    fetch_ms: f64,
+    registry_storage: &'static str,
+    registry_preparation: registry::RegistryPreparation,
+    metadata_requests: u64,
+    metadata_response_bytes: u64,
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+struct MetadataTimer<'a> {
+    start: Instant,
+    total: &'a Cell<Duration>,
+}
+
+impl Drop for MetadataTimer<'_> {
+    fn drop(&mut self) {
+        self.total.set(self.total.get() + self.start.elapsed());
+    }
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct Package {
@@ -83,6 +150,7 @@ struct Resolver {
     domains: RefCell<HashMap<String, Domain>>,
     project: Project,
     preserve_manifest: Cell<bool>,
+    metadata_time: Option<Cell<Duration>>,
 }
 
 impl Resolver {
@@ -167,6 +235,32 @@ impl Resolver {
         Ok(Dependencies::Available(dependencies.into_iter().collect()))
     }
 
+    fn registered(domains: &HashMap<String, Domain>, package: &Package, version: &Version) -> bool {
+        !package.uuid.is_empty() && version.ordinal != 0 && !domains[&package.uuid].builtin
+    }
+
+    fn selected_sources<'a>(
+        &self,
+        selected: impl IntoIterator<Item = (&'a Package, &'a Version)>,
+    ) -> io::Result<Vec<(String, String, String)>> {
+        let registry = self.registry.borrow();
+        let domains = self.domains.borrow();
+        let mut rows = selected
+            .into_iter()
+            .filter(|(package, version)| Self::registered(&domains, package, version))
+            .map(|(package, version)| {
+                let tree = registry.tree(&package.uuid, version.ordinal)?;
+                Ok((
+                    package.name.clone(),
+                    package.uuid.clone(),
+                    tree.to_ascii_lowercase(),
+                ))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        rows.sort();
+        Ok(rows)
+    }
+
     fn print_changes(&self, selected: impl IntoIterator<Item = (Package, Version)>) {
         let domains = self.domains.borrow();
         let mut previous: HashMap<_, _> = self
@@ -177,7 +271,7 @@ impl Resolver {
             .collect();
         let mut changes = BTreeMap::new();
         for (package, version) in selected {
-            if package.uuid.is_empty() || version.ordinal == 0 || domains[&package.uuid].builtin {
+            if !Self::registered(&domains, &package, &version) {
                 continue;
             }
             let before = previous
@@ -260,6 +354,10 @@ impl DependencyProvider for Resolver {
         package: &Package,
         version: &Version,
     ) -> io::Result<PackageDependencies> {
+        let _timer = self.metadata_time.as_ref().map(|total| MetadataTimer {
+            start: Instant::now(),
+            total,
+        });
         if package.uuid.is_empty() {
             return self.dependencies(&self.project.dependencies);
         }
@@ -278,29 +376,58 @@ pub fn run(
     cli: &crate::Cli,
     directory: &Path,
     depot_path: Option<&OsStr>,
-    add: Option<&str>,
-    update: Option<&str>,
-    snapshot: Option<&Path>,
+    options: &Options,
 ) -> Result<(), String> {
+    let mut profile = Profile::default();
+    let start = Instant::now();
     let runtime = runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), depot_path)
-        .map_err(|e| e.to_string())?;
-    let unpack = std::env::var("JULIA_PKG_UNPACK_REGISTRY").unwrap_or_default();
-    let packed = std::env::var_os("JULIA_PKG_SERVER").is_none_or(|s| !s.is_empty())
-        && !matches!(
-            unpack.as_str(),
-            "t" | "T" | "true" | "True" | "TRUE" | "y" | "Y" | "yes" | "Yes" | "YES" | "1"
-        );
+        .map_err(|error| error.to_string())?;
+    profile.runtime_ms = ms(start.elapsed());
+
+    let enabled = |variable| {
+        std::env::var(variable).is_ok_and(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "t" | "true" | "y" | "yes" | "1"
+            )
+        })
+    };
+    let offline = options.offline || enabled("JULIA_PKG_OFFLINE");
+    let source = if let Some(commit) = options.github_general.as_deref() {
+        RegistrySource::Github { commit, offline }
+    } else if let Some(path) = options.registry.as_deref() {
+        RegistrySource::Snapshot(path)
+    } else {
+        let packed = std::env::var_os("JULIA_PKG_SERVER").is_none_or(|value| !value.is_empty())
+            && !enabled("JULIA_PKG_UNPACK_REGISTRY");
+        RegistrySource::Installed {
+            depots: &runtime.depots,
+            packed,
+        }
+    };
+    let start = Instant::now();
     let mut registry = Registry::open(
-        snapshot,
-        &runtime.depots,
-        packed,
+        source,
+        !options.no_registry_cache,
         runtime.version.core < [1, 13, 0],
         runtime.stdlibs,
         runtime.version.to_string(),
+        &mut profile.registry_preparation,
     )
-    .map_err(|e| e.to_string())?;
-    let project = environment::load(directory, &runtime.version, &mut registry, add, update)
-        .map_err(|e| e.to_string())?;
+    .map_err(|error| error.to_string())?;
+    profile.registry_ms = ms(start.elapsed());
+    profile.registry_storage = registry.storage();
+
+    let start = Instant::now();
+    let project = environment::load(
+        directory,
+        &runtime.version,
+        &mut registry,
+        options.add.as_deref(),
+        options.update.as_deref(),
+    )
+    .map_err(|error| error.to_string())?;
+    profile.project_ms = ms(start.elapsed());
     let root = Package {
         uuid: String::new(),
         name: project.project.clone(),
@@ -318,7 +445,9 @@ pub fn run(
         domains: RefCell::new(HashMap::from([(root.uuid.clone(), root_domain)])),
         preserve_manifest: Cell::new(!project.locked.is_empty()),
         project,
+        metadata_time: options.profile.then(Cell::default),
     };
+    let start = Instant::now();
     let first = pubgrub::resolve(&resolver, root.clone(), version.clone());
     let solution = match first {
         Err(PubGrubError::NoSolution(_)) if resolver.preserve_manifest.replace(false) => {
@@ -326,15 +455,48 @@ pub fn run(
         }
         result => result,
     };
-    match solution {
+    let metadata = resolver
+        .metadata_time
+        .as_ref()
+        .map_or(Duration::ZERO, Cell::get);
+    profile.search_ms = ms(start.elapsed().saturating_sub(metadata));
+    profile.metadata_ms = ms(metadata);
+    (profile.metadata_requests, profile.metadata_response_bytes) =
+        resolver.registry.borrow().traffic();
+
+    let start = Instant::now();
+    let result = match solution {
         Ok(solution) => {
+            let sources = if options.fetch {
+                resolver
+                    .selected_sources(solution.iter())
+                    .map_err(|error| error.to_string())
+            } else {
+                Ok(Vec::new())
+            };
             resolver.print_changes(solution);
-            Ok(())
+            profile.output_ms = ms(start.elapsed());
+            sources.and_then(|sources| {
+                let start = Instant::now();
+                let result = fetch::sources(&runtime.binary, depot_path, offline, &sources);
+                profile.fetch_ms = ms(start.elapsed());
+                result.map_err(|error| error.to_string())
+            })
         }
-        Err(PubGrubError::NoSolution(tree)) => Err(format!(
-            "no compatible dependency resolution\n{}",
-            DefaultStringReporter::report(&tree)
-        )),
+        Err(PubGrubError::NoSolution(tree)) => {
+            let explanation = DefaultStringReporter::report(&tree);
+            profile.output_ms = ms(start.elapsed());
+            Err(format!(
+                "no compatible dependency resolution\n{explanation}"
+            ))
+        }
         Err(error) => Err(format!("dependency resolution stopped: {error}")),
+    };
+    if options.profile {
+        eprintln!(
+            "jv-profile {}",
+            serde_json::to_string(&profile).expect("serializable profile")
+        );
     }
+    result
 }

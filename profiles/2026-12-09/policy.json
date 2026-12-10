@@ -1,0 +1,90 @@
+[
+  {
+    "case": "stoch",
+    "round": 0,
+    "search_inclusive": 358368180,
+    "part_callbacks": 64414548,
+    "count_callbacks": 1307,
+    "part_priority": 6467472,
+    "count_priority": 7403,
+    "part_choice": 2933416,
+    "count_choice": 5275
+  },
+  {
+    "case": "stoch",
+    "round": 1,
+    "search_inclusive": 353321331,
+    "part_callbacks": 63342269,
+    "count_callbacks": 1307,
+    "part_priority": 6455657,
+    "count_priority": 7403,
+    "part_choice": 2918123,
+    "count_choice": 5275
+  },
+  {
+    "case": "stoch",
+    "round": 2,
+    "search_inclusive": 354753274,
+    "part_callbacks": 65265050,
+    "count_callbacks": 1307,
+    "part_priority": 6502980,
+    "count_priority": 7403,
+    "part_choice": 2945494,
+    "count_choice": 5275
+  },
+  {
+    "case": "stoch",
+    "round": 3,
+    "search_inclusive": 355874292,
+    "part_callbacks": 64779753,
+    "count_callbacks": 1307,
+    "part_priority": 6464725,
+    "count_priority": 7403,
+    "part_choice": 2923821,
+    "count_choice": 5275
+  },
+  {
+    "case": "hard8",
+    "round": 0,
+    "search_inclusive": 189084363,
+    "part_callbacks": 4513521,
+    "count_callbacks": 210,
+    "part_priority": 1812592,
+    "count_priority": 6467,
+    "part_choice": 207957,
+    "count_choice": 1440
+  },
+  {
+    "case": "hard8",
+    "round": 1,
+    "search_inclusive": 185746149,
+    "part_callbacks": 3872815,
+    "count_callbacks": 210,
+    "part_priority": 1754153,
+    "count_priority": 6467,
+    "part_choice": 205392,
+    "count_choice": 1440
+  },
+  {
+    "case": "hard8",
+    "round": 2,
+    "search_inclusive": 187392788,
+    "part_callbacks": 3921080,
+    "count_callbacks": 210,
+    "part_priority": 1803659,
+    "count_priority": 6467,
+    "part_choice": 210249,
+    "count_choice": 1440
+  },
+  {
+    "case": "hard8",
+    "round": 3,
+    "search_inclusive": 187199906,
+    "part_callbacks": 3948349,
+    "count_callbacks": 210,
+    "part_priority": 1774662,
+    "count_priority": 6467,
+    "part_choice": 209548,
+    "count_choice": 1440
+  }
+]

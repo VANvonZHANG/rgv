@@ -225,6 +225,7 @@ fn home() -> io::Result<PathBuf> {
 }
 
 pub(super) struct Runtime {
+    pub binary: PathBuf,
     pub version: Release,
     pub stdlibs: HashMap<String, Builtin>,
     pub depots: Vec<PathBuf>,
@@ -307,6 +308,7 @@ impl Runtime {
         }
         let depots = depots(root, depot_path, version.core)?;
         Ok(Self {
+            binary,
             version,
             stdlibs,
             depots,

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PubGrub dependency graph</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--foreground, #242931); font-family: var(--font-sans, system-ui), sans-serif; }
+  main { max-width: 560px; margin-inline: auto; }
+  fieldset { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 0; padding: 4px 0; border: 0; }
+  legend { float: left; margin-right: 4px; font-size: 14px; }
+  label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; border: 1px solid var(--border, #b9c4cf); border-radius: 7px; padding: 5px 9px; font-size: 14px; }
+  label:has(:checked) { border-color: var(--foreground, #242931); font-weight: 650; }
+  input { margin: 0; accent-color: var(--primary, #345376); }
+  svg { display: block; width: min(100%, 458px); height: auto; margin: 0 auto; }
+  .edge { fill: none; stroke: var(--muted-foreground, #677482); stroke-width: 1.5; marker-end: url(#arrow); }
+  marker path { fill: var(--muted-foreground, #677482); }
+  rect { fill: var(--card, #f7f8fa); stroke: var(--border, #b9c4cf); }
+  text { fill: var(--foreground, #242931); text-anchor: middle; font: 600 13px var(--font-mono, monospace); }
+  .edge-label { font-size: 12px; font-weight: 500; }
+  .result { color: var(--destructive, #a73527); }
+  main:has(#v1:checked) .result { color: var(--success, #16734b); }
+  .result rect { stroke: currentColor; stroke-width: 1.7; }
+  .result text { fill: currentColor; }
+  output { display: block; text-align: center; font-size: 15px; padding: 0 0 6px; }
+  .when-one, main:has(#v1:checked) .when-two { display: none; }
+  main:has(#v1:checked) .when-one { display: inline; }
+</style>
+<main>
+  <fieldset>
+    <legend>Select a DB version</legend>
+    <label><input id="v2" type="radio" name="db" checked>DB 2</label>
+    <label><input id="v1" type="radio" name="db">DB 1</label>
+  </fieldset>
+  <svg viewBox="0 0 340 252" role="img" aria-labelledby="graph-title graph-desc">
+    <title id="graph-title">Two dependency chains share Auth</title>
+    <desc id="graph-desc">The root requires App, Log, and DB. App 2 depends on Net 2, which accepts Auth 2 or 3. DB 2 depends on Driver 2, which requires Auth 1. DB 1 depends on Driver 1, which requires Auth 2. Log has no dependencies.</desc>
+    <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 8 4 0 8Z"/></marker></defs>
+    <g class="edge">
+      <path d="M170 38 V50 H62 V65"/><path d="M170 38 V65"/><path d="M170 38 V50 H278 V65"/>
+      <path d="M62 95 V123"/><path d="M278 95 V123"/>
+      <path d="M62 154 V190 L143 215"/><path d="M278 154 V190 L197 215"/>
+    </g>
+    <g><rect x="130" y="10" width="80" height="28" rx="6"/><text x="170" y="29">root 1</text></g>
+    <g><rect x="20" y="66" width="84" height="29" rx="6"/><text x="62" y="85">App 2</text></g>
+    <g><rect x="130" y="66" width="80" height="29" rx="6"/><text x="170" y="85">Log 2</text></g>
+    <g><rect x="236" y="66" width="84" height="29" rx="6"/><text x="278" y="85" class="when-two">DB 2</text><text x="278" y="85" class="when-one">DB 1</text></g>
+    <g><rect x="20" y="124" width="84" height="30" rx="6"/><text x="62" y="144">Net 2</text></g>
+    <g><rect x="236" y="124" width="84" height="30" rx="6"/><text x="278" y="144" class="when-two">Driver 2</text><text x="278" y="144" class="when-one">Driver 1</text></g>
+    <text class="edge-label" x="105" y="182">{2, 3}</text>
+    <text class="edge-label when-two" x="247" y="182">{1}</text>
+    <text class="edge-label when-one" x="247" y="182">{2}</text>
+    <g class="result"><rect x="119" y="216" width="102" height="29" rx="6"/><text x="170" y="235">Auth</text></g>
+  </svg>
+  <output aria-live="polite" for="v1 v2">
+    <span class="when-two">{2, 3} ∩ {1} = ∅ <strong class="result">Version conflict</strong></span>
+    <span class="when-one">{2, 3} ∩ {2} = {2} <strong class="result">Selected Auth 2</strong></span>
+  </output>
+</main>
+</html>

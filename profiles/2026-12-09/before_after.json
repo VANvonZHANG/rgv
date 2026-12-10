@@ -1,0 +1,102 @@
+{
+  "previous_sha256": "e5917367de547ad4f55162f15824682383dc7829b2902f21802ebf8a549b7597",
+  "current_sha256": "578c7f2b752edf5fcc562ec053a03633eb8c1e7abd39299d25b2d1d790fb1907",
+  "runs": [
+    {
+      "case": "stoch",
+      "round": 0,
+      "tool": "previous",
+      "wall_ns": 2786156729
+    },
+    {
+      "case": "stoch",
+      "round": 0,
+      "tool": "current",
+      "wall_ns": 561925248
+    },
+    {
+      "case": "stoch",
+      "round": 1,
+      "tool": "current",
+      "wall_ns": 566547150
+    },
+    {
+      "case": "stoch",
+      "round": 1,
+      "tool": "previous",
+      "wall_ns": 2800592127
+    },
+    {
+      "case": "stoch",
+      "round": 2,
+      "tool": "previous",
+      "wall_ns": 2806941835
+    },
+    {
+      "case": "stoch",
+      "round": 2,
+      "tool": "current",
+      "wall_ns": 560388616
+    },
+    {
+      "case": "stoch",
+      "round": 3,
+      "tool": "current",
+      "wall_ns": 561052047
+    },
+    {
+      "case": "stoch",
+      "round": 3,
+      "tool": "previous",
+      "wall_ns": 2861622099
+    },
+    {
+      "case": "hard8",
+      "round": 0,
+      "tool": "previous",
+      "wall_ns": 2452525035
+    },
+    {
+      "case": "hard8",
+      "round": 0,
+      "tool": "current",
+      "wall_ns": 234669826
+    },
+    {
+      "case": "hard8",
+      "round": 1,
+      "tool": "current",
+      "wall_ns": 238109112
+    },
+    {
+      "case": "hard8",
+      "round": 1,
+      "tool": "previous",
+      "wall_ns": 2431807416
+    },
+    {
+      "case": "hard8",
+      "round": 2,
+      "tool": "previous",
+      "wall_ns": 2452639037
+    },
+    {
+      "case": "hard8",
+      "round": 2,
+      "tool": "current",
+      "wall_ns": 235427782
+    },
+    {
+      "case": "hard8",
+      "round": 3,
+      "tool": "current",
+      "wall_ns": 240787163
+    },
+    {
+      "case": "hard8",
+      "round": 3,
+      "tool": "previous",
+      "wall_ns": 2445175569
+    }
+  ]
+}
