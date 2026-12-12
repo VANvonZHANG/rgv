@@ -1,12 +1,12 @@
-# jv 开发路线图
+# RGV for Julia 开发路线图
 
 [English roadmap](ROADMAP.md)
 
-从**读一份已有 Manifest，用 Rust 安装其中的源码和 Artifact，再让目标 Julia 跑通一个脚本**开始。这样可以用一份已经过 Pkg 验证的锁，单独判断错误出在安装路径、平台匹配还是加载阶段。首版用户可以直接恢复已有项目，开发者随后可以用同一个安装器检验新求解器写出的锁。最终由 jv 的 Rust 代码管理 Julia 依赖，Julia 负责加载、预编译和执行。
+从**读一份已有 Manifest，用 Rust 安装其中的源码和 Artifact，再让目标 Julia 跑通一个脚本**开始。这样可以用一份已经过 Pkg 验证的锁，单独判断错误出在安装路径、平台匹配还是加载阶段。首版用户可以直接恢复已有项目，开发者随后可以用同一个安装器检验新求解器写出的锁。最终由 rgv 的 Rust 代码管理 Julia 依赖，Julia 负责加载、预编译和执行。
 
 ## 1. 当前基线
 
-下表以 jv 提交 `f241f0c` 为准。「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节均为拟议交付，其中的 jv 命令示例描述**目标行为**。原型的构建及回归入口见 [README](README.md) 和[原型架构说明](docs/architecture.md)。
+下表以 rgv 提交 `f241f0c` 为准。「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节均为拟议交付，其中的 rgv 命令示例描述**目标行为**。原型的构建及回归入口见 [README](README.md) 和[原型架构说明](docs/architecture.md)。
 
 | 状态 | 能力 | 接手时要知道的事实与证据 |
 | --- | --- | --- |
@@ -26,21 +26,21 @@
 
 **拟新增夹具。** 提交一个小项目 `zstd-smoke/`，含声明 `Zstd_jll` 和 `Libdl` 的 `Project.toml`、参考 Pkg 生成的完整 `Manifest.toml` 和 `smoke.jl`。在参考环境中先按完整构建号选定 Zstd_jll，再提交生成的锁。制备时记录 Julia 构建、注册表快照、每个注册表包 UUID 与源码树，以及所选 Artifact 树。测试服务提供这些真实内容，可记录请求。以下预期值来自已有的 Zstd 加载实验。冷安装通过后才算首版可交付。[参考加载记录](docs/native-design.md#observations-used-to-design-acceptance-tests)
 
-**目标行为。** 在夹具目录执行，令 `JULIA_BIN` 指向上述 Julia，`jv` 在 PATH 中。工作目录、缓存和首个 depot 均可换位置。
+**目标行为。** 在夹具目录执行，令 `JULIA_BIN` 指向上述 Julia，`rgv` 在 PATH 中。工作目录、缓存和首个 depot 均可换位置。
 
 ```sh
 work=$(mktemp -d)
-export JV_CACHE_DIR="$work/cache"
+export RGV_CACHE_DIR="$work/cache"
 sha256sum Project.toml Manifest.toml > "$work/inputs.sha256"
-jv --project . --julia "$JULIA_BIN" --depot "$work/depot" sync --locked
-jv --project . --julia "$JULIA_BIN" --depot "$work/depot" run smoke.jl
+rgv --project . --julia "$JULIA_BIN" --depot "$work/depot" sync --locked
+rgv --project . --julia "$JULIA_BIN" --depot "$work/depot" run smoke.jl
 sha256sum -c "$work/inputs.sha256"
 ```
 
 1. Rust 先按目标 Julia 选择 Manifest、验证包标识、依赖闭包及 Project 时效。`project_hash` 按该版本的 Pkg 语义计算。严格恢复跳过注册表查询与求解。缺锁、过期或不支持的格式在安装前返回非零。
 2. 缺源码时从 `/package/<uuid>/<git-tree-sha1>` 取树，验证后放入 `depot/packages/<name>/<slug>/`，slug 由 UUID 和源码树哈希按 Julia 规则计算。读取包内 `Artifacts.toml`，按目标平台选择 `Zstd`。从 `/artifact/<tree>` 或声明的下载地址取包。使用直接下载条目时核对其归档 SHA-256，所有来源均核对解包后的 Git 树。
 3. `smoke.jl` 在新 Julia 进程中执行 `using Zstd_jll, Libdl`。断言 `pathof(Zstd_jll)` 位于锁定的源码目录，`realpath(Libdl.dlpath(Zstd_jll.libzstd_handle))` 位于 `depot/artifacts/4db1e58d71ac6bbb35ecc832033264c630d5d3b3/` 下，`ccall((:ZSTD_versionNumber, Zstd_jll.libzstd), Cuint, ()) == 10507`。用该包提供的 zstd 压缩并解压固定字节串，比较原文，成功返回 0。记录实际路径，可识别误载系统同名库。
-4. 同一输入用 `instantiate --locked` 重放，得到相同结果。项目仅消费原有 Project 和 Manifest，无需生成 `jv.lock`。安装阶段不预热，首次加载需要的 `compiled/v1.12/` 由 Julia 写入。发布前还须通过第 4 节的空 depot、离线、同树共享、严格恢复和损坏重试用例。
+4. 同一输入用 `instantiate --locked` 重放，得到相同结果。项目仅消费原有 Project 和 Manifest，无需生成 `rgv.lock`。安装阶段不预热，首次加载需要的 `compiled/v1.12/` 由 Julia 写入。发布前还须通过第 4 节的空 depot、离线、同树共享、严格恢复和损坏重试用例。
 
 ## 3. 后续里程碑与依赖
 
@@ -80,21 +80,21 @@ sha256sum -c "$work/inputs.sha256"
 
 **前置。** 可与 A～C 并行，完整交付接入原生恢复。
 
-在有对应渠道构建的平台锁定 Julia 和一个系统包，从冷缓存安装到 jv 自有 `.jv/env/`，按锁重建并运行相同项目。
+在有对应渠道构建的平台锁定 Julia 和一个系统包，从冷缓存安装到 rgv 自有 `.rgv/env/`，按锁重建并运行相同项目。
 
 **实现与复用。** `conda.rs` 依次用 `rattler_conda_types`、`rattler_repodata_gateway` 查询目标平台和 noarch，探测 `rattler_virtual_packages`，用 `rattler_solve` 求 Conda 构建。以 `rattler_lock` 保存记录，复用 `rattler_cache`、`rattler_package_streaming` 及 `rattler` 的 Installer 完成缓存、下载和安装，按需用 `rattler_shell` 激活。[Rattler 组件与接口](docs/native-design.md#installing-and-running)
 
-**验收。** 独立 `jv.lock` 绑定所选 Manifest 摘要，并嵌入版本化的完整 Conda 锁（平台、渠道、精确构建、URL、摘要）。清空 prefix 后禁网，用准备好的 Rattler 包缓存严格恢复，核对 Julia 路径、精确构建、系统包及运算结果。缺平台记录、渠道声明漂移或必需锁缺失均在安装前失败。无渠道构建时报告具体约束，用户可显式选外部 Julia。
+**验收。** 独立 `rgv.lock` 绑定所选 Manifest 摘要，并嵌入版本化的完整 Conda 锁（平台、渠道、精确构建、URL、摘要）。清空 prefix 后禁网，用准备好的 Rattler 包缓存严格恢复，核对 Julia 路径、精确构建、系统包及运算结果。缺平台记录、渠道声明漂移或必需锁缺失均在安装前失败。无渠道构建时报告具体约束，用户可显式选外部 Julia。
 
 ### E · Pixi 入口和可选二进制映射
 
 **前置。** 任务入口依赖首版，映射另需 A 和附加锁模型。
 
-先由 Pixi 安装并激活命名环境，再由任务启动同一个 jv。工作流稳定后才提取 `pixi-jv`。需要指定 JLL 二进制来源时绑定已验证的 Conda 构建。
+先由 Pixi 安装并激活命名环境，再由任务启动同一个 rgv。工作流稳定后才提取 `pixi-rgv`。需要指定 JLL 二进制来源时绑定已验证的 Conda 构建。
 
 **实现与复用。** `project.rs`、`julia.rs` 接受实际 prefix/Julia 和独立的项目目录，复用现有 [CLI 参数转发](src/main.rs)与 [Pixi 任务实验](docs/native-design.md#observations-used-to-design-acceptance-tests)。映射按 JLL UUID、Artifact 名、包装包版本和平台匹配，生成项目专用首个 depot 的 `artifacts/Overrides.toml`。
 
-**验收。** 第 4 节的 Pixi 所有权用例通过。普通项目仅需 Pixi 锁和 Manifest。有映射才写精简 `jv.lock`，绑定 Manifest、Pixi 锁摘要及环境，引用已锁构建。原生和映射版各跑 Zstd，核对实际库路径、版本函数、配套程序和往返字节。映射版冷装时服务端无该 Artifact 请求。缺产品、映射或绑定漂移均失败。
+**验收。** 第 4 节的 Pixi 所有权用例通过。普通项目仅需 Pixi 锁和 Manifest。有映射才写精简 `rgv.lock`，绑定 Manifest、Pixi 锁摘要及环境，引用已锁构建。原生和映射版各跑 Zstd，核对实际库路径、版本函数、配套程序和往返字节。映射版冷装时服务端无该 Artifact 请求。缺产品、映射或绑定漂移均失败。
 
 ### F · Julia 预热与 Pkg 退出
 
@@ -110,7 +110,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 4. 路径与锁的验收
 
-项目持有 Project 和目标 Julia 选中的 Manifest。可搬迁的锁只记录依赖选择、摘要和相对引用。源码与 Artifact 安装进 depot，Julia 管理 `compiled/vX.Y/`。机器上的 prefix、depot、缓存绝对路径和编译产物不写入项目锁。拟建缓存使用 `registries-v1/<uuid>/<tree>/`、`trees-v1/<tree>/` 和临时目录。恢复时依次查有序 depot、对象缓存、网络。缓存与目标 depot 各自在本文件系统内校验并原子发布，跨设备可复制，清缓存后安装仍可用。缓存根依次取显式 `--cache-dir`、`JV_CACHE_DIR`、集成入口传入的有效 Pixi 根下的 `jv-cache/`、平台默认目录。独立调用的 Pixi 任务要共享位置时显式传入。[路径设计](docs/native-design.md) · [锁的职责](docs/native-design.md#commands-and-locks)
+项目持有 Project 和目标 Julia 选中的 Manifest。可搬迁的锁只记录依赖选择、摘要和相对引用。源码与 Artifact 安装进 depot，Julia 管理 `compiled/vX.Y/`。机器上的 prefix、depot、缓存绝对路径和编译产物不写入项目锁。拟建缓存使用 `registries-v1/<uuid>/<tree>/`、`trees-v1/<tree>/` 和临时目录。恢复时依次查有序 depot、对象缓存、网络。缓存与目标 depot 各自在本文件系统内校验并原子发布，跨设备可复制，清缓存后安装仍可用。缓存根依次取显式 `--cache-dir`、`RGV_CACHE_DIR`、集成入口传入的有效 Pixi 根下的 `rgv-cache/`、平台默认目录。独立调用的 Pixi 任务要共享位置时显式传入。[路径设计](docs/native-design.md) · [锁的职责](docs/native-design.md#commands-and-locks)
 
 | 用例（目标行为） | 操作与通过条件 | 现有证据 / 需新增的夹具 |
 | --- | --- | --- |
@@ -119,7 +119,7 @@ sha256sum -c "$work/inputs.sha256"
 | 相对路径依赖 | Manifest 记录 `../LocalPkg`，整体搬迁项目与兄弟目录，从别的工作目录启动。检查 `pathof` 指向新位置的工作树，编辑源码后新进程读到新值。移动或删去依赖时错误标出缺失路径。修改开发包依赖声明时严格恢复拒绝漂移，普通写锁更新依赖图。 | [试算读取器](src/resolver/environment.rs)当前拒绝 path。新增可搬迁开发包、Git 固定树和 workspace 夹具。 |
 | 平台选择与完整性 | 首版固定 Linux/glibc 的树和实际库路径。随后给相同 Artifact 名至少两个目标条目，比较目标 Julia 与 Rust 选择的树。无匹配项报平台和标签。每个宣称支持的平台都在对应 runner 加载并调用库。篡改归档、执行位或链接目标须使相应校验失败。并发安装同树、中途终止再重试，只发布完整对象。 | [Zstd 实验](docs/native-design.md)给出一个平台的预期。新增第二平台、无匹配、损坏、中断与跨设备安装用例。其他平台的结果待测。 |
 | 严格恢复与版本化锁 | 普通 Manifest 与 `Manifest-vX.Y.toml` 故意锁不同树，另测仅有普通锁。用目标 Julia 对照选取，两个严格入口恢复前后逐字节比较 Project、所有 Manifest 及适用的附加锁（备份后 `cmp`）。缺少所需锁、改变 compat、改动引用锁摘要或指定错误目标时，安装前非零退出，无写锁、求解或新包落盘。 | [CLI 测试](tests/resolve.py)有文件选择与试算只读断言，[StaticArrays](profiles/precompile/StaticArrays/)有真实锁。新增双锁不同树、缺锁及跨文件绑定漂移。 |
-| Pixi prefix 所有权 | 先运行 `pixi install --locked`，记录 prefix 文件清单、内容摘要和 `pixi.lock`，再用 `pixi run --as-is` 在选定环境执行 jv 任务。核对 `Sys.BINDIR`、活动项目和实际库路径。对照前后清单、锁字节、`conda-meta/`，jv 只向其缓存和 Julia depot 安装。换命名环境、任务工作目录和外置 prefix 重测，禁止 jv 在 Pixi prefix 调 Installer。 | 已有 [Linux 缓存命中实验](docs/native-design.md#observations-used-to-design-acceptance-tests)。新增带任务和两份锁的可重放项目、空缓存及只读 prefix 测试。 |
+| Pixi prefix 所有权 | 先运行 `pixi install --locked`，记录 prefix 文件清单、内容摘要和 `pixi.lock`，再用 `pixi run --as-is` 在选定环境执行 rgv 任务。核对 `Sys.BINDIR`、活动项目和实际库路径。对照前后清单、锁字节、`conda-meta/`，rgv 只向其缓存和 Julia depot 安装。换命名环境、任务工作目录和外置 prefix 重测，禁止 rgv 在 Pixi prefix 调 Installer。 | 已有 [Linux 缓存命中实验](docs/native-design.md#observations-used-to-design-acceptance-tests)。新增带任务和两份锁的可重放项目、空缓存及只读 prefix 测试。 |
 | 预热是否有效 | 分开计时同步、预热和首次正确执行，记录 Julia 构建、CPU 目标、preferences、编译选项、worker 数和实际缓存写入。每轮新建可写 depot，冷热交替。跨机器另计传输、解包和重编译，用同一计算断言判定可用。 | 可直接复用 [StaticArrays 项目与步骤](profiles/precompile/README.md)和[五轮原始样本](profiles/precompile/samples.csv)。历史条件为 Linux x86-64、Julia 1.13.2、CPU 目标 generic、4 workers、相同源码缓存且 Pkg 离线。跨机器数据需另采。 |
 
 ## 5. 第一批可认领的 issue
@@ -136,6 +136,6 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 6. 维护公开原型
 
-jv 采用 [MIT 许可证](LICENSE)。[贡献说明](README.md#contributing-and-license)和 [Linux CI](.github/workflows/ci.yml) 使用相同的锁定构建和 CLI 检查。[夹具来源说明](profiles/README.md#fixture-sources)列出第三方输入。重放步骤提供了原始 General 压缩包的下载地址与校验和。
+rgv 采用 [MIT 许可证](LICENSE)。[贡献说明](README.md#contributing-and-license)和 [Linux CI](.github/workflows/ci.yml) 使用相同的锁定构建和 CLI 检查。[夹具来源说明](profiles/README.md#fixture-sources)列出第三方输入。重放步骤提供了原始 General 压缩包的下载地址与校验和。
 
 保留已有历史，便于比较性能实验。`profile-2026-12-09` 标签标识引入缓存前的实现，`v0.1.0` 标识最初的原型快照。原生安装版本通过第 2 节的验收后，再打新的发布标签。将行为变更和相应回归测试放在同一提交；提交性能样本时附上输入和测量条件。

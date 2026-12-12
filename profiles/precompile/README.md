@@ -13,22 +13,22 @@ In a single MEGAN.jl trial with Julia 1.10.10, the original project copy had a s
 
 ## Replay StaticArrays
 
-[samples.csv](samples.csv) contains the five original trials. The fixture pins the dependency versions. `smoke.jl` checks the matrix-vector result and command-line arguments. Build jv and use Julia 1.13.2. First prepare a source depot online, then copy it and precompile the copy for warm runs.
+[samples.csv](samples.csv) contains the five original trials. The fixture pins the dependency versions. `smoke.jl` checks the matrix-vector result and command-line arguments. Build rgv and use Julia 1.13.2. First prepare a source depot online, then copy it and precompile the copy for warm runs.
 
 ```bash
-jv="$PWD/target/release/jv"
+rgv="$PWD/target/release/rgv"
 project="$PWD/profiles/precompile/StaticArrays"
 work=$(mktemp -d)
 export JULIA_CPU_TARGET=generic
-"$jv" --project "$project" --depot "$work/sources" sync --locked
+"$rgv" --project "$project" --depot "$work/sources" sync --locked
 cp -a "$work/sources" "$work/prepared"
 export JULIA_PKG_OFFLINE=true
-"$jv" --project "$project" --depot "$work/prepared" precompile --jobs 4
+"$rgv" --project "$project" --depot "$work/prepared" precompile --jobs 4
 
-"$jv" --project "$project" --depot "$work/cold-compile" --reuse-depot "$work/sources" precompile --jobs 4
-"$jv" --project "$project" --depot "$work/warm-compile" --reuse-depot "$work/prepared" precompile --jobs 4
-"$jv" --project "$project" --depot "$work/cold-run" --reuse-depot "$work/sources" run "$project/smoke.jl" 'hello world' --flag
-"$jv" --project "$project" --depot "$work/warm-run" --reuse-depot "$work/prepared" run "$project/smoke.jl" 'hello world' --flag
+"$rgv" --project "$project" --depot "$work/cold-compile" --reuse-depot "$work/sources" precompile --jobs 4
+"$rgv" --project "$project" --depot "$work/warm-compile" --reuse-depot "$work/prepared" precompile --jobs 4
+"$rgv" --project "$project" --depot "$work/cold-run" --reuse-depot "$work/sources" run "$project/smoke.jl" 'hello world' --flag
+"$rgv" --project "$project" --depot "$work/warm-run" --reuse-depot "$work/prepared" run "$project/smoke.jl" 'hello world' --flag
 ```
 
 For multiple trials, use a fresh writable depot for every command and alternate whether the cold or warm run goes first. Check for `verified` in the script output and confirm that warm runs leave no new `compiled/` directory in the writable depot.

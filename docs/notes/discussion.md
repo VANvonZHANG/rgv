@@ -1,6 +1,6 @@
 # Initial discussion and product validation
 
-These notes summarize the five questions that led to jv. They retain the technical checks and the proposed customer pilot. For Warehouse, General, PkgServer, Julia Packages, and artifacts, see [Julia package ecosystem](julia-package-ecosystem.md).
+These notes summarize the five questions that led to the original `jv` prototype (now RGV). They retain the technical checks and the proposed customer pilot. For Warehouse, General, PkgServer, Julia Packages, and artifacts, see [Julia package ecosystem](julia-package-ecosystem.md).
 
 ## Nix and uv
 
@@ -61,7 +61,7 @@ Scope the first paid pilot to one project, one Linux x86-64 target, and one acce
 | Use case | Existing tools | What the pilot should establish |
 | --- | --- | --- |
 | Faster Julia CLI and CI workflows | [Juliaup](https://github.com/JuliaLang/juliaup), Pkg, and [Julia CI cache](https://github.com/julia-actions/cache) | Measure the recurring cost of startup and cache misses. A workflow template may be enough if existing tools meet the target. |
-| Offline project delivery | [JuliaHub packaging](https://help.juliahub.com/juliahub/stable/internal/), [offline bundles](https://help.juliahub.com/juliahub/stable/installation/offline_package_bundles.html), [private registries](https://help.juliahub.com/juliahub/stable/tutorials/registry_management/), [PkgServer](https://github.com/JuliaPackaging/PkgServer.jl), and [Apptainer](https://apptainer.org/docs/user/latest/introduction.html) | Compare the customer's current scripts and jv using the same project on the customer's Slurm nodes. Check whether each setup finds missing dependencies and passes acceptance. |
+| Offline project delivery | [JuliaHub packaging](https://help.juliahub.com/juliahub/stable/internal/), [offline bundles](https://help.juliahub.com/juliahub/stable/installation/offline_package_bundles.html), [private registries](https://help.juliahub.com/juliahub/stable/tutorials/registry_management/), [PkgServer](https://github.com/JuliaPackaging/PkgServer.jl), and [Apptainer](https://apptainer.org/docs/user/latest/introduction.html) | Compare the customer's current scripts and RGV using the same project on the customer's Slurm nodes. Check whether each setup finds missing dependencies and passes acceptance. |
 | Application packaging or conflict diagnosis | [AppBundler](https://github.com/PeaceFounder/AppBundler.jl) and the [Pkg resolver](https://github.com/JuliaLang/Pkg.jl/blob/master/src/Resolve/Resolve.jl) | If interviews point to desktop distribution or resolver failures, test improvements with existing tools first. |
 
 Build with the project's Julia version and an isolated depot. Collect package sources, target-platform artifacts, and the necessary example data. Report missing and absolute-path dependencies, and identify a distributable source for each. Record versions, hashes, platform, and the example command. Say which pieces, such as Julia or MPI, come from the cluster and which are bundled. The initial pilot can use a tar archive, scripts, and a report. Reuse Apptainer if the customer already uses it. Include precompile caches by default only after checking target compatibility and measuring transfer, extraction, and net time saved.

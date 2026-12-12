@@ -1,5 +1,7 @@
 # Development lessons
 
+These measurements were made with the original `jv` binary. The current command is `rgv`.
+
 ## Compare inputs and outputs before interpreting timings
 
 Run both solvers on the same project, Julia version, and registry. For successful solves, compare package UUIDs and exact versions. For unsatisfiable cases, check the exit status and explanation. A timer starting after graph pruning and one starting with precomputed constraints measure different work. Measure user-visible time from process launch through result output. The jv `--profile` search timer excludes the time spent fetching and converting dependency data. [First profile](../profiles/2026-12-09/report.md)

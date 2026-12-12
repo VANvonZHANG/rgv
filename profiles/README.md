@@ -36,6 +36,8 @@ bash "$replay_dir/replay/run.sh" "$replay_dir" "$julia" "$archive" "$replay_dir/
 
 ## Replay the cache and remote lookup benchmarks
 
+Use the current `rgv` binary for the candidate and the original tag's `jv` binary for the baseline. Historical samples retain their original labels.
+
 ```bash
 cargo build --release --locked
 cargo build --manifest-path "$replay_dir/Cargo.toml" --release --locked
@@ -46,7 +48,7 @@ curl -fsSL "https://codeload.github.com/JuliaRegistries/General/tar.gz/$commit" 
 cp "$archive" "$replay_dir/replay/inputs/general/General.tar.zst"
 cp profiles/2026-12-10/JSON.Project.toml "$replay_dir/json/Project.toml"
 python3 profiles/2026-12-10/compare.py \
-  --jv "$PWD/target/release/jv" --before "$replay_dir/target/release/jv" \
+  --rgv "$PWD/target/release/rgv" --before "$replay_dir/target/release/jv" \
   --julia "$julia" --fixtures "$replay_dir/replay/inputs" \
   --github-tree "$replay_dir/general" --json-project "$replay_dir/json" --commit "$commit" \
   --pkg-preview "$PWD/profiles/2026-12-10/pkg_preview.jl" \

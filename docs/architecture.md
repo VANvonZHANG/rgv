@@ -1,8 +1,8 @@
-# jv architecture
+# RGV for Julia architecture
 
 ## Runtime and project files
 
-The CLI and Julia subprocess arguments are defined in [src/main.rs](../src/main.rs). `jv resolve` reads the Julia version header and standard library project files from a local installation. It can select an installed Juliaup channel. It then reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions, and compatibility constraints. Rust handles this part of the command. [Runtime lookup](../src/resolver/runtime.rs) · [Project loading](../src/resolver/environment.rs)
+The CLI and Julia subprocess arguments are defined in [src/main.rs](../src/main.rs). `rgv resolve` reads the Julia version header and standard library project files from a local installation. It can select an installed Juliaup channel. It then reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions, and compatibility constraints. Rust handles this part of the command. [Runtime lookup](../src/resolver/runtime.rs) · [Project loading](../src/resolver/environment.rs)
 
 ## Registry sources
 
@@ -14,11 +14,11 @@ The CLI and Julia subprocess arguments are defined in [src/main.rs](../src/main.
 
 General maps package UUIDs to names and directories. A package's `Versions.toml` lists versions, yanked flags, and source tree hashes. `Deps.toml`, `Compat.toml`, and their weak-dependency counterparts provide version-specific constraints.
 
-When preparing a local archive cache, jv writes the TOML bytes and parsed index to a temporary SQLite database and publishes it once complete. Changes to the archive bytes produce a new cache key. The GitHub cache stores retrieved files and missing optional files by commit. In offline mode, the CLI identifies any required metadata missing from the cache. [Registry implementation](../src/resolver/registry.rs) · [SQLite cache](../src/resolver/registry/cache.rs) · [GitHub client](../src/resolver/registry/github.rs)
+When preparing a local archive cache, rgv writes the TOML bytes and parsed index to a temporary SQLite database and publishes it once complete. Changes to the archive bytes produce a new cache key. The GitHub cache stores retrieved files and missing optional files by commit. In offline mode, the CLI identifies any required metadata missing from the cache. [Registry implementation](../src/resolver/registry.rs) · [SQLite cache](../src/resolver/registry/cache.rs) · [GitHub client](../src/resolver/registry/github.rs)
 
 ## Resolution and installation
 
-`jv` supplies PubGrub with candidate versions and interprets package rules as the search needs them. The candidate list excludes yanked versions. A weak dependency may remain absent. If another dependency pulls it in, its version must satisfy the weak constraint. With a Manifest, jv first tries to preserve the other locked versions, then retries with looser version constraints if the first attempt conflicts. [Resolver and selection policy](../src/resolver.rs) · [Version comparison and intervals](../src/resolver/versions.rs) · [Project compatibility syntax](../src/resolver/compat.rs)
+`rgv` supplies PubGrub with candidate versions and interprets package rules as the search needs them. The candidate list excludes yanked versions. A weak dependency may remain absent. If another dependency pulls it in, its version must satisfy the weak constraint. With a Manifest, rgv first tries to preserve the other locked versions, then retries with looser version constraints if the first attempt conflicts. [Resolver and selection policy](../src/resolver.rs) · [Version comparison and intervals](../src/resolver/versions.rs) · [Project compatibility syntax](../src/resolver/compat.rs)
 
 After a successful solve, `--fetch` passes package names, UUIDs, and `git-tree-sha1` values to one Julia subprocess. Pkg uses its standard depot and locks, fetches source trees from the official package server or the server configured by `JULIA_PKG_SERVER`, and verifies each tree hash before adding it to the depot. Pkg handles full installation, artifacts, and builds through `sync`. Use Pkg resolution for workspaces, `[sources]`, path dependencies, explicit Git sources, and pins. [Source fetching](../src/resolver/fetch.jl) · [Package server protocol](https://pkgdocs.julialang.org/v1/protocol/#Resources)
 

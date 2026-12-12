@@ -1,6 +1,8 @@
-# Naming the Julia project tool
+# Why RGV for Julia?
 
-The repository and CLI were named `jv` on December 10, 2026. The short command is easy to type, and the `j` suggests Julia. **jv for Julia** is a descriptive project title. One possible summary is "Restore Julia project dependencies, warm package caches, and run scripts."
+The project and command take their name from Julia's three-dot icon. From left to right, its dots are red, green and purple. R and G name the first two colors. We chose V for *violet* to connect the purple dot with *ultraviolet*. Julia's own graphics code calls the color `julia_purple`. [Julia icon](https://github.com/JuliaLang/julia-logo-graphics/blob/master/images/julia-dots.svg) · [Julia color names](https://github.com/JuliaLang/julia-logo-graphics/blob/master/src/compare_color_to_named_colors.jl)
+
+Use **RGV for Julia** for the project and `rgv` for the command. The original prototype was called `jv`; that spelling still appears in its Git tags, benchmark reports and recorded output.
 
 ## Where `uv` got its name
 
@@ -20,9 +22,3 @@ In October 2024, Charlie Marsh explained that to him, `uv` meant *ultraviolet*. 
 | `c`, `v`, and `vel` | Speed of light or velocity | Very short names are harder to search for. `vel` is easier to distinguish, but leaves the Julia connection implicit. |
 | `jup` | Julia Package and a resemblance to Juliaup | Can be mistaken for a short name for Juliaup, which already manages Julia installations and versions. [Juliaup](https://github.com/JuliaLang/juliaup) |
 | `ion` | Scientific computing and particles | Easy to say. The Redox shell already uses the name. [Ion shell](https://github.com/redox-os/ion) |
-
-## Why `jv`
-
-The prototype already used `jv sync`, `jv resolve`, `jv precompile`, and `jv run`. The verbs tell users what each command does. One proposed reading takes **J from Julia and V from violet**. It recalls the purple dot in the Julia logo and the discussion of ultraviolet. [README](../../README.md) · [Julia logo](https://github.com/JuliaLang/julia-logo-graphics)
-
-Typing `jv sync` and searching for `jv Julia` test different properties of the name. A JSON viewer already uses `jv`, so **jv for Julia** can help people recognize the project in search results. The initial checks covered the local zsh PATH and GitHub. Release channels and command names on target systems still need their own checks. [Existing jv JSON viewer](https://github.com/maxzender/jv)
