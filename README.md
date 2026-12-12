@@ -1,6 +1,6 @@
 # RGV for Julia
 
-<img src="assets/rgv-wordmark.png" alt="RGV in violet beside a red, green and violet parcel" width="320">
+<img src="assets/rgv-wordmark.png" alt="A tricolor parcel beside a red R, green G and violet V" width="320">
 
 A uv-inspired CLI for previewing Julia dependency changes and restoring projects from their native Manifests.
 
