@@ -1,5 +1,7 @@
 # RGV for Julia
 
+<img src="assets/rgv-wordmark.png" alt="RGV in violet beside a red, green and violet parcel" width="320">
+
 A uv-inspired CLI for previewing Julia dependency changes and restoring projects from their native Manifests.
 
 A Julia developer considering a package upgrade wants to see which other packages would move. The next CI job needs to run the versions the team approved. If StaticArrays is a direct dependency, `rgv resolve --update StaticArrays` shows the proposed version changes without editing the project. With a committed Manifest, `rgv sync --locked` restores the recorded environment and `rgv run script.jl` runs the script in it.

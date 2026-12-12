@@ -1,5 +1,7 @@
 # Why RGV for Julia?
 
+<img src="../../assets/rgv-icon.png" alt="RGV package icon" width="64">
+
 The project and command take their name from Julia's three-dot icon. From left to right, its dots are red, green and purple. R and G name the first two colors. We chose V for *violet* to connect the purple dot with *ultraviolet*. Julia's own graphics code calls the color `julia_purple`. [Julia icon](https://github.com/JuliaLang/julia-logo-graphics/blob/master/images/julia-dots.svg) · [Julia color names](https://github.com/JuliaLang/julia-logo-graphics/blob/master/src/compare_color_to_named_colors.jl)
 
 Use **RGV for Julia** for the project and `rgv` for the command. The original prototype was called `jv`; that spelling still appears in its Git tags, benchmark reports and recorded output.
