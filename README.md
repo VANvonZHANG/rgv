@@ -49,6 +49,7 @@ The CLI checks use a temporary registry and depot. Set `JULIA=/path/to/julia` to
 
 ## Project notes
 
+- The [development roadmap](ROADMAP.md) defines the first native release, acceptance tests and starter issues. A [Simplified Chinese edition](ROADMAP.zh-CN.md) is also available.
 - [Architecture and dependencies](docs/architecture.md) describes the responsibilities of Rust and Pkg, registry lookup, caching, and current resolver support.
 - [Development lessons](docs/lessons.md) records the decisions behind PubGrub, registry caching, and precompilation, with links to the measurements.
 - [Benchmarks and reproduction](profiles/README.md) links to the baseline, raw samples, scripts, and fixtures.
