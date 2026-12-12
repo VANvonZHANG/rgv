@@ -22,10 +22,13 @@ tar -xzf profiles/2026-12-09/replay.tar.gz -C "$replay_dir"
 (cd "$replay_dir" && sha256sum -c replay/source.sha256)
 ```
 
-Supply the original `General.tar.zst` to reproduce extraction measurements. The repository ignores `profiles/fixtures/`. Set `archive` to a copy you obtained separately and verify the compressed bytes before running the benchmark. A different encoding of the same registry tree can be used to check version selection, but compression and extraction timings depend on the exact archive.
+Fetch the zstd-compressed snapshot from Julia storage or use an existing copy with the same SHA-256. The URL identifies the General registry UUID and tree. The script below also checks the compressed bytes because extraction timings depend on the encoding.
 
 ```bash
-archive=/path/to/original/General.tar.zst
+set -e
+archive="$replay_dir/General.tar.zst"
+curl --fail --location --output "$archive" \
+  https://storage.julialang.net/registry/23338594-aafe-5451-b93e-139f81909106/5468eb9bc237fd36a0b9f767c0c79c0ff7ba87db.tar.zst
 printf '%s  %s\n' 58b525753525f78a25e5867f5f51530c28e81c7b85a2cd5583a721036c416ed8 "$archive" | sha256sum -c -
 bash "$replay_dir/replay/run.sh" "$replay_dir" "$julia" "$archive" "$replay_dir/first-profile"
 ```
@@ -50,3 +53,9 @@ python3 profiles/2026-12-10/compare.py \
 ```
 
 Absolute paths in the historical samples record the original run. The commands above supply input and output paths for a new run.
+
+## Fixture sources
+
+- The replay bundle includes project metadata for StochParticles 0.14.0, copyright (c) 2026 Fan Zhang. Its MIT license uses the same terms as the [repository license](../LICENSE). [Upstream project](https://github.com/VANvonZHANG/StochParticles.jl/tree/v0.14.0)
+- The replay's Julia tracing script instruments the user's installed Pkg.jl and includes short fragments of its resolver. Pkg.jl is MIT licensed, copyright (c) 2017-2021 Stefan Karpinski, Kristoffer Carlsson, Fredrik Ekre, David Varela, Ian Butterworth, and contributors. [License terms](../LICENSE) · [Upstream attribution](https://github.com/JuliaLang/Pkg.jl/blob/v1.13.0/LICENSE.md)
+- The General snapshot is downloaded separately and contains its own `LICENSE.md`. The StaticArrays fixture includes a Julia project, a generated Manifest and a smoke script. Julia retrieves the listed packages separately under their respective licenses.
