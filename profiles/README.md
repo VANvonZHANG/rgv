@@ -6,6 +6,10 @@
 | 2026-12-10. Cache the local registry and fetch GitHub metadata on demand | [Report](2026-12-10/report.md) · [Raw samples](2026-12-10/samples.json) · [Replay script](2026-12-10/compare.py) |
 | Julia precompilation cache reuse | [Report and steps](precompile/README.md) · [StaticArrays fixture](precompile/StaticArrays/) |
 
+## What is available in a fresh clone
+
+The replay bundle contains the StochParticles project, the synthetic eight-to-seven registry, the profiling scripts, and source checksums. The StaticArrays project, Manifest and smoke script are tracked directly. You can run the [ordinary CLI checks](../README.md#run-the-checks) without a General snapshot. The commands below that measure registry archive extraction require the original compressed archive as a separate input.
+
 ## Restore the baseline
 
 The `profile-2026-12-09` Git tag identifies the verified source baseline. The `source.sha256` file in `2026-12-09/replay.tar.gz` records the Rust and Cargo file hashes. Run the following commands from the repository root and set `julia` to the Julia 1.13.2 executable.
@@ -18,10 +22,11 @@ tar -xzf profiles/2026-12-09/replay.tar.gz -C "$replay_dir"
 (cd "$replay_dir" && sha256sum -c replay/source.sha256)
 ```
 
-Use the original `General.tar.zst` to reproduce the extraction measurements. The local workspace copy is at `profiles/fixtures/General.tar.zst` and can be copied alongside the replay materials. Its SHA-256 is `58b525753525f78a25e5867f5f51530c28e81c7b85a2cd5583a721036c416ed8`. The official server can return a different compression format for the same tree hash. That archive can be used in a separate version-selection check.
+Supply the original `General.tar.zst` to reproduce extraction measurements. The repository ignores `profiles/fixtures/`. Set `archive` to a copy you obtained separately and verify the compressed bytes before running the benchmark. A different encoding of the same registry tree can be used to check version selection, but compression and extraction timings depend on the exact archive.
 
 ```bash
-archive="$PWD/profiles/fixtures/General.tar.zst"
+archive=/path/to/original/General.tar.zst
+printf '%s  %s\n' 58b525753525f78a25e5867f5f51530c28e81c7b85a2cd5583a721036c416ed8 "$archive" | sha256sum -c -
 bash "$replay_dir/replay/run.sh" "$replay_dir" "$julia" "$archive" "$replay_dir/first-profile"
 ```
 
