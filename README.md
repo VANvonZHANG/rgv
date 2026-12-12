@@ -1,6 +1,14 @@
 # jv
 
-`jv` is a command-line tool for Julia projects. It previews dependency changes with a Rust resolver powered by PubGrub and uses Julia's Pkg to install and precompile environments. It can read General metadata from GitHub on demand and reuse local registries and Julia depots across jobs.
+A uv-inspired CLI for previewing Julia dependency changes and restoring projects from their native Manifests.
+
+A Julia developer considering a package upgrade wants to see which other packages would move. The next CI job needs to run the versions the team approved. If StaticArrays is a direct dependency, `jv resolve --update StaticArrays` shows the proposed version changes without editing the project. With a committed Manifest, `jv sync --locked` restores the recorded environment and `jv run script.jl` runs the script in it.
+
+jv takes its cue from uv's project workflow for Python: synchronize an environment, reuse cached packages across jobs, and run code from the project directory. The prototype previews registered Julia dependencies in Rust without starting Julia. Today it calls Pkg.jl to install and precompile. The next milestones use Rust to install from an existing Manifest and then to write one when dependencies change. Julia continues to load, compile and run packages. [uv project workflow](https://docs.astral.sh/uv/guides/projects/) · [jv roadmap](ROADMAP.md)
+
+## How jv fits with Pixi
+
+You can use jv with an existing Julia installation. In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. jv uses that executable to restore Julia packages from `Manifest.toml` into a Julia depot. For standalone projects that also need a pinned Conda runtime, the roadmap calls for using Rattler directly. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
 
 ## Build and run
 
