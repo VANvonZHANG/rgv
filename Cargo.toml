@@ -3,6 +3,8 @@ name = "jv"
 version = "0.1.0"
 description = "A Julia project CLI with a Rust dependency resolver"
 readme = "README.md"
+license = "MIT"
+repository = "https://github.com/VANvonZHANG/jv"
 edition = "2024"
 rust-version = "1.92"
 
