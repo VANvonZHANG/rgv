@@ -47,6 +47,12 @@ python3 tests/resolve.py
 
 The CLI checks use a temporary registry and depot. Set `JULIA=/path/to/julia` to select the runtime. The checks cover version preservation, weak dependencies, conflicts, native environment loading, concurrent cache creation, archive updates, and recovery from an unreadable cache.
 
+## Contributing and license
+
+For a bug report, include the command, Julia version, operating system, and a small Project or registry that reproduces the problem. For a code change, open a pull request with the checks above and the behavior you verified. Linux CI runs them on Ubuntu 24.04 with Rust 1.92.0 and Julia 1.13.2. [Issue tracker](https://github.com/VANvonZHANG/jv/issues) · [CI workflow](.github/workflows/ci.yml)
+
+jv is distributed under the [MIT License](LICENSE).
+
 ## Project notes
 
 - The [development roadmap](ROADMAP.md) defines the first native release, acceptance tests and starter issues. A [Simplified Chinese edition](ROADMAP.zh-CN.md) is also available.

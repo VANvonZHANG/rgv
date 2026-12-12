@@ -1,0 +1,25 @@
+name: Linux checks
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@5c9647d97b78a5debe5164e9eec09d653d29bd71 # v2.6.1
+        with:
+          version: '1.13.2'
+      - name: Install Rust
+        run: rustup toolchain install 1.92.0 --profile minimal
+      - name: Run Rust tests
+        run: cargo +1.92.0 test --locked
+      - name: Build the CLI
+        run: cargo +1.92.0 build --release --locked
+      - name: Exercise dependency previews
+        run: python3 tests/resolve.py
