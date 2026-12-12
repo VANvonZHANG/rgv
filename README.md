@@ -51,7 +51,7 @@ The CLI checks use a temporary registry and depot. Set `JULIA=/path/to/julia` to
 
 For a bug report, include the command, Julia version, operating system, and a small Project or registry that reproduces the problem. For a code change, open a pull request with the checks above and the behavior you verified. Linux CI runs them on Ubuntu 24.04 with Rust 1.92.0 and Julia 1.13.2. [Issue tracker](https://github.com/VANvonZHANG/jv/issues) · [CI workflow](.github/workflows/ci.yml)
 
-jv is distributed under the [MIT License](LICENSE).
+The [MIT License](LICENSE) covers jv, including its source at the `profile-2026-12-09` and `v0.1.0` tags. When redistributing one of those older snapshots, include the current LICENSE file with its source.
 
 ## Project notes
 

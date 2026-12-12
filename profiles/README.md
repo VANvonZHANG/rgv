@@ -18,6 +18,7 @@ The `profile-2026-12-09` Git tag identifies the verified source baseline. The `s
 julia=/path/to/julia-1.13.2/bin/julia
 replay_dir=$(mktemp -d)
 git archive profile-2026-12-09 | tar -x -C "$replay_dir"
+cp LICENSE "$replay_dir/LICENSE"
 tar -xzf profiles/2026-12-09/replay.tar.gz -C "$replay_dir"
 (cd "$replay_dir" && sha256sum -c replay/source.sha256)
 ```
