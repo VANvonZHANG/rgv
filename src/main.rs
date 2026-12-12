@@ -82,7 +82,7 @@ fn main() -> ExitCode {
     match cli.execute() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("jv: {error}");
+            eprintln!("rgv: {error}");
             ExitCode::FAILURE
         }
     }
@@ -156,7 +156,7 @@ impl Cli {
             .status()
             .map_err(|error| format!("launch {:?}: {error}", self.julia))?;
         eprintln!(
-            "jv: {phase} {:.3} s ({status})",
+            "rgv: {phase} {:.3} s ({status})",
             start.elapsed().as_secs_f64()
         );
         let code = status.code().and_then(|code| u8::try_from(code).ok());

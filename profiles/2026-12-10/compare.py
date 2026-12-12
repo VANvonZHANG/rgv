@@ -10,13 +10,14 @@ import tempfile
 import time
 
 parser = argparse.ArgumentParser(description=__doc__)
-for name in ("jv", "before", "julia", "fixtures", "github_tree", "json_project", "pkg_preview", "output"):
+parser.add_argument("--rgv", "--jv", type=Path, required=True)
+for name in ("before", "julia", "fixtures", "github_tree", "json_project", "pkg_preview", "output"):
     parser.add_argument("--" + name.replace("_", "-"), type=Path, required=True)
 parser.add_argument("--commit", required=True)
 args = parser.parse_args()
 
 ROW = re.compile(rb"^\+ \S+ \[([0-9a-f-]{36})\] (\S+)$", re.M)
-PROFILE = re.compile(rb"^jv-profile (\{.*\})$", re.M)
+PROFILE = re.compile(rb"^(?:rgv|jv)-profile (\{.*\})$", re.M)
 rows = []
 env = dict(os.environ, JULIA_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
            JULIA_LOAD_PATH="@:@stdlib", JULIA_PKG_PRECOMPILE_AUTO="0",
@@ -30,7 +31,7 @@ def digest(content):
 
 
 def run(command, depot, cache):
-    settings = dict(env, JULIA_DEPOT_PATH=f"{depot}{os.pathsep}", JV_CACHE_DIR=str(cache))
+    settings = dict(env, JULIA_DEPOT_PATH=f"{depot}{os.pathsep}", RGV_CACHE_DIR=str(cache), JV_CACHE_DIR=str(cache))
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         begin = time.perf_counter_ns()
         proc = subprocess.Popen(command, env=settings, stdout=out, stderr=err)
@@ -73,9 +74,9 @@ def cli(binary, project):
 
 archive = args.fixtures / "general/General.toml"
 inputs = dict(commit=args.commit, snapshot_sha256=digest((archive.parent / "General.tar.zst").read_bytes()),
-              before_sha256=digest(args.before.read_bytes()), jv_sha256=digest(args.jv.read_bytes()),
+              before_sha256=digest(args.before.read_bytes()), jv_sha256=digest(args.rgv.read_bytes()),
               julia=subprocess.check_output([args.julia, "--version"], text=True).strip())
-with tempfile.TemporaryDirectory(prefix="jv-profile-") as temp:
+with tempfile.TemporaryDirectory(prefix="rgv-profile-") as temp:
     base = Path(temp)
     depot = base / "depot"
     depot.mkdir()
@@ -84,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix="jv-profile-") as temp:
         ("8-to-7", args.fixtures / "hard8", args.fixtures / "hard8/registry", None),
     ]:
         previous = cli(args.before, project) + ["--registry", registry]
-        current = cli(args.jv, project) + ["--registry", registry, "--profile"]
+        current = cli(args.rgv, project) + ["--registry", registry, "--profile"]
         pkg = [args.julia, "--startup-file=no", f"--project={project}", args.pkg_preview, registry]
         if count:
             configs = {"old jv": previous, "cache disabled": current + ["--no-registry-cache"],
@@ -109,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix="jv-profile-") as temp:
                         assert sample["profile"]["registry_storage"] == "archive"
 
     project = args.json_project
-    base_cmd = cli(args.jv, project) + ["--profile"]
+    base_cmd = cli(args.rgv, project) + ["--profile"]
     remote = base_cmd + ["--github-general", args.commit]
     baseline, _ = invoke("JSON", "same-commit directory", 0,
                          base_cmd + ["--registry", args.github_tree], project, depot, base / "none", 4)

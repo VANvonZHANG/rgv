@@ -494,7 +494,7 @@ pub fn run(
     };
     if options.profile {
         eprintln!(
-            "jv-profile {}",
+            "rgv-profile {}",
             serde_json::to_string(&profile).expect("serializable profile")
         );
     }

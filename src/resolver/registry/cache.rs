@@ -11,15 +11,25 @@ use tempfile::NamedTempFile;
 use super::{Entry, Index};
 
 pub(super) fn root() -> Option<PathBuf> {
-    env::var_os("JV_CACHE_DIR")
-        .filter(|path| !path.is_empty())
+    ["RGV_CACHE_DIR", "JV_CACHE_DIR"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .find(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             env::var_os("XDG_CACHE_HOME")
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from)
                 .or_else(|| env::home_dir().map(|home| home.join(".cache")))
-                .map(|dir| dir.join("jv"))
+                .map(|dir| {
+                    let current = dir.join("rgv");
+                    let legacy = dir.join("jv");
+                    if !current.exists() && legacy.is_dir() {
+                        legacy
+                    } else {
+                        current
+                    }
+                })
         })
 }
 

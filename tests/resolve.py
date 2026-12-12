@@ -11,7 +11,7 @@ from uuid import UUID
 
 
 ROOT = Path(__file__).resolve().parents[1]
-JV = ROOT / "target/release/jv"
+RGV = ROOT / "target/release/rgv"
 JULIA = os.environ.get("JULIA", "julia")
 NAMES = ("CoreLib", "Reader", "Writer", "WeakClient", "Adapter")
 IDS = {name: str(UUID(int=index)) for index, name in enumerate(NAMES, 1)}
@@ -66,7 +66,7 @@ def run_checks(base):
         files = (project_file, manifest)
         before = [f.read_bytes() if f.exists() else None for f in files]
         result = subprocess.run(
-            [JV, "--julia", julia, *flags, "--project", project, "--depot", base / "depot",
+            [RGV, "--julia", julia, *flags, "--project", project, "--depot", base / "depot",
              "resolve", "--registry", snapshot, *args],
             capture_output=True, text=True, timeout=90, env=env,
         )
@@ -118,7 +118,7 @@ def run_checks(base):
     descriptor = base / "registry.toml"
     descriptor.write_text(f'uuid = "{UUID(int=10)}"\npath = "{archive.name}"\ngit-tree-sha1 = "{"0" * 40}"\n')
     cache = base / "cache"
-    cache_env = dict(os.environ, JV_CACHE_DIR=str(cache))
+    cache_env = dict(os.environ, RGV_CACHE_DIR=str(cache))
     # Two processes can prepare the same immutable snapshot simultaneously.
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(preview, snapshot=descriptor, env=cache_env) for _ in range(2)]
@@ -126,6 +126,23 @@ def run_checks(base):
     entries = list(cache.glob("registry-snapshot-v1/*.sqlite3"))
     assert len(entries) == 1
     assert preview(snapshot=descriptor, env=cache_env) == expected
+
+    cache_home = base / "xdg-cache"
+    legacy = cache_home / "jv"
+    legacy.mkdir(parents=True)
+    default_env = dict(os.environ, XDG_CACHE_HOME=str(cache_home))
+    for key in ("RGV_CACHE_DIR", "JV_CACHE_DIR"):
+        default_env.pop(key, None)
+    assert preview(snapshot=descriptor, env=default_env) == expected
+    assert list(legacy.glob("registry-snapshot-v1/*.sqlite3"))
+    assert not (cache_home / "rgv").exists()
+
+    legacy_override = base / "legacy-override"
+    both = dict(cache_env, JV_CACHE_DIR=str(legacy_override))
+    assert preview(snapshot=descriptor, env=both) == expected
+    assert not legacy_override.exists()
+    assert preview(snapshot=descriptor, env=dict(default_env, JV_CACHE_DIR=str(legacy_override))) == expected
+    assert list(legacy_override.glob("registry-snapshot-v1/*.sqlite3"))
 
     # A stale descriptor hash cannot make changed archive bytes reuse old metadata.
     with versions_file.open("a") as f:
@@ -190,6 +207,6 @@ def run_checks(base):
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory(prefix="jv-resolver-") as work:
+    with TemporaryDirectory(prefix="rgv-resolver-") as work:
         run_checks(Path(work))
     print("PubGrub preview checks passed")

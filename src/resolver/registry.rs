@@ -126,7 +126,7 @@ impl Files {
             }
             let start = Instant::now();
             if let Err(error) = cache::publish(&path, entries, &index) {
-                eprintln!("jv: registry cache {}: {error}", path.display());
+                eprintln!("rgv: registry cache {}: {error}", path.display());
             }
             timing.cache_write_ms = super::ms(start.elapsed());
         }

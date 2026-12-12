@@ -1,10 +1,10 @@
 [package]
-name = "jv"
+name = "rgv"
 version = "0.1.0"
 description = "A uv-inspired CLI for previewing Julia dependency changes and restoring projects from their native Manifests."
 readme = "README.md"
 license = "MIT"
-repository = "https://github.com/VANvonZHANG/jv"
+repository = "https://github.com/VANvonZHANG/rgv"
 edition = "2024"
 rust-version = "1.92"
 
