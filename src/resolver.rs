@@ -15,6 +15,12 @@ use pubgrub::{
 mod compat;
 mod environment;
 mod fetch;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "strict CLI wiring follows Artifact selection")
+)]
+mod install;
 mod provision;
 mod registry;
 mod runtime;

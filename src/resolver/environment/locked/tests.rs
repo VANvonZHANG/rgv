@@ -91,7 +91,7 @@ fn recovers_registered_trees_and_bundled_stdlibs() {
         };
         assert_eq!(package.name, name);
         assert_eq!(version.to_string(), release);
-        assert_eq!(tree, hash);
+        assert_eq!(tree.to_string(), hash);
     }
 }
 
@@ -138,6 +138,15 @@ fn rejects_project_sources_and_workspaces() {
     ] {
         let err = check(&format!("{PROJECT}\n{extra}"), MANIFEST).unwrap_err();
         assert!(err.to_string().contains("Project.toml"), "{err}");
+    }
+}
+
+#[test]
+fn rejects_package_names_that_could_change_the_install_path() {
+    for name in ["", ".", "..", "../outside", "/absolute", "a/b", r"a\b"] {
+        let manifest = MANIFEST.replace("[[deps.Zstd_jll]]", &format!("[[deps.'{name}']]"));
+        let err = check(PROJECT, &manifest).unwrap_err();
+        assert!(err.to_string().contains("invalid package name"), "{err}");
     }
 }
 

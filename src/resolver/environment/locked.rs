@@ -3,6 +3,7 @@ use super::{
     validate_entries,
 };
 use compat::VersionSpec;
+use gix_hash::ObjectId;
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,14 +30,7 @@ pub(crate) struct LockedPackage {
 #[derive(Debug)]
 pub(crate) enum Source {
     Stdlib,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "registered trees are not installed yet")
-    )]
-    Registered {
-        version: Release,
-        tree: String,
-    },
+    Registered { version: Release, tree: ObjectId },
 }
 
 #[derive(Deserialize)]
@@ -92,6 +86,11 @@ impl LockedProject {
             return Err(io::Error::other(
                 "locked installs require manifest_format 2.0",
             ));
+        }
+        for name in self.lock.deps.keys() {
+            if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\', '\0']) {
+                return Err(io::Error::other(format!("invalid package name {name:?}")));
+            }
         }
         validate_entries(&self.lock.deps)?;
         if self.lock.project_hash != project_hash(&self.project, &self.specs) {
@@ -229,7 +228,7 @@ impl ManifestEntry {
             .ok_or_else(|| io::Error::other(format!("missing git-tree-sha1 for {name}")))?;
         Ok(Source::Registered {
             version,
-            tree: tree.to_ascii_lowercase(),
+            tree: tree.parse().map_err(io::Error::other)?,
         })
     }
 }

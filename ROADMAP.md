@@ -18,7 +18,7 @@ Rust will manage Julia dependencies. Julia will continue to load modules, compil
 | Experiment only | A Linux Zstd probe identified the library actually loaded from an Artifact and from a manually mapped Conda prefix. A separate Pixi task ran CodecZstd using a warm depot. The observations and test conditions are recorded here. The [Zstd fixture](zstd-smoke/README.md) now supplies the locked inputs for native installation. | [Reference probes](docs/native-design.md#observations-used-to-design-acceptance-tests) |
 | Planned | Rust strict installation and Artifact selection, Julia dependency resolution with resolvo, native Manifest writes, directed updates and the `instantiate` alias. Conda lock replay, Pixi integration, optional `rgv.lock` and Pkg-free warm-up also need implementation. The current crate depends on PubGrub 0.4, rusqlite and ureq. | [Cargo manifest](Cargo.toml) · [Current commands](src/main.rs) · [Target contracts](docs/native-design.md#commands-and-locks) |
 
-**First checkout.** Follow the README to build the release binary and run the Rust and Python checks. The Python registry uses placeholder tree hashes. Use it to test selection policy. Start installer work at item 3 in section 5 with the [Rust lock reader](src/resolver/environment/locked.rs) and the [Zstd fixture](zstd-smoke/README.md). Ordinary development does not require the historical General archive used for the extraction benchmark. [Build and checks](README.md) · [Preview fixture](tests/resolve.py) · [Benchmark inputs](profiles/README.md)
+**First checkout.** Follow the README to build the release binary and run the Rust and Python checks. The Python registry uses placeholder tree hashes. Use it to test selection policy. Continue at item 4 in section 5 with the [source installer](src/resolver/install.rs) and the [Zstd fixture](zstd-smoke/README.md). Ordinary development does not require the historical General archive used for the extraction benchmark. [Build and checks](README.md) · [Preview fixture](tests/resolve.py) · [Benchmark inputs](profiles/README.md)
 
 ## 2. First deliverable: restore and run Zstd
 
@@ -108,7 +108,7 @@ Use isolated project roots, a fresh first writable depot and explicitly named ca
 
 ## 5. First installation tasks
 
-The [fixture](zstd-smoke/README.md) and [Manifest reader](src/resolver/environment/locked.rs) are in place. Item 3 is next. Artifact selection in item 4 can start with unpacked sources.
+The [fixture](zstd-smoke/README.md), [Manifest reader](src/resolver/environment/locked.rs) and [source installer](src/resolver/install.rs) cover items 1 through 3. The [mirror test](zstd-smoke/README.md#check-the-rust-source-installer) calls the installer directly. Item 4 can read the installed wrapper and reuse the [tree verifier and publisher](src/resolver/install/tree.rs). Item 5 connects the CLI.
 
 | Issue | Inputs and deliverable | Depends on | Definition of done |
 | --- | --- | --- | --- |
