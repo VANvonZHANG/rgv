@@ -3,3 +3,4 @@
 /pubgrub/
 .tgrep/
 __pycache__/
+**/.rgv/env/

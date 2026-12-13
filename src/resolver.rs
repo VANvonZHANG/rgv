@@ -15,9 +15,11 @@ use pubgrub::{
 mod compat;
 mod environment;
 mod fetch;
+mod provision;
 mod registry;
 mod runtime;
 mod versions;
+pub use provision::provision;
 use registry::{Registry, RegistrySource};
 
 #[derive(clap::Args)]

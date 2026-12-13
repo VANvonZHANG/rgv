@@ -50,6 +50,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Install the Manifest's Julia 1.12 release in .rgv/env with Rattler.
+    Provision,
+
     /// Instantiate the project with automatic Pkg precompilation disabled.
     Sync {
         /// Require a Manifest matching the current project before instantiation.
@@ -98,6 +101,15 @@ impl Cli {
             return Err(format!("no Julia project file in {}", project.display()));
         }
 
+        if let Action::Provision = self.action {
+            if self.julia != "julia" || self.channel.is_some() || self.depot.is_some() {
+                return Err(
+                    "provision does not accept a Julia executable, channel or depot".into(),
+                );
+            }
+            resolver::provision(&project).map_err(|e| e.to_string())?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let depots = self
             .depot
             .as_deref()
@@ -123,7 +135,7 @@ impl Cli {
         }
 
         let phase = match &self.action {
-            Action::Resolve(_) => unreachable!(),
+            Action::Provision | Action::Resolve(_) => unreachable!(),
             Action::Sync { locked } => {
                 let script = if *locked {
                     LOCKED_INSTANTIATE

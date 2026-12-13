@@ -8,10 +8,6 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 use uuid::Uuid;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the native installer has no CLI caller yet")
-)]
 pub(super) mod locked;
 
 pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
