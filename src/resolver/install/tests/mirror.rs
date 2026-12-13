@@ -1,27 +1,33 @@
 use super::{Server, TARGET};
-use crate::resolver::{environment::locked, install::restore, runtime::Runtime};
+use crate::resolver::{
+    environment::locked,
+    install::{Target, artifacts, restore},
+    runtime::Runtime,
+};
 use anyhow::Result;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process::Command};
 
 #[test]
 #[ignore = "requires Julia 1.12.7 and RGV_ZSTD_MIRROR prepared by zstd-smoke/prepare.sh"]
-fn restore_zstd_sources() -> Result<()> {
+fn restore_zstd_project() -> Result<()> {
     let mirror = PathBuf::from(env::var("RGV_ZSTD_MIRROR")?);
     let julia = env::var_os("RGV_JULIA").unwrap_or_else(|| "julia".into());
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
     let project = root.join("project");
     fs::create_dir(&project)?;
-    let inputs = ["Project.toml", "Manifest.toml"];
+    let inputs = ["Project.toml", "Manifest.toml", "smoke.jl"];
     for file in inputs {
         fs::copy(Path::new("zstd-smoke").join(file), project.join(file))?;
     }
     let runtime = Runtime::read(&project, &julia, None, None)?;
     assert_eq!(runtime.version.to_string(), "1.12.7");
     let lock = locked::read(&project)?.validate(&runtime.version, &runtime.stdlibs)?;
-    let server = Server::new(move |path| fs::read(mirror.join(path.strip_prefix('/')?)).ok());
+    let server = Server::with_failure(
+        move |path| fs::read(mirror.join(path.strip_prefix('/')?)).ok(),
+        b"HTTP/1.1 500 Missing fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
     let cache_dir = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir())?;
     let cache = cache_dir.path().join("cache");
     let shared = root.join("shared");
@@ -44,11 +50,21 @@ fn restore_zstd_sources() -> Result<()> {
     requests.sort();
     assert_eq!(requests, expected);
     assert_eq!(roots.len(), 3);
-    assert!(
-        shared
-            .join("packages/Zstd_jll/YX1LN/Artifacts.toml")
-            .is_file()
-    );
+    let wrapper = shared.join("packages/Zstd_jll/YX1LN");
+    let musl = artifacts::read(
+        &wrapper,
+        Target {
+            libc: "musl",
+            ..TARGET
+        },
+    )?;
+    assert_eq!(musl.len(), 1);
+    assert_eq!(musl[0].name, "Zstd");
+    let unmatched = Target {
+        arch: "s390x",
+        ..TARGET
+    };
+    assert!(artifacts::read(&wrapper, unmatched).is_err());
 
     let relocated = root.join("second-project");
     fs::create_dir(&relocated)?;
@@ -59,10 +75,16 @@ fn restore_zstd_sources() -> Result<()> {
     let fresh = root.join("fresh");
     let unused = root.join("unused-cache");
     let depots = [fresh.clone(), shared.clone()];
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o555))?;
-    let reused = restore(&second, &depots, &unused, &server.url, false, TARGET)?;
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755))?;
-    assert_eq!(reused, roots);
+    let chmod = |mode| {
+        Command::new("chmod")
+            .args(["-R", mode])
+            .arg(&shared)
+            .status()
+    };
+    assert!(chmod("a-w")?.success());
+    let reused = restore(&second, &depots, &unused, &server.url, false, TARGET);
+    assert!(chmod("u+w")?.success());
+    assert_eq!(reused?, roots);
     assert!(!fresh.exists() && !unused.exists());
 
     fs::remove_dir_all(cache.join("downloads"))?;
@@ -84,7 +106,14 @@ fn restore_zstd_sources() -> Result<()> {
             .env("JULIA_DEPOT_PATH", env::join_paths([depot.as_path(), Path::new("")])?)
             .env("JULIA_LOAD_PATH", "@:@stdlib")
             .args(["--startup-file=no", "--compiled-modules=existing", "--project=.", "-e", r#"
-                using TOML, Pkg
+                include("smoke.jl")
+                using Artifacts, Base.BinaryPlatforms, TOML, Pkg
+                bindings = joinpath(source_dir, "Artifacts.toml")
+                zstd_hash(arch, libc) = artifact_hash("Zstd", bindings; platform=Platform(arch, "linux"; libc))
+                @assert string(zstd_hash("x86_64", "glibc")) == basename(artifact_dir)
+                @assert string(zstd_hash("x86_64", "musl")) == only(ARGS)
+                @assert isnothing(zstd_hash("s390x", "glibc"))
+                @assert bytes2hex(Pkg.GitTools.tree_hash(artifact_dir)) == basename(artifact_dir)
                 for (name, group) in TOML.parsefile("Manifest.toml")["deps"]
                     pkg = only(group)
                     haskey(pkg, "git-tree-sha1") || continue
@@ -96,7 +125,7 @@ fn restore_zstd_sources() -> Result<()> {
                     @assert bytes2hex(Pkg.GitTools.tree_hash(path)) == hash
                     @assert !ispath(joinpath(path, "conda-meta"))
                 end
-            "#]).status()?;
+            "#]).arg(musl[0].tree.to_string()).status()?;
         assert!(status.success());
         for file in inputs {
             assert_eq!(
