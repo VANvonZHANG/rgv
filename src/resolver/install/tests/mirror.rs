@@ -1,5 +1,5 @@
-use super::Server;
-use crate::resolver::{environment::locked, install::sources, runtime::Runtime};
+use super::{Server, TARGET};
+use crate::resolver::{environment::locked, install::restore, runtime::Runtime};
 use anyhow::Result;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -25,17 +25,19 @@ fn restore_zstd_sources() -> Result<()> {
     let cache_dir = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir())?;
     let cache = cache_dir.path().join("cache");
     let shared = root.join("shared");
-    let roots = sources(
+    let roots = restore(
         &lock,
         std::slice::from_ref(&shared),
         &cache,
         &server.url,
         false,
+        TARGET,
     )?;
     let mut expected: Vec<_> = include_str!("../../../../zstd-smoke/objects.sha256")
         .lines()
-        .filter_map(|line| line.split_once("  package/"))
-        .map(|(_, key)| format!("/package/{key}"))
+        .filter_map(|line| line.split_once("  "))
+        .filter(|(_, key)| key.starts_with("package/") || key.starts_with("artifact/"))
+        .map(|(_, key)| format!("/{key}"))
         .collect();
     expected.sort();
     let mut requests = server.requests();
@@ -58,21 +60,22 @@ fn restore_zstd_sources() -> Result<()> {
     let unused = root.join("unused-cache");
     let depots = [fresh.clone(), shared.clone()];
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o555))?;
-    let reused = sources(&second, &depots, &unused, &server.url, false)?;
+    let reused = restore(&second, &depots, &unused, &server.url, false, TARGET)?;
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o755))?;
     assert_eq!(reused, roots);
     assert!(!fresh.exists() && !unused.exists());
 
     fs::remove_dir_all(cache.join("downloads"))?;
-    let offline = sources(
+    let offline = restore(
         &second,
         std::slice::from_ref(&fresh),
         &cache,
         &server.url,
         true,
+        TARGET,
     )?;
     assert_eq!(offline.len(), 3);
-    assert_eq!(server.requests().len(), 3);
+    assert_eq!(server.requests().len(), expected.len());
     fs::remove_dir_all(cache)?;
 
     for (project, depot) in [(project, shared), (relocated, fresh)] {

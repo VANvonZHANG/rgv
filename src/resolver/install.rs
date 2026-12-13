@@ -1,6 +1,7 @@
 use super::environment::locked::{LockedEnvironment, Source};
 use anyhow::{Context, Result, ensure};
 use artifacts::Download;
+pub(super) use artifacts::Target;
 use flate2::read::MultiGzDecoder;
 use gix_hash::ObjectId;
 use rattler_build_source_cache::{
@@ -21,12 +22,13 @@ mod artifacts;
 mod tests;
 mod tree;
 
-pub(super) fn sources(
+pub(super) fn restore(
     lock: &LockedEnvironment,
     depots: &[PathBuf],
     cache: &Path,
     server: &Url,
     offline: bool,
+    target: Target<'_>,
 ) -> Result<BTreeMap<Uuid, PathBuf>> {
     let mut store = TreeStore {
         cache,
@@ -34,6 +36,7 @@ pub(super) fn sources(
         downloads: None,
     };
     let mut roots = BTreeMap::new();
+    let mut bindings = Vec::new();
     for (&uuid, package) in &lock.packages {
         let Source::Registered { version, tree } = &package.source else {
             continue;
@@ -43,17 +46,52 @@ pub(super) fn sources(
         let slug = slug(uuid, id);
         // Julia searches every depot for the current slug before trying the legacy four-character form.
         let paths = [parent.join(&slug), parent.join(&slug[..4])];
-        let mut url = server.clone();
-        url.path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("invalid package server URL"))?
-            .pop_if_empty()
-            .extend(["package", &uuid.to_string(), &id.to_string()]);
+        let url = server_url(server, &["package", &uuid.to_string(), &id.to_string()])?;
         let root = store
             .install(depots, &paths, id, url, &[])
             .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?;
+        let selected = artifacts::read(&root, target)
+            .with_context(|| format!("read Artifacts for {} {version} ({uuid})", package.name))?;
+        for artifact in selected {
+            bindings.push((&package.name, uuid, artifact));
+        }
         roots.insert(uuid, root);
     }
+
+    if let Some((package, uuid, artifact)) = bindings.first() {
+        for depot in depots {
+            let path = depot.join("artifacts/Overrides.toml");
+            ensure!(
+                !path.try_exists()?,
+                "{package} ({uuid}) Artifact {}: unsupported overrides at {}",
+                artifact.name,
+                path.display()
+            );
+        }
+    }
+    for (package, uuid, artifact) in bindings {
+        let hash = artifact.tree.to_string();
+        let path = Path::new("artifacts").join(&hash);
+        let url = server_url(server, &["artifact", &hash])?;
+        store
+            .install(depots, &[path], artifact.tree, url, &artifact.downloads)
+            .with_context(|| {
+                format!(
+                    "install {package} ({uuid}) Artifact {} ({hash})",
+                    artifact.name
+                )
+            })?;
+    }
     Ok(roots)
+}
+
+fn server_url(server: &Url, segments: &[&str]) -> Result<Url> {
+    let mut url = server.clone();
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("invalid package server URL"))?
+        .pop_if_empty()
+        .extend(segments);
+    Ok(url)
 }
 
 fn slug(uuid: Uuid, tree: ObjectId) -> String {

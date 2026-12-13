@@ -1,4 +1,4 @@
-use super::sources;
+use super::{Target, restore};
 use crate::resolver::environment::locked::{LockedEnvironment, LockedPackage, Source};
 use crate::resolver::versions::Release;
 use flate2::{Compression, write::GzEncoder};
@@ -82,6 +82,11 @@ impl Drop for Server {
     }
 }
 
+const TARGET: Target<'_> = Target {
+    arch: "x86_64",
+    os: "linux",
+    libc: "glibc",
+};
 const ID: Uuid = uuid::uuid!("3f36b762-50ae-4175-9f9e-fc269e62a396");
 const TREE: &str = "c71753f567daeb6570192ab50a7f74e18a68f14b";
 const INSTALLED: &str = "depot/packages/Demo/Y20PU";
@@ -105,11 +110,15 @@ fn package() -> Vec<u8> {
 }
 
 fn demo_lock() -> LockedEnvironment {
+    lock_for_tree(TREE.parse().unwrap())
+}
+
+fn lock_for_tree(tree: gix_hash::ObjectId) -> LockedEnvironment {
     let demo = LockedPackage {
         name: "Demo".into(),
         source: Source::Registered {
             version: Release::parse("1.0.0").unwrap(),
-            tree: TREE.parse().unwrap(),
+            tree,
         },
     };
     LockedEnvironment {
@@ -119,12 +128,13 @@ fn demo_lock() -> LockedEnvironment {
 }
 
 fn install(root: &Path, server: &Server, offline: bool) -> anyhow::Result<PathBuf> {
-    let paths = sources(
+    let paths = restore(
         &demo_lock(),
         &[root.join("depot")],
         &root.join("cache"),
         &server.url,
         offline,
+        TARGET,
     )?;
     Ok(paths[&ID].clone())
 }
@@ -135,14 +145,15 @@ fn concurrent_installs_fetch_once_and_preserve_the_only_directory() {
     let root = tmp.path();
     let server = Server::new(|_| Some(package()));
     let start = Barrier::new(3);
-    let restore = |depot: &str| {
+    let install_into = |depot: &str| {
         start.wait();
-        let paths = sources(
+        let paths = restore(
             &demo_lock(),
             &[root.join(depot)],
             &root.join("cache"),
             &server.url,
             false,
+            TARGET,
         )
         .unwrap();
         let path = &paths[&ID];
@@ -160,7 +171,7 @@ fn concurrent_installs_fetch_once_and_preserve_the_only_directory() {
     };
     thread::scope(|scope| {
         for depot in ["depot", "depot", "another"] {
-            scope.spawn(move || restore(depot));
+            scope.spawn(move || install_into(depot));
         }
     });
     assert_eq!(server.requests(), [format!("/package/{ID}/{TREE}")]);
@@ -178,12 +189,13 @@ fn searches_all_current_slugs_before_reusing_a_legacy_slug() -> anyhow::Result<(
     fs::rename(&current, &legacy)?;
     let depots = [first, root.join("depot")];
     let lookup = || {
-        sources(
+        restore(
             &demo_lock(),
             &depots,
             &root.join("empty"),
             &server.url,
             true,
+            TARGET,
         )
     };
     assert_eq!(lookup()?[&ID], legacy);
@@ -235,14 +247,15 @@ fn refuses_to_mask_tampering_in_the_first_depot_or_the_verified_cache() -> anyho
     let first = install(root, &server, false)?;
     let cache = root.join("cache");
     let shared = root.join("shared");
-    let restore = |depots: &[PathBuf]| sources(&demo_lock(), depots, &cache, &server.url, true);
-    let second = restore(std::slice::from_ref(&shared))?[&ID].clone();
+    let lookup =
+        |depots: &[PathBuf]| restore(&demo_lock(), depots, &cache, &server.url, true, TARGET);
+    let second = lookup(std::slice::from_ref(&shared))?[&ID].clone();
     fs::write(first.join("bin/tool"), "changed")?;
-    assert!(restore(&[root.join("depot"), shared]).is_err());
+    assert!(lookup(&[root.join("depot"), shared]).is_err());
     assert_eq!(fs::read(second.join("bin/tool"))?, b"julia\n");
 
     fs::write(cache.join("trees").join(TREE).join("bin/tool"), "changed")?;
-    assert!(restore(&[root.join("empty")]).is_err());
+    assert!(lookup(&[root.join("empty")]).is_err());
     assert!(!root.join("empty/packages/Demo/Y20PU").exists());
     assert_eq!(server.requests().len(), 1);
     Ok(())
@@ -351,4 +364,5 @@ fn tries_declared_mirrors_in_order_only_after_a_missing_object() -> anyhow::Resu
     Ok(())
 }
 
+mod artifacts;
 mod mirror;
