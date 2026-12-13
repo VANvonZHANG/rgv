@@ -39,7 +39,8 @@ fn run(project: &str, manifests: &[(&str, &str)]) -> io::Result<LockedEnvironmen
     for (name, content) in inputs.clone() {
         fs::write(dir.join(name), content).unwrap();
     }
-    let result = read(dir, &Release::parse("1.12.7").unwrap(), &stdlibs());
+    let result =
+        read(dir).and_then(|project| project.validate(&Release::parse("1.12.7")?, &stdlibs()));
     assert_eq!(fs::read_dir(dir).unwrap().count(), manifests.len() + 1);
     for (name, content) in inputs {
         assert_eq!(

@@ -29,7 +29,14 @@ pub(crate) struct LockedPackage {
 #[derive(Debug)]
 pub(crate) enum Source {
     Stdlib,
-    Registered { version: Release, tree: String },
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "registered trees are not installed yet")
+    )]
+    Registered {
+        version: Release,
+        tree: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -41,24 +48,23 @@ struct Manifest {
     deps: Entries,
 }
 
-pub(crate) fn read(
-    dir: &Path,
-    version: &Release,
-    stdlibs: &HashMap<String, Builtin>,
-) -> io::Result<LockedEnvironment> {
-    if !matches!(version.core, [1, 12, _]) {
-        return Err(io::Error::other(format!(
-            "locked project hash verification requires Julia 1.12, got {version}"
-        )));
-    }
-    let project = read_project(dir, version)?;
+pub(crate) struct LockedProject {
+    manifest: PathBuf,
+    project: ProjectFile,
+    specs: BTreeMap<String, VersionSpec>,
+    lock: Manifest,
+}
+
+pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
+    let series = Release::parse("1.12")?;
+    let project = read_project(dir, &series)?;
     let mut specs = BTreeMap::new();
     for (name, raw) in &project.compat {
         let spec = VersionSpec::parse(raw)
             .map_err(|e| io::Error::other(format!("{}: [compat] {name}: {e}", dir.display())))?;
-        specs.insert(name.as_str(), spec);
+        specs.insert(name.clone(), spec);
     }
-    let manifest = manifest_file(dir, version, project.manifest.as_deref()).ok_or_else(|| {
+    let manifest = manifest_file(dir, &series, project.manifest.as_deref()).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!(
@@ -68,36 +74,80 @@ pub(crate) fn read(
         )
     })?;
     let lock: Manifest = read_toml(&manifest)?;
-    let packages = lock
-        .validate(&project, &specs, version, stdlibs)
-        .map_err(|e| io::Error::other(format!("{}: {e}", manifest.display())))?;
-    Ok(LockedEnvironment { manifest, packages })
+    let inputs = LockedProject {
+        manifest,
+        project,
+        specs,
+        lock,
+    };
+    inputs
+        .check()
+        .map_err(|e| io::Error::other(format!("{}: {e}", inputs.manifest.display())))?;
+    Ok(inputs)
+}
+
+impl LockedProject {
+    fn check(&self) -> io::Result<()> {
+        if self.lock.manifest_format != "2.0" {
+            return Err(io::Error::other(
+                "locked installs require manifest_format 2.0",
+            ));
+        }
+        validate_entries(&self.lock.deps)?;
+        if self.lock.project_hash != project_hash(&self.project, &self.specs) {
+            return Err(io::Error::other(
+                "stale project_hash, check the project's dependencies and [compat]",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn runtime_version(&self) -> io::Result<Release> {
+        let raw = &self.lock.julia_version;
+        let version = Release::parse(raw)?;
+        if *raw != format!("1.12.{}", version.core[2]) {
+            return Err(io::Error::other(format!(
+                "{}: expected a stable Julia 1.12.x release, got {raw}",
+                self.manifest.display()
+            )));
+        }
+        if let Some(spec) = self.specs.get("julia") {
+            spec.check("julia", &version)?;
+        }
+        Ok(version)
+    }
+
+    pub(crate) fn validate(
+        self,
+        version: &Release,
+        stdlibs: &HashMap<String, Builtin>,
+    ) -> io::Result<LockedEnvironment> {
+        let packages = self
+            .lock
+            .validate(&self.project, &self.specs, version, stdlibs)
+            .map_err(|e| io::Error::other(format!("{}: {e}", self.manifest.display())))?;
+        Ok(LockedEnvironment {
+            manifest: self.manifest,
+            packages,
+        })
+    }
 }
 
 impl Manifest {
     fn validate(
         self,
         project: &ProjectFile,
-        specs: &BTreeMap<&str, VersionSpec>,
+        specs: &BTreeMap<String, VersionSpec>,
         version: &Release,
         stdlibs: &HashMap<String, Builtin>,
     ) -> io::Result<BTreeMap<Uuid, LockedPackage>> {
-        if self.manifest_format != "2.0" {
-            return Err(io::Error::other(
-                "locked installs require manifest_format 2.0",
-            ));
-        }
-        if Release::parse(&self.julia_version)?.core[..2] != version.core[..2] {
+        if !matches!(version.core, [1, 12, _])
+            || Release::parse(&self.julia_version)?.core[..2] != version.core[..2]
+        {
             return Err(io::Error::other(format!(
-                "julia_version {} does not match Julia {version}",
+                "julia_version {} does not match Julia {version} or the supported 1.12 series",
                 self.julia_version
             )));
-        }
-        validate_entries(&self.deps)?;
-        if self.project_hash != project_hash(project, specs) {
-            return Err(io::Error::other(
-                "stale project_hash, check the project's dependencies and [compat]",
-            ));
         }
         if let Some(spec) = specs.get("julia") {
             spec.check("julia", version)?;
@@ -186,7 +236,7 @@ impl ManifestEntry {
 
 // Julia 1.12 Pkg.Types.workspace_resolve_hash separates the sorted dependency
 // and weak dependency lists with blank lines, then prints their VersionSpecs.
-fn project_hash(project: &ProjectFile, specs: &BTreeMap<&str, VersionSpec>) -> String {
+fn project_hash(project: &ProjectFile, specs: &BTreeMap<String, VersionSpec>) -> String {
     let mut deps = project.deps.clone();
     if let (Some(name), Some(uuid)) = (&project.name, project.uuid) {
         deps.insert(name.clone(), uuid);

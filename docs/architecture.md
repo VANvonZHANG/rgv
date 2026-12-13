@@ -4,6 +4,8 @@
 
 The CLI and Julia subprocess arguments are defined in [src/main.rs](../src/main.rs). `rgv resolve` reads the Julia version header and standard library project files from a local installation. It can select an installed Juliaup channel. It then reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions, and compatibility constraints. Rust handles this part of the command. [Runtime lookup](../src/resolver/runtime.rs) · [Project loading](../src/resolver/environment.rs)
 
+[`rgv provision`](../src/resolver/provision.rs) selects the Julia 1.12 Manifest and checks the project hash before it contacts conda-forge. Rattler queries linux-64 and noarch, solves against the host virtual packages, and installs into `.rgv/env/`. RGV reads the resulting Julia distribution with the same runtime reader as `resolve`. The [locked reader](../src/resolver/environment/locked.rs) uses its standard libraries to distinguish bundled packages from registered trees. Other commands still take an explicit `--julia` path or use the Julia on `PATH`.
+
 ## Registry sources
 
 | Source | Package index | Versions and dependencies |
@@ -27,7 +29,8 @@ After a successful solve, `--fetch` passes package names, UUIDs, and `git-tree-s
 | Component | Purpose |
 | --- | --- |
 | Rust, Cargo, and Clap | Build the CLI and parse arguments |
-| PubGrub | Solve version constraints and explain conflicts |
+| Rattler and Tokio | Query conda-forge, solve Conda dependencies, cache packages, and install Julia |
+| PubGrub | Solve Julia version constraints and explain conflicts |
 | Serde, toml, serde_json, regex, and uuid | Read Julia metadata and Juliaup settings, parse UUIDs and compatibility ranges, and write profiling JSON |
 | tar, flate2, and zstd | Read registry archives |
 | rusqlite, sha2, and tempfile | Store registry data, identify archives by SHA-256, and publish cache files atomically |

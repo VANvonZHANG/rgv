@@ -12,6 +12,11 @@ rust-version = "1.92"
 clap = { version = "4.6", features = ["derive"] }
 flate2 = "1.1.11"
 pubgrub = "0.4"
+rattler = "=0.55.6"
+rattler_conda_types = "0.58.2"
+rattler_repodata_gateway = { version = "0.38.2", features = ["gateway"] }
+rattler_solve = "12.0.4"
+rattler_virtual_packages = "8.1.6"
 regex = "1.13.2"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +25,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 tar = "0.4.46"
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 toml = "0.9"
 ureq = "3.6"
 uuid = { version = "1.29.3", features = ["serde"] }
