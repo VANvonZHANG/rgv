@@ -6,17 +6,18 @@
 
 ## 1. 当前基线
 
-下表以 rgv 提交 `f241f0c` 为准。「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节均为拟议交付，其中的 rgv 命令示例描述**目标行为**。原型的构建及回归入口见 [README](README.md) 和[原型架构说明](docs/architecture.md)。
+「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节均为拟议交付，其中的 rgv 命令示例描述**目标行为**。原型的构建及回归入口见 [README](README.md) 和[原型架构说明](docs/architecture.md)。
 
 | 状态 | 能力 | 接手时要知道的事实与证据 |
 | --- | --- | --- |
 | 已实现 | Rust 试算 | `resolve` 读取本地 Julia 版本、stdlib、Project、所选 Manifest 和注册表，用 PubGrub 试算，输出变更或冲突。`--add`、`--update` 都是试算参数。它排除 yanked 候选，处理有条件的弱依赖，先保留已有版本，冲突时再放宽。当前读取器对 workspace、声明的 sources、路径、显式 Git 来源和 pin 有拒绝分支。[分派与求解](src/resolver.rs) · [运行时](src/resolver/runtime.rs) · [环境读取](src/resolver/environment.rs) · [CLI 回归](tests/resolve.py) |
 | 已实现 | 元数据与可选源码预取 | 可读注册表目录、描述文件或压缩快照。归档按 SHA-256 缓存为 SQLite，远程 General 按指定 GitHub commit 缓存访问过的文件。原型 `resolve --fetch` 把选中的名称、UUID、树哈希交给一个 Julia 子进程，由 Pkg 下载并校验源码。该选项有 depot 写入副作用。[注册表](src/resolver/registry.rs) · [SQLite](src/resolver/registry/cache.rs) · [GitHub](src/resolver/registry/github.rs) · [Rust 调用点](src/resolver/fetch.rs) · [Pkg 脚本](src/resolver/fetch.jl) |
 | 已实现 | 同步、预热、执行 | `sync` 调用 `Pkg.instantiate()` 并关闭自动预编译。`sync --locked` 先要求 `Pkg.is_manifest_current` 返回 true，再调用 `Pkg.instantiate(; manifest=true)`。`precompile --jobs N` 设置 worker 数并调用严格的 `Pkg.precompile`。`run` 直接启动指定 Julia，传递项目、脚本参数和退出状态。可指定首个可写 depot，再追加可信共享 depot。[CLI 与 depot 拼装](src/main.rs) |
+| 已实现 | 独立 Julia 运行时 | Linux x86-64 上，`rgv provision` 用 Rattler 安装所选 Manifest 指定的 Julia 1.12 发行版和系统依赖，再用安装后的标准库校验 Manifest。[运行时安装](src/resolver/provision.rs) · [命令行测试](tests/provision.rs) |
 | 仅实验验证 | 固定快照的试算、元数据和源码复用 | Linux x86-64、Julia 1.13.2 下，StochParticles 的 304 个非标准库包在该快照上与 Pkg 选出的 UUID、版本一致。另一组 JSON 实验验证了四棵源码树的离线复用。可重放成功与冲突两类输入。[报告](profiles/2026-12-10/report.md) · [重放材料和测量条件](profiles/README.md) |
 | 仅实验验证 | 加载、缓存和跨语言环境 | StaticArrays 的五组冷热试验校验了计算、参数和缓存写入。另有 Linux x86-64 上 Zstd 原生 Artifact 与手工 Conda 覆盖的实际加载记录，以及 Pixi 在已有 Conda 缓存、预热 depot 上运行 CodecZstd 的往返测试。三者分别检验 Julia 缓存、二进制来源和任务调用。[StaticArrays 夹具与数据](profiles/precompile/README.md) · [Zstd 和 Pixi 实验摘要](docs/native-design.md#observations-used-to-design-acceptance-tests) |
-| 待开发 | Rust 按锁安装、求解、写锁 | 当前只有 `sync`、`resolve`、`precompile`、`run` 四个子命令。尚需原生 Artifact 安装、通用 resolvo 的 Julia 适配器、Manifest 写入、`instantiate` 同义入口、`lock` 和独立的 `update` 命令。[子命令定义](src/main.rs) · [当前 provider](src/resolver.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
-| 待开发 | Rattler、Pixi 入口与 Pkg 退出 | Cargo 使用发布版 `pubgrub 0.4`、`rusqlite`、`ureq` 及归档、哈希等库，尚未接入 Rattler 或 resolvo。独立 prefix、附加锁、Pixi 自动绑定及无 Pkg 的批量预热均需实现。[Cargo 清单](Cargo.toml) · [当前 Julia 调用点](src/main.rs) · [组件复用表](docs/native-design.md#installing-and-running) |
+| 待开发 | Rust 按锁安装、求解、写锁 | 尚需原生 Artifact 安装、通用 resolvo 的 Julia 适配器、Manifest 写入、`instantiate` 同义入口、`lock` 和独立的 `update` 命令。[子命令定义](src/main.rs) · [当前 provider](src/resolver.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
+| 待开发 | Rattler、Pixi 入口与 Pkg 退出 | 尚需实现 Conda 锁与离线重建、Pixi 自动绑定及无 Pkg 的批量预热。[Cargo 清单](Cargo.toml) · [当前 Julia 调用点](src/main.rs) · [组件复用表](docs/native-design.md#installing-and-running) |
 
 **开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。可以按第 5 节并行认领真实 Zstd 夹具、Manifest 校验和源码安装工作。仅克隆本仓库即可开展这三项工作；历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
 
@@ -44,7 +45,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. 后续里程碑与依赖
 
-首版打通后，Julia 组可以扩展来源、平台与求解。运行时组可以并行接入 Rattler 和 Pixi。两组向安装器传入Julia 可执行文件及其版本、目标平台、Julia 项目根、有序 depot。预编译可以用已安装的首版夹具提前开发。**生产切换须等写出的锁能被按锁安装器恢复，Pkg 退出须等独立与 Pixi 入口、构建和预热都通过验收。** 以下模块名是建议的代码位置。[目标模块与迁移验收](docs/native-design.md)
+首版打通后，Julia 组可以扩展来源、平台与求解。运行时组可以并行实现 Conda 锁和 Pixi 集成。两组向安装器传入 Julia 可执行文件及其版本、目标平台、Julia 项目根、有序 depot。预编译可以用已安装的首版夹具提前开发。**生产切换须等写出的锁能被按锁安装器恢复，Pkg 退出须等独立与 Pixi 入口、构建和预热都通过验收。** 以下模块名是建议的代码位置。[目标模块与迁移验收](docs/native-design.md)
 
 ### A · 扩展原生安装
 
@@ -78,11 +79,11 @@ sha256sum -c "$work/inputs.sha256"
 
 ### D · Rattler 独立运行时
 
-**前置。** 可与 A～C 并行，完整交付接入原生恢复。
+**前置。** 运行时安装已提前实现，完整交付还需接入原生恢复。
 
 在有对应渠道构建的平台锁定 Julia 和一个系统包，从冷缓存安装到 rgv 自有 `.rgv/env/`，按锁重建并运行相同项目。
 
-**实现与复用。** `conda.rs` 依次用 `rattler_conda_types`、`rattler_repodata_gateway` 查询目标平台和 noarch，探测 `rattler_virtual_packages`，用 `rattler_solve` 求 Conda 构建。以 `rattler_lock` 保存记录，复用 `rattler_cache`、`rattler_package_streaming` 及 `rattler` 的 Installer 完成缓存、下载和安装，按需用 `rattler_shell` 激活。[Rattler 组件与接口](docs/native-design.md#installing-and-running)
+**实现与复用。** `provision.rs` 依次用 `rattler_conda_types`、`rattler_repodata_gateway` 查询目标平台和 noarch，探测 `rattler_virtual_packages`，用 `rattler_solve` 求 Conda 构建。Installer 复用 `rattler_cache` 和 `rattler_package_streaming` 完成缓存、下载和安装。后续用 `rattler_lock` 保存记录，按需用 `rattler_shell` 激活。[Rattler 组件与接口](docs/native-design.md#installing-and-running)
 
 **验收。** 独立 `rgv.lock` 绑定所选 Manifest 摘要，并嵌入版本化的完整 Conda 锁（平台、渠道、精确构建、URL、摘要）。清空 prefix 后禁网，用准备好的 Rattler 包缓存严格恢复，核对 Julia 路径、精确构建、系统包及运算结果。缺平台记录、渠道声明漂移或必需锁缺失均在安装前失败。无渠道构建时报告具体约束，用户可显式选外部 Julia。
 

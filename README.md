@@ -10,7 +10,7 @@ RGV takes its cue from uv's project workflow for Python: synchronize an environm
 
 ## How RGV fits with Pixi
 
-You can use RGV with an existing Julia installation. In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. RGV uses that executable to restore Julia packages from `Manifest.toml` into a Julia depot. For standalone projects that also need a pinned Conda runtime, the roadmap calls for using Rattler directly. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
+You can use RGV with an existing Julia installation. In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. RGV uses that executable to restore Julia packages from `Manifest.toml` into a Julia depot. For standalone projects, [provision Julia with Rattler](#install-julia-for-a-project) in the project's `.rgv/env/` directory. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
 
 ## Why RGV?
 
@@ -18,7 +18,7 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Use Rust 1.92 or later, a C and C++ toolchain, CMake, and Julia 1.10 or later. The binary has been tested on Linux x86-64. Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For an existing installation, use Julia 1.10 or later. Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
 
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands. Existing Julia projects and depots work as before.
 
@@ -55,6 +55,22 @@ general_commit=233a5b993488663ac4ff9917fb3d8d965875fab9
 
 Use `sync --locked` when the project has a matching Manifest. Plain `sync` lets Pkg install the environment and create or update the Manifest as needed. It disables automatic precompilation so you can run and measure `precompile` separately.
 
+## Install Julia for a project
+
+On Linux x86-64, run these commands from the repository root. The Zstd project's Manifest selects Julia 1.12.7. You need network access to conda-forge. You can start without Julia, Pixi, or Conda on your system.
+
+```bash
+target/release/rgv --project zstd-smoke provision
+julia="$PWD/zstd-smoke/.rgv/env/bin/julia"
+"$julia" --startup-file=no -e 'println(VERSION, " ", 6 * 7)'
+```
+
+Expect `1.12.7 42`. RGV installs Julia and its system libraries into `.rgv/env/`, then validates the Manifest against the installed standard libraries. The fixture has nine entries, including six standard libraries. The command leaves both Julia TOML files unchanged.
+
+For your own project, supply a current v2 Manifest with an exact stable Julia 1.12 release available on conda-forge. RGV honors the project's explicit Manifest path and prefers a matching versioned Manifest over the ordinary one. Set `RATTLER_CACHE_DIR` to choose the cache for repodata and packages. Each run solves Conda dependencies again and can select newer builds. RGV does not yet write a Conda lock.
+
+Pass `--julia "$julia"` to use this runtime with other commands. Run `target/release/rgv --project zstd-smoke --julia "$julia" sync --locked` separately to install Julia packages and Artifacts with Pkg.
+
 ## Run the checks
 
 ```bash
@@ -64,6 +80,8 @@ python3 tests/resolve.py
 ```
 
 The CLI checks use a temporary registry and depot. Set `JULIA=/path/to/julia` to select the runtime. The checks cover version preservation, weak dependencies, conflicts, native environment loading, concurrent cache creation, archive updates, and recovery from an unreadable cache.
+
+Run `cargo test --release --locked --test provision -- --ignored` to install the Zstd runtime in a temporary project and repeat the check with a versioned Manifest. This test downloads packages from conda-forge on Linux x86-64.
 
 ## Contributing and license
 
