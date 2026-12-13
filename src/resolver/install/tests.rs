@@ -1,4 +1,4 @@
-use super::sources;
+use super::{Target, restore};
 use crate::resolver::environment::locked::{LockedEnvironment, LockedPackage, Source};
 use crate::resolver::versions::Release;
 use flate2::{Compression, write::GzEncoder};
@@ -19,7 +19,17 @@ struct Server {
 }
 
 impl Server {
-    fn new(mut reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static) -> Self {
+    fn new(reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static) -> Self {
+        Self::with_failure(
+            reply,
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+    }
+
+    fn with_failure(
+        mut reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static,
+        failure: &'static [u8],
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -38,9 +48,7 @@ impl Server {
                     }
                 }
                 let Some(bytes) = reply(path) else {
-                    stream
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx")
-                        .unwrap();
+                    stream.write_all(failure).unwrap();
                     continue;
                 };
                 let size = bytes.len();
@@ -74,6 +82,11 @@ impl Drop for Server {
     }
 }
 
+const TARGET: Target<'_> = Target {
+    arch: "x86_64",
+    os: "linux",
+    libc: "glibc",
+};
 const ID: Uuid = uuid::uuid!("3f36b762-50ae-4175-9f9e-fc269e62a396");
 const TREE: &str = "c71753f567daeb6570192ab50a7f74e18a68f14b";
 const INSTALLED: &str = "depot/packages/Demo/Y20PU";
@@ -97,11 +110,15 @@ fn package() -> Vec<u8> {
 }
 
 fn demo_lock() -> LockedEnvironment {
+    lock_for_tree(TREE.parse().unwrap())
+}
+
+fn lock_for_tree(tree: gix_hash::ObjectId) -> LockedEnvironment {
     let demo = LockedPackage {
         name: "Demo".into(),
         source: Source::Registered {
             version: Release::parse("1.0.0").unwrap(),
-            tree: TREE.parse().unwrap(),
+            tree,
         },
     };
     LockedEnvironment {
@@ -111,12 +128,13 @@ fn demo_lock() -> LockedEnvironment {
 }
 
 fn install(root: &Path, server: &Server, offline: bool) -> anyhow::Result<PathBuf> {
-    let paths = sources(
+    let paths = restore(
         &demo_lock(),
         &[root.join("depot")],
         &root.join("cache"),
         &server.url,
         offline,
+        TARGET,
     )?;
     Ok(paths[&ID].clone())
 }
@@ -127,14 +145,15 @@ fn concurrent_installs_fetch_once_and_preserve_the_only_directory() {
     let root = tmp.path();
     let server = Server::new(|_| Some(package()));
     let start = Barrier::new(3);
-    let restore = |depot: &str| {
+    let install_into = |depot: &str| {
         start.wait();
-        let paths = sources(
+        let paths = restore(
             &demo_lock(),
             &[root.join(depot)],
             &root.join("cache"),
             &server.url,
             false,
+            TARGET,
         )
         .unwrap();
         let path = &paths[&ID];
@@ -152,7 +171,7 @@ fn concurrent_installs_fetch_once_and_preserve_the_only_directory() {
     };
     thread::scope(|scope| {
         for depot in ["depot", "depot", "another"] {
-            scope.spawn(move || restore(depot));
+            scope.spawn(move || install_into(depot));
         }
     });
     assert_eq!(server.requests(), [format!("/package/{ID}/{TREE}")]);
@@ -170,12 +189,13 @@ fn searches_all_current_slugs_before_reusing_a_legacy_slug() -> anyhow::Result<(
     fs::rename(&current, &legacy)?;
     let depots = [first, root.join("depot")];
     let lookup = || {
-        sources(
+        restore(
             &demo_lock(),
             &depots,
             &root.join("empty"),
             &server.url,
             true,
+            TARGET,
         )
     };
     assert_eq!(lookup()?[&ID], legacy);
@@ -227,14 +247,15 @@ fn refuses_to_mask_tampering_in_the_first_depot_or_the_verified_cache() -> anyho
     let first = install(root, &server, false)?;
     let cache = root.join("cache");
     let shared = root.join("shared");
-    let restore = |depots: &[PathBuf]| sources(&demo_lock(), depots, &cache, &server.url, true);
-    let second = restore(std::slice::from_ref(&shared))?[&ID].clone();
+    let lookup =
+        |depots: &[PathBuf]| restore(&demo_lock(), depots, &cache, &server.url, true, TARGET);
+    let second = lookup(std::slice::from_ref(&shared))?[&ID].clone();
     fs::write(first.join("bin/tool"), "changed")?;
-    assert!(restore(&[root.join("depot"), shared]).is_err());
+    assert!(lookup(&[root.join("depot"), shared]).is_err());
     assert_eq!(fs::read(second.join("bin/tool"))?, b"julia\n");
 
     fs::write(cache.join("trees").join(TREE).join("bin/tool"), "changed")?;
-    assert!(restore(&[root.join("empty")]).is_err());
+    assert!(lookup(&[root.join("empty")]).is_err());
     assert!(!root.join("empty/packages/Demo/Y20PU").exists());
     assert_eq!(server.requests().len(), 1);
     Ok(())
@@ -267,15 +288,18 @@ fn interrupted_transfer_leaves_no_partial_tree_on_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_owned();
     let mut interrupt = true;
-    let server = Server::new(move |_| {
-        assert!(!root.join(INSTALLED).exists());
-        assert!(!root.join("cache/trees").join(TREE).exists());
-        if std::mem::take(&mut interrupt) {
-            None
-        } else {
-            Some(package())
-        }
-    });
+    let server = Server::with_failure(
+        move |_| {
+            assert!(!root.join(INSTALLED).exists());
+            assert!(!root.join("cache/trees").join(TREE).exists());
+            if std::mem::take(&mut interrupt) {
+                None
+            } else {
+                Some(package())
+            }
+        },
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx",
+    );
     let installed = install(tmp.path(), &server, false).unwrap();
     assert_eq!(fs::read(installed.join("bin/tool")).unwrap(), b"julia\n");
     assert_eq!(server.requests().len(), 2);
@@ -302,4 +326,43 @@ fn checks_declared_archive_digest_and_gzip_trailer() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn tries_declared_mirrors_in_order_only_after_a_missing_object() -> anyhow::Result<()> {
+    use super::{Download, TreeStore};
+    use rattler_digest::{Sha256, compute_bytes_digest};
+
+    let tmp = tempfile::tempdir()?;
+    let mut store = TreeStore {
+        cache: tmp.path(),
+        offline: false,
+        downloads: None,
+    };
+    let server = Server::new(|path| (path == "/second").then(package));
+    let mirrors = [
+        Download {
+            url: server.url.join("first")?,
+            sha256: Default::default(),
+        },
+        Download {
+            url: server.url.join("second")?,
+            sha256: compute_bytes_digest::<Sha256>(&package()),
+        },
+    ];
+    let unavailable = Server::with_failure(
+        |_| None,
+        b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    let id = TREE.parse()?;
+    let error = store
+        .cached_tree(id, unavailable.url.clone(), &mirrors)
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("503"));
+    assert!(server.requests().is_empty());
+
+    store.cached_tree(id, server.url.join("missing")?, &mirrors)?;
+    assert_eq!(server.requests(), ["/missing", "/first", "/second"]);
+    Ok(())
+}
+
+mod artifacts;
 mod mirror;

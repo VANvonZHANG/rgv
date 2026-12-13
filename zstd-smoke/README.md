@@ -23,18 +23,31 @@ the smoke test and checks the original bytes of both TOML files. The log
 includes the successful request count for each expected object. Keep the
 mirror to repeat the test with a new empty depot.
 
-## Check the Rust source installer
+## Check the Rust installer
 
-Use the same mirror to check the three registered packages on Linux x86-64.
-The test counts each request, reuses a shared depot, and restores a second
-project offline after it removes the raw archives. After it clears the cache,
-Julia checks each package path and Git tree hash in both depots. The installer
-does not invoke Pkg. The test uses Pkg only to check the results.
+Use the same mirror on Linux x86-64 with glibc. This test calls the Rust
+installer directly. The CLI still uses Pkg for strict sync.
 
 ```sh
 RGV_ZSTD_MIRROR="$mirror" RGV_JULIA=/path/to/julia-1.12.7/bin/julia \
-  cargo +1.92.0 test --locked --bin rgv restore_zstd_sources -- --ignored
+  cargo +1.92.0 test --locked --bin rgv restore_zstd_project -- --ignored --nocapture
 ```
+
+The mirror must receive one request for each of the three package sources
+and one for the glibc Artifact. The test reuses a read-only depot, removes
+the raw archives and restores a second project offline from verified trees.
+Neither step may send a request.
+
+After the test clears the cache, a fresh Julia process runs `smoke.jl` in
+each project. It checks the loaded paths, version and executable, then
+compares platform choices with Julia and checks the Git trees with Pkg.
+Only the glibc binary runs. The musl and unmatched cases test selection.
+
+The regular Rust tests use local HTTP servers for declared downloads. A
+404 response lets the installer try the next URL. The installer verifies
+each direct archive against its own SHA-256. The package server may
+recompress the same tree, so only the extracted Git tree hash applies
+there. A failed integrity check stops the restore.
 
 ## Reference inputs and observations
 

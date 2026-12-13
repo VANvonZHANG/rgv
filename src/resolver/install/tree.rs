@@ -36,7 +36,7 @@ pub(super) fn verify(path: &Path, expected: ObjectId) -> Result<VerifiedTree> {
     Ok(VerifiedTree { path, id })
 }
 
-fn tree_id(root: &Path, directory: &Path) -> Result<ObjectId> {
+pub(super) fn tree_id(root: &Path, directory: &Path) -> Result<ObjectId> {
     let mut entries = Vec::new();
     for child in fs::read_dir(directory)? {
         let child = child?;

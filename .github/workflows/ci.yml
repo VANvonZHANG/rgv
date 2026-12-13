@@ -35,9 +35,9 @@ jobs:
           version: '1.12.7'
       - name: Prepare the pinned Julia package server objects
         run: bash zstd-smoke/prepare.sh "$RUNNER_TEMP/zstd-mirror"
-      - name: Check native source installs against Julia
+      - name: Restore Zstd with Rust and run it with Julia
         run: |
           rustup toolchain install 1.92.0 --profile minimal
-          RGV_ZSTD_MIRROR="$RUNNER_TEMP/zstd-mirror" cargo +1.92.0 test --locked --bin rgv restore_zstd_sources -- --ignored
-      - name: Restore the lock and exercise the installed Zstd
+          RGV_ZSTD_MIRROR="$RUNNER_TEMP/zstd-mirror" cargo +1.92.0 test --locked --bin rgv restore_zstd_project -- --ignored --nocapture
+      - name: Restore Zstd with Pkg as a reference
         run: python3 zstd-smoke/replay.py "$RUNNER_TEMP/zstd-mirror"
