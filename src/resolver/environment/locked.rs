@@ -93,6 +93,11 @@ impl LockedProject {
                 "locked installs require manifest_format 2.0",
             ));
         }
+        for name in self.lock.deps.keys() {
+            if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\', '\0']) {
+                return Err(io::Error::other(format!("invalid package name {name:?}")));
+            }
+        }
         validate_entries(&self.lock.deps)?;
         if self.lock.project_hash != project_hash(&self.project, &self.specs) {
             return Err(io::Error::other(

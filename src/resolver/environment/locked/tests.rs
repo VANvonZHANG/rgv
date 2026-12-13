@@ -142,6 +142,15 @@ fn rejects_project_sources_and_workspaces() {
 }
 
 #[test]
+fn rejects_package_names_that_could_change_the_install_path() {
+    for name in ["", ".", "..", "../outside", "/absolute", "a/b", r"a\b"] {
+        let manifest = MANIFEST.replace("[[deps.Zstd_jll]]", &format!("[[deps.'{name}']]"));
+        let err = check(PROJECT, &manifest).unwrap_err();
+        assert!(err.to_string().contains("invalid package name"), "{err}");
+    }
+}
+
+#[test]
 fn rejects_bad_entries_before_installation() {
     let tree = "git-tree-sha1 = \"446b23e73536f84e8037f5dce465e92275f6a308\"";
     for (from, to, detail) in [
