@@ -16,10 +16,11 @@
 | 已实现 | 独立 Julia 运行时 | Linux x86-64 上，`rgv provision` 用 Rattler 安装所选 Manifest 指定的 Julia 1.12 发行版和系统依赖，再用安装后的标准库校验 Manifest。[运行时安装](src/resolver/provision.rs) · [命令行测试](tests/provision.rs) |
 | 仅实验验证 | 固定快照的试算、元数据和源码复用 | Linux x86-64、Julia 1.13.2 下，StochParticles 的 304 个非标准库包在该快照上与 Pkg 选出的 UUID、版本一致。另一组 JSON 实验验证了四棵源码树的离线复用。可重放成功与冲突两类输入。[报告](profiles/2026-12-10/report.md) · [重放材料和测量条件](profiles/README.md) |
 | 仅实验验证 | 加载、缓存和跨语言环境 | StaticArrays 的五组冷热试验校验了计算、参数和缓存写入。另有 Linux x86-64 上 Zstd 原生 Artifact 与手工 Conda 覆盖的实际加载记录，以及 Pixi 在已有 Conda 缓存、预热 depot 上运行 CodecZstd 的往返测试。三者分别检验 Julia 缓存、二进制来源和任务调用。[StaticArrays 夹具与数据](profiles/precompile/README.md) · [Zstd 和 Pixi 实验摘要](docs/native-design.md#observations-used-to-design-acceptance-tests) |
-| 待开发 | Rust 按锁安装、求解、写锁 | 尚需原生 Artifact 安装、通用 resolvo 的 Julia 适配器、Manifest 写入、`instantiate` 同义入口、`lock` 和独立的 `update` 命令。[子命令定义](src/main.rs) · [当前 provider](src/resolver.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
+| 内部接口 | Rust 按锁恢复 Zstd | Linux x86-64/glibc 上，安装器从已校验的包源码中选择非 lazy 的 Artifact，支持从已校验的树离线恢复。[安装器](src/resolver/install.rs) · [Julia 加载测试](zstd-smoke/README.md#check-the-rust-installer) |
+| 待开发 | 严格恢复命令、求解、写锁 | 尚需将原生安装器接入 CLI，并实现通用 resolvo 的 Julia 适配器、Manifest 写入、`instantiate` 同义入口、`lock` 和独立的 `update` 命令。[子命令定义](src/main.rs) · [当前 provider](src/resolver.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
 | 待开发 | Rattler、Pixi 入口与 Pkg 退出 | 尚需实现 Conda 锁与离线重建、Pixi 自动绑定及无 Pkg 的批量预热。[Cargo 清单](Cargo.toml) · [当前 Julia 调用点](src/main.rs) · [组件复用表](docs/native-design.md#installing-and-running) |
 
-**开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。安装器开发从第 5 节的第 4 项继续，使用已有的[源码安装器](src/resolver/install.rs)和 [Zstd 夹具](zstd-smoke/README.md)。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
+**开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。安装器开发从第 5 节的第 5 项继续，使用已有的[原生安装器](src/resolver/install.rs)和 [Zstd 夹具](zstd-smoke/README.md)。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
 
 ## 2. 第一个可交付版本：从已有锁运行 Zstd
 
@@ -27,7 +28,7 @@
 
 **参考夹具。** [zstd-smoke](zstd-smoke/README.md) 记录了 Julia 构建、注册表快照、完整 Manifest 和归档摘要。重放脚本用 Pkg 做参考安装。Rust 安装器使用同一份[对象清单](zstd-smoke/objects.sha256)和[加载断言](zstd-smoke/smoke.jl)验收。
 
-**Rattler 原型验证。** 在 Linux x86-64 上，独立的 Rust 1.92 原型从本地镜像下载了三个源码归档和锁定的 Zstd Artifact，每个对象各请求一次。第二个空 depot 从归档缓存离线恢复，请求数为零。删除下载缓存后，两份安装均通过 Julia 1.12.7 加载测试，版本函数返回 10507，压缩往返还原全部 256 个字节。原型直接使用夹具记录的 Artifact 树，平台选择和两个严格恢复入口仍待接入。
+**原生恢复验证。** [镜像测试](src/resolver/install/tests/mirror.rs)对三份包源码和选中的 Zstd Artifact 各请求一次。复用只读共享 depot、删除原始归档后离线重建空 depot，两个步骤都没有新增请求。清空缓存后，Julia 1.12.7 分别从两个 depot 加载预期的库，版本函数均返回 10507，压缩解压后还原全部 256 个字节。测试还与 Julia 对照了 musl 平台的选择结果，目前仅在 glibc 上运行二进制文件。
 
 | 步骤 | 首版实现方案 |
 | --- | --- |
@@ -123,17 +124,17 @@ sha256sum -c "$work/inputs.sha256"
 
 | 用例（目标行为） | 操作与通过条件 | 现有证据 / 需新增的夹具 |
 | --- | --- | --- |
-| 空 depot 与离线重建 | A 用空 depot、空缓存在线严格恢复 Zstd。B 复制项目到另一根，换空 depot，仅保留对象缓存并断网。请求计数为零，运行结果、树哈希相同。删除下载缓存，两份安装仍可运行。另删一个所需对象并用新 depot 重试，报 UUID 或 Artifact 名与树哈希。 | 扩展[已有的计数服务](zstd-smoke/replay.py)，覆盖离线和缺失对象。现有 [JSON 预取实验](profiles/2026-12-10/report.md) 仅覆盖源码。 |
+| 空 depot 与离线重建 | A 用空 depot、空缓存在线严格恢复 Zstd。B 复制项目到另一根，换空 depot，仅保留对象缓存并断网。请求计数为零，运行结果、树哈希相同。删除下载缓存，两份安装仍可运行。另删一个所需对象并用新 depot 重试，报 UUID 或 Artifact 名与树哈希。 | 通过两个严格恢复命令重跑[原生镜像测试](src/resolver/install/tests/mirror.rs)。现有 [JSON 预取实验](profiles/2026-12-10/report.md) 仅覆盖源码。 |
 | 两个项目共享源码 | A、B 各有 Project 和 Manifest，共用只读的后置 depot，各有首个可写 depot。新进程比较同 UUID、同树的 `pathof`，应指向同一文件，项目根无逐包链接。只更新 B 后加载两种版本并存的不同 slug。A 的路径和锁均不变。 | 已有[共享 depot 实验记录](docs/native-design.md)与[多 depot 入口](src/main.rs)。新增两项目、两个真实源码树及路径断言。首版先用两个预生成的锁，C 再测更新命令。 |
 | 相对路径依赖 | Manifest 记录 `../LocalPkg`，整体搬迁项目与兄弟目录，从别的工作目录启动。检查 `pathof` 指向新位置的工作树，编辑源码后新进程读到新值。移动或删去依赖时错误标出缺失路径。修改开发包依赖声明时严格恢复拒绝漂移，普通写锁更新依赖图。 | [试算读取器](src/resolver/environment.rs)当前拒绝 path。新增可搬迁开发包、Git 固定树和 workspace 夹具。 |
-| 平台选择与完整性 | 首版固定 Linux/glibc 的树和实际库路径。随后给相同 Artifact 名至少两个目标条目，比较目标 Julia 与 Rust 选择的树。无匹配项报平台和标签。每个宣称支持的平台都在对应 runner 加载并调用库。篡改归档、执行位或链接目标须使相应校验失败。并发安装同树、中途终止再重试，只发布完整对象。 | [Zstd 实验](docs/native-design.md)给出一个平台的预期。新增第二平台、无匹配、损坏、中断与跨设备安装用例。其他平台的结果待测。 |
+| 平台选择与完整性 | 首版固定 Linux/glibc 的树和实际库路径。随后给相同 Artifact 名至少两个目标条目，比较目标 Julia 与 Rust 选择的树。无匹配项报平台和标签。每个宣称支持的平台都在对应 runner 加载并调用库。篡改归档、执行位或链接目标须使相应校验失败。并发安装同树、中途终止再重试，只发布完整对象。 | [Zstd 实验](docs/native-design.md)给出一个平台的预期。保留[完整性和重试测试](src/resolver/install/tests/artifacts.rs)，并在跨文件系统的环境验证并发安装。支持新平台前需在对应环境实测。 |
 | 严格恢复与版本化锁 | 普通 Manifest 与 `Manifest-vX.Y.toml` 故意锁不同树，另测仅有普通锁。用目标 Julia 对照选取，两个严格入口恢复前后逐字节比较 Project、所有 Manifest 及适用的附加锁（备份后 `cmp`）。缺少所需锁、改变 compat、改动引用锁摘要或指定错误目标时，安装前非零退出，无写锁、求解或新包落盘。 | [CLI 测试](tests/resolve.py)有文件选择与试算只读断言，[StaticArrays](profiles/precompile/StaticArrays/)有真实锁。新增双锁不同树、缺锁及跨文件绑定漂移。 |
 | Pixi prefix 所有权 | 先运行 `pixi install --locked`，记录 prefix 文件清单、内容摘要和 `pixi.lock`，再用 `pixi run --as-is` 在选定环境执行 rgv 任务。核对 `Sys.BINDIR`、活动项目和实际库路径。对照前后清单、锁字节、`conda-meta/`，rgv 只向其缓存和 Julia depot 安装。换命名环境、任务工作目录和外置 prefix 重测，禁止 rgv 在 Pixi prefix 调 Installer。 | 已有 [Linux 缓存命中实验](docs/native-design.md#observations-used-to-design-acceptance-tests)。新增带任务和两份锁的可重放项目、空缓存及只读 prefix 测试。 |
 | 预热是否有效 | 分开计时同步、预热和首次正确执行，记录 Julia 构建、CPU 目标、preferences、编译选项、worker 数和实际缓存写入。每轮新建可写 depot，冷热交替。跨机器另计传输、解包和重编译，用同一计算断言判定可用。 | 可直接复用 [StaticArrays 项目与步骤](profiles/precompile/README.md)和[五轮原始样本](profiles/precompile/samples.csv)。历史条件为 Linux x86-64、Julia 1.13.2、CPU 目标 generic、4 workers、相同源码缓存且 Pkg 离线。跨机器数据需另采。 |
 
 ## 5. 首批安装任务
 
-第 1 至 3 项已有[参考夹具](zstd-smoke/README.md)、[Manifest 读取器](src/resolver/environment/locked.rs)和[源码安装器](src/resolver/install.rs)。[镜像测试](zstd-smoke/README.md#check-the-rust-source-installer)直接调用安装器。第 4 项可以读取已安装的 `Zstd_jll`，复用[树校验和发布逻辑](src/resolver/install/tree.rs)。第 5 项再接入 CLI。
+第 1 至 4 项已有[参考夹具](zstd-smoke/README.md)、[Manifest 读取器](src/resolver/environment/locked.rs)、[树安装器](src/resolver/install.rs)和 [Artifact 选择器](src/resolver/install/artifacts.rs)。[镜像测试](zstd-smoke/README.md#check-the-rust-installer)直接调用安装器。下一步是第 5 项，将两个严格恢复命令接入原生安装器。
 
 | Issue | 输入 | 交付物 | 前置依赖 | 完成定义 |
 | --- | --- | --- | --- | --- |
