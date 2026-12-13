@@ -19,7 +19,7 @@
 | 待开发 | Rust 按锁安装、求解、写锁 | 尚需原生 Artifact 安装、通用 resolvo 的 Julia 适配器、Manifest 写入、`instantiate` 同义入口、`lock` 和独立的 `update` 命令。[子命令定义](src/main.rs) · [当前 provider](src/resolver.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
 | 待开发 | Rattler、Pixi 入口与 Pkg 退出 | 尚需实现 Conda 锁与离线重建、Pixi 自动绑定及无 Pkg 的批量预热。[Cargo 清单](Cargo.toml) · [当前 Julia 调用点](src/main.rs) · [组件复用表](docs/native-design.md#installing-and-running) |
 
-**开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。安装器开发从第 5 节的第 3 项开始，使用已有的 [Rust 锁读取器](src/resolver/environment/locked.rs) 和 [Zstd 夹具](zstd-smoke/README.md)。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
+**开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。安装器开发从第 5 节的第 4 项继续，使用已有的[源码安装器](src/resolver/install.rs)和 [Zstd 夹具](zstd-smoke/README.md)。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
 
 ## 2. 第一个可交付版本：从已有锁运行 Zstd
 
@@ -133,7 +133,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 5. 首批安装任务
 
-第 1 项的[参考夹具](zstd-smoke/README.md)和第 2 项的 [Manifest 读取器](src/resolver/environment/locked.rs)已具备。接下来做第 3 项。第 4 项的平台选择可先用已解包的源码开发。
+第 1 至 3 项已有[参考夹具](zstd-smoke/README.md)、[Manifest 读取器](src/resolver/environment/locked.rs)和[源码安装器](src/resolver/install.rs)。[镜像测试](zstd-smoke/README.md#check-the-rust-source-installer)直接调用安装器。第 4 项可以读取已安装的 `Zstd_jll`，复用[树校验和发布逻辑](src/resolver/install/tree.rs)。第 5 项再接入 CLI。
 
 | Issue | 输入 | 交付物 | 前置依赖 | 完成定义 |
 | --- | --- | --- | --- | --- |
