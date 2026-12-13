@@ -9,8 +9,12 @@ edition = "2024"
 rust-version = "1.92"
 
 [dependencies]
+anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
+filetime = "0.2"
 flate2 = "1.1.11"
+gix-hash = { version = "0.25", features = ["sha1"] }
+gix-object = { version = "=0.60.0", features = ["sha1"] }
 pubgrub = "0.4"
 rattler = "=0.55.6"
 rattler_conda_types = "0.58.2"
