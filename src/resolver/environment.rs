@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 use uuid::Uuid;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the native installer has no CLI caller yet")
+)]
+pub(super) mod locked;
+
 pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
     ["JuliaProject.toml", "Project.toml"]
         .iter()
@@ -103,6 +109,8 @@ struct ManifestEntry {
     url: Option<String>,
     #[serde(rename = "repo-rev")]
     rev: Option<String>,
+    #[serde(rename = "repo-subdir")]
+    subdir: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     pinned: bool,
     #[serde(rename = "git-tree-sha1")]
@@ -163,9 +171,31 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
         toml::Value::Table(raw)
     };
     let entries: Entries = data.try_into().map_err(io::Error::other)?;
+    validate_entries(&entries)?;
     let mut locked = Vec::new();
+    for (name, group) in entries {
+        for e in group {
+            let uuid = e.uuid.to_string();
+            if let Some(v) = &e.version {
+                let version = Release::parse(v)?.to_string();
+                if !builtins.contains_key(&uuid) {
+                    locked.push(LockedVersion {
+                        package: Package {
+                            uuid,
+                            name: name.clone(),
+                        },
+                        version,
+                    });
+                }
+            }
+        }
+    }
+    Ok(locked)
+}
+
+fn validate_entries(entries: &Entries) -> io::Result<()> {
     let mut seen = HashSet::new();
-    for (name, group) in &entries {
+    for (name, group) in entries {
         for e in group {
             if e.path.is_some() || e.url.is_some() || e.rev.is_some() || e.pinned {
                 return Err(io::Error::other(format!(
@@ -188,36 +218,28 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
             }
             for (links, weak) in [(&e.deps, false), (&e.weakdeps, true)] {
                 if let Some(links) = links {
-                    check_links(links, weak, &entries)?;
-                }
-            }
-            let uuid = e.uuid.to_string();
-            if let Some(v) = &e.version {
-                let version = Release::parse(v)?.to_string();
-                if !builtins.contains_key(&uuid) {
-                    locked.push(LockedVersion {
-                        package: Package {
-                            uuid,
-                            name: name.clone(),
-                        },
-                        version,
-                    });
+                    check_links(links, weak, entries)?;
                 }
             }
         }
     }
-    Ok(locked)
+    Ok(())
 }
 
-pub(super) fn load(
-    dir: &Path,
-    version: &Release,
-    registry: &mut Registry,
-    add: Option<&str>,
-    update: Option<&str>,
-) -> io::Result<Project> {
-    let path = project_file(dir).ok_or_else(|| io::Error::other("no Julia project file"))?;
+fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
+    let path = project_file(dir).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{}: no Julia project file", dir.display()),
+        )
+    })?;
     let mut p: ProjectFile = read_toml(&path)?;
+    validate_project(&mut p, dir, version)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    Ok(p)
+}
+
+fn validate_project(p: &mut ProjectFile, dir: &Path, version: &Release) -> io::Result<()> {
     if !p.workspace.is_empty() || (version.core >= [1, 12, 0] && in_workspace(dir)?) {
         return Err(io::Error::other(
             "workspace projects are outside this resolver's supported inputs",
@@ -249,13 +271,26 @@ pub(super) fn load(
             ));
         }
     }
-    let mut specs = HashMap::new();
-    for (name, raw) in &p.compat {
+    for name in p.compat.keys() {
         if name != "julia" && !listed(name) {
             return Err(io::Error::other(format!(
                 "compat for undeclared dependency {name}"
             )));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn load(
+    dir: &Path,
+    version: &Release,
+    registry: &mut Registry,
+    add: Option<&str>,
+    update: Option<&str>,
+) -> io::Result<Project> {
+    let p = read_project(dir, version)?;
+    let mut specs = HashMap::new();
+    for (name, raw) in &p.compat {
         specs.insert(name.as_str(), project_ranges(raw)?);
     }
     let ranges = |name: &str| specs.get(name).cloned().unwrap_or_else(|| vec!["*".into()]);
