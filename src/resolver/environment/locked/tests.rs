@@ -1,0 +1,220 @@
+use super::*;
+use std::fs;
+
+const PROJECT: &str = include_str!("../../../../zstd-smoke/Project.toml");
+const MANIFEST: &str = include_str!("../../../../zstd-smoke/Manifest.toml");
+const VERSIONED: &str = "Manifest-v1.12.toml";
+const PLAIN: &str = "Manifest.toml";
+
+fn stdlibs() -> HashMap<String, Builtin> {
+    [
+        ("Artifacts", "56f22d72-fd6d-98f1-02f0-08ddc0907c33"),
+        ("Dates", "ade2ca70-3891-5945-98fb-dc099432e06a"),
+        ("Libdl", "8f399da3-3557-5675-b5ff-fb832c97cbdb"),
+        ("Printf", "de0858da-6303-5e67-8744-51eddeeeb8d7"),
+        ("TOML", "fa267f1f-6049-4f14-aa54-33bafae1ed76"),
+        ("Unicode", "4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5"),
+    ]
+    .into_iter()
+    .map(|(name, id)| {
+        let version = if name == "TOML" { "1.0.3" } else { "1.11.0" };
+        (
+            id.into(),
+            Builtin {
+                name: name.into(),
+                version: version.into(),
+                directory: PathBuf::new(),
+            },
+        )
+    })
+    .collect()
+}
+
+fn run(project: &str, manifests: &[(&str, &str)]) -> io::Result<LockedEnvironment> {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let inputs = [("Project.toml", project)]
+        .into_iter()
+        .chain(manifests.iter().copied());
+    for (name, content) in inputs.clone() {
+        fs::write(dir.join(name), content).unwrap();
+    }
+    let result = read(dir, &Release::parse("1.12.7").unwrap(), &stdlibs());
+    assert_eq!(fs::read_dir(dir).unwrap().count(), manifests.len() + 1);
+    for (name, content) in inputs {
+        assert_eq!(
+            fs::read(dir.join(name)).unwrap(),
+            content.as_bytes(),
+            "{name}"
+        );
+    }
+    result
+}
+
+fn check(project: &str, manifest: &str) -> io::Result<LockedEnvironment> {
+    run(project, &[(PLAIN, manifest)])
+}
+
+#[test]
+fn recovers_registered_trees_and_bundled_stdlibs() {
+    let lock = check(PROJECT, MANIFEST).unwrap();
+    assert_eq!(lock.packages.len(), 9);
+    for (id, builtin) in stdlibs() {
+        let package = &lock.packages[&Uuid::parse_str(&id).unwrap()];
+        assert_eq!(package.name, builtin.name);
+        assert!(matches!(package.source, Source::Stdlib));
+    }
+    for (name, id, release, hash) in [
+        (
+            "Zstd_jll",
+            "3161d3a3-bdf6-5164-811a-617609db77b4",
+            "1.5.7+1",
+            "446b23e73536f84e8037f5dce465e92275f6a308",
+        ),
+        (
+            "JLLWrappers",
+            "692b3bcd-3c85-4b1f-b108-f13ce0eb3210",
+            "1.8.0",
+            "7204148362dafe5fe6a273f855b8ccbe4df8173e",
+        ),
+        (
+            "Preferences",
+            "21216c6a-2e73-6563-6e65-726566657250",
+            "1.6.1",
+            "aef1987d90dcc2e2cbd919ad10b2d25bcce4f418",
+        ),
+    ] {
+        let package = &lock.packages[&Uuid::parse_str(id).unwrap()];
+        let Source::Registered { version, tree } = &package.source else {
+            panic!("{name} should require a download")
+        };
+        assert_eq!(package.name, name);
+        assert_eq!(version.to_string(), release);
+        assert_eq!(tree, hash);
+    }
+}
+
+#[test]
+fn selects_the_matching_manifest_and_never_falls_back_on_error() {
+    let lock = run(PROJECT, &[(PLAIN, "bad = ["), (VERSIONED, MANIFEST)]).unwrap();
+    assert!(lock.manifest.ends_with(VERSIONED));
+    let lock = run(
+        PROJECT,
+        &[(PLAIN, MANIFEST), ("Manifest-v1.13.toml", "bad = [")],
+    )
+    .unwrap();
+    assert!(lock.manifest.ends_with(PLAIN));
+    let err = run(PROJECT, &[(PLAIN, MANIFEST), (VERSIONED, "bad = [")]).unwrap_err();
+    assert!(err.to_string().contains(VERSIONED));
+    let err = run(PROJECT, &[]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    assert!(err.to_string().contains(PLAIN));
+}
+
+#[test]
+fn matches_pkg_freshness_on_fixture_edits() {
+    check(&format!("{PROJECT}\n# keep this lock\n"), MANIFEST).unwrap();
+    check(
+        &format!("{PROJECT}\n[compat]\njulia = \"1.12\"\n"),
+        MANIFEST,
+    )
+    .unwrap();
+    for project in [
+        PROJECT.replace("Libdl =", "# Libdl ="),
+        format!("{PROJECT}\n[compat]\nZstd_jll = \"1.5\"\n"),
+        format!("{PROJECT}\n[weakdeps]\nDates = \"ade2ca70-3891-5945-98fb-dc099432e06a\"\n"),
+    ] {
+        let error = check(&project, MANIFEST).unwrap_err().to_string();
+        assert!(error.contains(PLAIN) && error.contains("stale"), "{error}");
+    }
+}
+
+#[test]
+fn rejects_project_sources_and_workspaces() {
+    for extra in [
+        "[sources]\nZstd_jll = { path = \"../local\" }",
+        "[workspace]\nprojects = [\"child\"]",
+    ] {
+        let err = check(&format!("{PROJECT}\n{extra}"), MANIFEST).unwrap_err();
+        assert!(err.to_string().contains("Project.toml"), "{err}");
+    }
+}
+
+#[test]
+fn rejects_bad_entries_before_installation() {
+    let tree = "git-tree-sha1 = \"446b23e73536f84e8037f5dce465e92275f6a308\"";
+    for (from, to, detail) in [
+        (
+            "3161d3a3-bdf6-5164-811a-617609db77b4",
+            "692b3bcd-3c85-4b1f-b108-f13ce0eb3210",
+            "duplicate UUID",
+        ),
+        ("[[deps.Zstd_jll]]", "[[deps.Other]]", "Zstd_jll"),
+        ("[[deps.Preferences]]", "[[deps.Other]]", "Preferences"),
+        ("version = \"1.5.7+1\"", "", "version"),
+        (tree, "", "git-tree-sha1"),
+        (tree, "git-tree-sha1 = \"bad\"", "git-tree-sha1"),
+        (tree, "path = \"../local\"", "Zstd_jll"),
+        (tree, "repo-url = \"https://example.invalid\"", "Zstd_jll"),
+        (tree, "repo-subdir = \"src\"", "repo-subdir"),
+        ("project_hash =", "# project_hash =", "project_hash"),
+        ("1.12.7", "1.13.0", "julia_version"),
+        (
+            "manifest_format = \"2.0\"",
+            "manifest_format = \"1.0\"",
+            "manifest_format",
+        ),
+        ("[[deps.Dates]]", "[[deps.NotDates]]", "Dates"),
+        ("[[deps.Libdl]]", "[[deps.Libdl]]\npinned = true", "Libdl"),
+    ] {
+        let error = check(PROJECT, &MANIFEST.replace(from, to))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(PLAIN) && error.contains(detail),
+            "{from}: {error}"
+        );
+    }
+}
+
+#[test]
+fn checks_versions_even_when_the_project_hash_matches() {
+    let project = format!("{PROJECT}\n[compat]\nZstd_jll = \"1.5\"\n");
+    let lock = MANIFEST
+        .replace(
+            "d57cf672796e44e4713e262068ced4d0bc48b5b4",
+            "1bc0688aadf134b1d3777baf836ddb038cf46c8e",
+        )
+        .replace("1.5.7+1", "2.0.0");
+    let error = check(&project, &lock).unwrap_err().to_string();
+    assert!(
+        error.contains("Zstd_jll") && error.contains("[compat]"),
+        "{error}"
+    );
+
+    let project = format!("{PROJECT}\n[compat]\njulia = \"1.13\"\n");
+    let error = check(&project, MANIFEST).unwrap_err().to_string();
+    assert!(
+        error.contains("julia") && error.contains("[compat]"),
+        "{error}"
+    );
+}
+
+#[test]
+fn accepts_pkg_1_12_7_project_hashes() {
+    // Julia 1.12.7 Pkg.Types.workspace_resolve_hash includes the normalized VersionSpec.
+    for (compat, hash) in [
+        ("1.5", "1bc0688aadf134b1d3777baf836ddb038cf46c8e"),
+        ("1.5.0", "1bc0688aadf134b1d3777baf836ddb038cf46c8e"),
+        ("~1.5", "c6069c2c2331e150fba7a03749eed8b5b1ad0386"),
+        ("=1.5.7", "d837b7212bc3fb08766ebde64d9849c89469b81d"),
+        ("<2", "cef7baa3e983c4a9fd8f0c1772a7b361360624e2"),
+        ("2, 1", "7cddc3c6ed33069931b8015b3fb131c905dd3c7f"),
+        ("1, 3", "3a17b1daba3d71e065791f029b55d0675e9ac63f"),
+        ("1, >=1", "526d512a15f6676bae0108575d710fd42b58b164"),
+    ] {
+        let project = format!("{PROJECT}\n[compat]\nZstd_jll = \"{compat}\"\n");
+        let manifest = MANIFEST.replace("d57cf672796e44e4713e262068ced4d0bc48b5b4", hash);
+        check(&project, &manifest).unwrap();
+    }
+}

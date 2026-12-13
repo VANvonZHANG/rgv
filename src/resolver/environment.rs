@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 use uuid::Uuid;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the native installer has no CLI caller yet")
+)]
+pub(super) mod locked;
+
 pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
     ["JuliaProject.toml", "Project.toml"]
         .iter()
@@ -103,6 +109,8 @@ struct ManifestEntry {
     url: Option<String>,
     #[serde(rename = "repo-rev")]
     rev: Option<String>,
+    #[serde(rename = "repo-subdir")]
+    subdir: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     pinned: bool,
     #[serde(rename = "git-tree-sha1")]
@@ -219,8 +227,19 @@ fn validate_entries(entries: &Entries) -> io::Result<()> {
 }
 
 fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
-    let path = project_file(dir).ok_or_else(|| io::Error::other("no Julia project file"))?;
+    let path = project_file(dir).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{}: no Julia project file", dir.display()),
+        )
+    })?;
     let mut p: ProjectFile = read_toml(&path)?;
+    validate_project(&mut p, dir, version)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    Ok(p)
+}
+
+fn validate_project(p: &mut ProjectFile, dir: &Path, version: &Release) -> io::Result<()> {
     if !p.workspace.is_empty() || (version.core >= [1, 12, 0] && in_workspace(dir)?) {
         return Err(io::Error::other(
             "workspace projects are outside this resolver's supported inputs",
@@ -259,7 +278,7 @@ fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
             )));
         }
     }
-    Ok(p)
+    Ok(())
 }
 
 pub(super) fn load(

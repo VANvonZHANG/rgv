@@ -3,6 +3,26 @@ use std::io;
 // Convert Julia project compat notation to the inclusive registry ranges that
 // the provider already uses. Each comma-delimited clause contributes a union.
 pub(super) fn project_ranges(spec: &str) -> io::Result<Vec<String>> {
+    clauses(spec).map(|ranges| ranges.iter().map(Clause::registry).collect())
+}
+
+pub(super) enum Clause {
+    Single(Vec<u32>),
+    Range(Vec<u32>, Vec<u32>),
+    LessThan(Vec<u32>),
+}
+
+impl Clause {
+    fn registry(&self) -> String {
+        match self {
+            Self::Single(v) => label(v),
+            Self::Range(lo, hi) => format!("{}-{}", label(lo), label(hi)),
+            Self::LessThan(hi) => format!("0-{}", label(hi)),
+        }
+    }
+}
+
+pub(super) fn clauses(spec: &str) -> io::Result<Vec<Clause>> {
     spec.split(',')
         .map(|clause| {
             parse_clause(clause.trim()).ok_or_else(|| {
@@ -29,17 +49,20 @@ fn digits(s: &str) -> Option<Vec<u32>> {
         .collect::<Option<Vec<_>>>()?;
     (result.len() <= 3).then_some(result)
 }
-fn label(numbers: &[u32]) -> String {
+pub(super) fn label(numbers: &[u32]) -> String {
+    if numbers.is_empty() {
+        return "*".into();
+    }
     numbers
         .iter()
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(".")
 }
-fn parse_clause(s: &str) -> Option<String> {
+fn parse_clause(s: &str) -> Option<Clause> {
     let words: Vec<_> = s.split_whitespace().collect();
     if let [lo, "-", hi] = words.as_slice() {
-        return Some(format!("{}-{}", label(&digits(lo)?), label(&digits(hi)?)));
+        return Some(Clause::Range(digits(lo)?, digits(hi)?));
     }
     let op = [">=", "≥", "<", "=", "^", "~"]
         .into_iter()
@@ -57,14 +80,13 @@ fn parse_clause(s: &str) -> Option<String> {
     if parts.len() == 3 && lower == [0; 3] {
         return None;
     }
-    let exact = label(&lower);
     match op {
-        "=" => Some(exact),
-        "≥" | ">=" => Some(format!("{exact}-*")),
+        "=" => Some(Clause::Single(lower.to_vec())),
+        "≥" | ">=" => Some(Clause::Range(lower.to_vec(), Vec::new())),
         "<" => {
             let i = lower.iter().rposition(|v| *v != 0)?;
             lower[i] -= 1;
-            Some(format!("0-{}", label(&lower[..=i])))
+            Some(Clause::LessThan(lower[..=i].to_vec()))
         }
         _ => {
             let precision = if op == "~" {
@@ -75,11 +97,11 @@ fn parse_clause(s: &str) -> Option<String> {
                     .position(|v| *v != 0)
                     .map_or(parts.len(), |i| i + 1)
             };
-            let upper = label(&lower[..precision]);
+            let upper = lower[..precision].to_vec();
             if lower[precision..].iter().all(|v| *v == 0) {
-                Some(upper)
+                Some(Clause::Single(upper))
             } else {
-                Some(format!("{exact}-{upper}"))
+                Some(Clause::Range(lower.to_vec(), upper))
             }
         }
     }
