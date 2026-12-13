@@ -11,17 +11,23 @@ rust-version = "1.92"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
+crc32c = "0.6"
 filetime = "0.2"
 flate2 = "1.1.11"
 gix-hash = { version = "0.25", features = ["sha1"] }
 gix-object = { version = "=0.60.0", features = ["sha1"] }
 pubgrub = "0.4"
 rattler = "=0.55.6"
+rattler_build_source_cache = { version = "=0.1.18", default-features = false, features = ["rustls"] }
 rattler_conda_types = "0.58.2"
+rattler_digest = "=2.1.0"
+rattler_networking = { version = "0.34.7", default-features = false }
 rattler_repodata_gateway = { version = "0.38.2", features = ["gateway"] }
 rattler_solve = "12.0.4"
 rattler_virtual_packages = "8.1.6"
 regex = "1.13.2"
+reqwest = { version = "0.13", default-features = false }
+reqwest-middleware = { package = "astral-reqwest-middleware", version = "0.5" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"

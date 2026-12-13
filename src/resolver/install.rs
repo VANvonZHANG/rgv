@@ -1,1 +1,208 @@
+use super::environment::locked::{LockedEnvironment, Source};
+use anyhow::{Context, Result, ensure};
+use flate2::read::MultiGzDecoder;
+use gix_hash::ObjectId;
+use rattler_build_source_cache::{BaseClient, SourceCache, SourceCacheBuilder, UrlSource};
+use rattler_digest::{Sha256, Sha256Hash, compute_file_digest};
+use rattler_networking::OfflineMiddleware;
+use reqwest::Url;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use tree::{VerifiedTree, verify};
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
 mod tree;
+
+pub(super) fn sources(
+    lock: &LockedEnvironment,
+    depots: &[PathBuf],
+    cache: &Path,
+    server: &Url,
+    offline: bool,
+) -> Result<BTreeMap<Uuid, PathBuf>> {
+    let mut store = TreeStore {
+        cache,
+        offline,
+        downloads: None,
+    };
+    let mut roots = BTreeMap::new();
+    for (&uuid, package) in &lock.packages {
+        let Source::Registered { version, tree } = &package.source else {
+            continue;
+        };
+        let id = *tree;
+        let parent = Path::new("packages").join(&package.name);
+        let slug = slug(uuid, id);
+        // Julia searches every depot for the current slug before trying the legacy four-character form.
+        let paths = [parent.join(&slug), parent.join(&slug[..4])];
+        let mut url = server.clone();
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("invalid package server URL"))?
+            .pop_if_empty()
+            .extend(["package", &uuid.to_string(), &id.to_string()]);
+        let root = store
+            .install(depots, &paths, id, url, None)
+            .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?;
+        roots.insert(uuid, root);
+    }
+    Ok(roots)
+}
+
+fn slug(uuid: Uuid, tree: ObjectId) -> String {
+    // Julia 1.12 hashes the native UInt128 bytes, then emits the low base-62 digit first.
+    let crc = crc32c::crc32c(&uuid.as_u128().to_le_bytes());
+    let mut crc = crc32c::crc32c_append(crc, tree.as_bytes());
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    (0..5)
+        .map(|_| {
+            let digit = alphabet[(crc % 62) as usize];
+            crc /= 62;
+            char::from(digit)
+        })
+        .collect()
+}
+
+struct TreeStore<'a> {
+    cache: &'a Path,
+    offline: bool,
+    downloads: Option<(tokio::runtime::Runtime, SourceCache)>,
+}
+
+impl TreeStore<'_> {
+    fn install(
+        &mut self,
+        depots: &[PathBuf],
+        paths: &[PathBuf],
+        id: ObjectId,
+        url: Url,
+        sha256: Option<Sha256Hash>,
+    ) -> Result<PathBuf> {
+        for relative in paths {
+            for depot in depots {
+                let path = depot.join(relative);
+                if existing(&path, id)?.is_some() {
+                    return Ok(path);
+                }
+            }
+        }
+        let target = depots
+            .first()
+            .context("no Julia depot configured")?
+            .join(paths.first().context("no installation path")?);
+        let _writer = lock_destination(&target)?;
+        if existing(&target, id)?.is_none() {
+            self.cached_tree(id, url, sha256)?.publish(&target)?;
+        }
+        Ok(target)
+    }
+
+    fn cached_tree(
+        &mut self,
+        id: ObjectId,
+        url: Url,
+        sha256: Option<Sha256Hash>,
+    ) -> Result<VerifiedTree> {
+        let trees = self.cache.join("trees");
+        let path = trees.join(id.to_string());
+        if let Some(tree) = existing(&path, id)? {
+            return Ok(tree);
+        }
+        let _writer = lock_destination(&path)?;
+        if let Some(tree) = existing(&path, id)? {
+            return Ok(tree);
+        }
+
+        let downloads = self.cache.join("downloads");
+        let (runtime, cache) = match &mut self.downloads {
+            Some(pair) => pair,
+            None => self
+                .downloads
+                .insert(open_downloads(&downloads, self.offline)?),
+        };
+        let source = rattler_build_source_cache::Source::Url(UrlSource {
+            urls: vec![url],
+            checksums: vec![],
+            // Rattler otherwise strips a single top-level directory during extraction.
+            file_name: Some("raw".into()),
+            attestation: None,
+        });
+        let archive = runtime.block_on(cache.get_source(&source))?.path;
+        ensure!(
+            archive.parent() == Some(downloads.as_path()) && archive.symlink_metadata()?.is_file(),
+            "invalid cached archive {}",
+            archive.display()
+        );
+        let stage = tempfile::tempdir_in(trees)?;
+        let tree = unpack(&archive, stage.path(), id, sha256).inspect_err(|_| {
+            // Without an archive checksum Rattler trusts any existing file at this URL.
+            let _ = fs::remove_file(&archive);
+        })?;
+        tree.rename(&path)
+    }
+}
+
+fn open_downloads(
+    downloads: &Path,
+    offline: bool,
+) -> Result<(tokio::runtime::Runtime, SourceCache)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
+    let mut builder = reqwest_middleware::ClientBuilder::new(client);
+    if offline {
+        builder = builder.with(OfflineMiddleware);
+    }
+    let client = builder.build();
+    let cache = runtime.block_on(
+        SourceCacheBuilder::new()
+            .cache_dir(downloads)
+            .client(BaseClient::new_from_clients(client.clone(), client, None))
+            .build(),
+    )?;
+    Ok((runtime, cache))
+}
+
+fn lock_destination(path: &Path) -> Result<File> {
+    fs::create_dir_all(path.parent().context("missing installation directory")?)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn existing(path: &Path, expected: ObjectId) -> Result<Option<VerifiedTree>> {
+    match path.symlink_metadata() {
+        Ok(_) => verify(path, expected).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn unpack(
+    archive: &Path,
+    dest: &Path,
+    expected: ObjectId,
+    sha256: Option<Sha256Hash>,
+) -> Result<VerifiedTree> {
+    if let Some(digest) = sha256 {
+        ensure!(
+            compute_file_digest::<Sha256>(archive)? == digest,
+            "archive SHA-256 mismatch"
+        );
+    }
+    let mut gzip = MultiGzDecoder::new(File::open(archive)?);
+    tar::Archive::new(&mut gzip).unpack(dest)?;
+    // tar stops at its end marker before gzip has checked the trailer.
+    io::copy(&mut gzip, &mut io::sink())?;
+    verify(dest, expected)
+}

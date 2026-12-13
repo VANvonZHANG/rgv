@@ -91,7 +91,7 @@ fn recovers_registered_trees_and_bundled_stdlibs() {
         };
         assert_eq!(package.name, name);
         assert_eq!(version.to_string(), release);
-        assert_eq!(tree, hash);
+        assert_eq!(tree.to_string(), hash);
     }
 }
 
