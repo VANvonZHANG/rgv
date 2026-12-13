@@ -23,6 +23,19 @@ the smoke test and checks the original bytes of both TOML files. The log
 includes the successful request count for each expected object. Keep the
 mirror to repeat the test with a new empty depot.
 
+## Check the Rust source installer
+
+Use the same mirror to check the three registered packages on Linux x86-64.
+The test counts each request, reuses a shared depot, and restores a second
+project offline after it removes the raw archives. After it clears the cache,
+Julia checks each package path and Git tree hash in both depots. The installer
+does not invoke Pkg. The test uses Pkg only to check the results.
+
+```sh
+RGV_ZSTD_MIRROR="$mirror" RGV_JULIA=/path/to/julia-1.12.7/bin/julia \
+  cargo +1.92.0 test --locked --bin rgv restore_zstd_sources -- --ignored
+```
+
 ## Reference inputs and observations
 
 - Julia 1.12.7, build commit `6d172b025e4befc4d274d9fbc9339917a8a86b65`.

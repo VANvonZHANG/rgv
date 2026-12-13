@@ -301,3 +301,5 @@ fn checks_declared_archive_digest_and_gzip_trailer() -> anyhow::Result<()> {
     assert!(extract(None).is_err());
     Ok(())
 }
+
+mod mirror;
