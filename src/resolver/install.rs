@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use tree::{VerifiedTree, verify};
 use uuid::Uuid;
 
+mod artifacts;
 #[cfg(test)]
 mod tests;
 mod tree;
