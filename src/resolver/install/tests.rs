@@ -19,7 +19,17 @@ struct Server {
 }
 
 impl Server {
-    fn new(mut reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static) -> Self {
+    fn new(reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static) -> Self {
+        Self::with_failure(
+            reply,
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+    }
+
+    fn with_failure(
+        mut reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static,
+        failure: &'static [u8],
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -38,9 +48,7 @@ impl Server {
                     }
                 }
                 let Some(bytes) = reply(path) else {
-                    stream
-                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx")
-                        .unwrap();
+                    stream.write_all(failure).unwrap();
                     continue;
                 };
                 let size = bytes.len();
@@ -267,15 +275,18 @@ fn interrupted_transfer_leaves_no_partial_tree_on_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_owned();
     let mut interrupt = true;
-    let server = Server::new(move |_| {
-        assert!(!root.join(INSTALLED).exists());
-        assert!(!root.join("cache/trees").join(TREE).exists());
-        if std::mem::take(&mut interrupt) {
-            None
-        } else {
-            Some(package())
-        }
-    });
+    let server = Server::with_failure(
+        move |_| {
+            assert!(!root.join(INSTALLED).exists());
+            assert!(!root.join("cache/trees").join(TREE).exists());
+            if std::mem::take(&mut interrupt) {
+                None
+            } else {
+                Some(package())
+            }
+        },
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx",
+    );
     let installed = install(tmp.path(), &server, false).unwrap();
     assert_eq!(fs::read(installed.join("bin/tool")).unwrap(), b"julia\n");
     assert_eq!(server.requests().len(), 2);
@@ -299,6 +310,44 @@ fn checks_declared_archive_digest_and_gzip_trailer() -> anyhow::Result<()> {
     bytes.truncate(bytes.len() - 4);
     fs::write(&path, bytes)?;
     assert!(extract(None).is_err());
+    Ok(())
+}
+
+#[test]
+fn tries_declared_mirrors_in_order_only_after_a_missing_object() -> anyhow::Result<()> {
+    use super::{Download, TreeStore};
+    use rattler_digest::{Sha256, compute_bytes_digest};
+
+    let tmp = tempfile::tempdir()?;
+    let mut store = TreeStore {
+        cache: tmp.path(),
+        offline: false,
+        downloads: None,
+    };
+    let server = Server::new(|path| (path == "/second").then(package));
+    let mirrors = [
+        Download {
+            url: server.url.join("first")?,
+            sha256: Default::default(),
+        },
+        Download {
+            url: server.url.join("second")?,
+            sha256: compute_bytes_digest::<Sha256>(&package()),
+        },
+    ];
+    let unavailable = Server::with_failure(
+        |_| None,
+        b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    let id = TREE.parse()?;
+    let error = store
+        .cached_tree(id, unavailable.url.clone(), &mirrors)
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("503"));
+    assert!(server.requests().is_empty());
+
+    store.cached_tree(id, server.url.join("missing")?, &mirrors)?;
+    assert_eq!(server.requests(), ["/missing", "/first", "/second"]);
     Ok(())
 }
 

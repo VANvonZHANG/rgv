@@ -1,11 +1,14 @@
 use super::environment::locked::{LockedEnvironment, Source};
 use anyhow::{Context, Result, ensure};
+use artifacts::Download;
 use flate2::read::MultiGzDecoder;
 use gix_hash::ObjectId;
-use rattler_build_source_cache::{BaseClient, SourceCache, SourceCacheBuilder, UrlSource};
+use rattler_build_source_cache::{
+    BaseClient, CacheError, SourceCache, SourceCacheBuilder, UrlSource,
+};
 use rattler_digest::{Sha256, Sha256Hash, compute_file_digest};
 use rattler_networking::OfflineMiddleware;
-use reqwest::Url;
+use reqwest::{StatusCode, Url};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
@@ -46,7 +49,7 @@ pub(super) fn sources(
             .pop_if_empty()
             .extend(["package", &uuid.to_string(), &id.to_string()]);
         let root = store
-            .install(depots, &paths, id, url, None)
+            .install(depots, &paths, id, url, &[])
             .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?;
         roots.insert(uuid, root);
     }
@@ -80,7 +83,7 @@ impl TreeStore<'_> {
         paths: &[PathBuf],
         id: ObjectId,
         url: Url,
-        sha256: Option<Sha256Hash>,
+        mirrors: &[Download],
     ) -> Result<PathBuf> {
         for relative in paths {
             for depot in depots {
@@ -96,7 +99,7 @@ impl TreeStore<'_> {
             .join(paths.first().context("no installation path")?);
         let _writer = lock_destination(&target)?;
         if existing(&target, id)?.is_none() {
-            self.cached_tree(id, url, sha256)?.publish(&target)?;
+            self.cached_tree(id, url, mirrors)?.publish(&target)?;
         }
         Ok(target)
     }
@@ -105,7 +108,7 @@ impl TreeStore<'_> {
         &mut self,
         id: ObjectId,
         url: Url,
-        sha256: Option<Sha256Hash>,
+        mirrors: &[Download],
     ) -> Result<VerifiedTree> {
         let trees = self.cache.join("trees");
         let path = trees.join(id.to_string());
@@ -124,14 +127,28 @@ impl TreeStore<'_> {
                 .downloads
                 .insert(open_downloads(&downloads, self.offline)?),
         };
-        let source = rattler_build_source_cache::Source::Url(UrlSource {
-            urls: vec![url],
-            checksums: vec![],
-            // Rattler otherwise strips a single top-level directory during extraction.
-            file_name: Some("raw".into()),
-            attestation: None,
-        });
-        let archive = runtime.block_on(cache.get_source(&source))?.path;
+        let fetch = |url, sha256| {
+            let source = rattler_build_source_cache::Source::Url(UrlSource {
+                urls: vec![url],
+                checksums: vec![],
+                // Rattler otherwise strips a single top-level directory during extraction.
+                file_name: Some("raw".into()),
+                attestation: None,
+            });
+            runtime
+                .block_on(cache.get_source(&source))
+                .map(|source| (source.path, sha256))
+        };
+        let mut result = fetch(url, None);
+        for mirror in mirrors {
+            match &result {
+                Err(CacheError::Download(e)) if e.status() == Some(StatusCode::NOT_FOUND) => {
+                    result = fetch(mirror.url.clone(), Some(mirror.sha256));
+                }
+                _ => break,
+            }
+        }
+        let (archive, sha256) = result?;
         ensure!(
             archive.parent() == Some(downloads.as_path()) && archive.symlink_metadata()?.is_file(),
             "invalid cached archive {}",
