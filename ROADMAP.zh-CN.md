@@ -6,7 +6,7 @@
 
 ## 1. 当前基线
 
-「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节均为拟议交付，其中的 rgv 命令示例描述**目标行为**。原型的构建及回归入口见 [README](README.md) 和[原型架构说明](docs/architecture.md)。
+「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节中的 rgv 命令示例描述**目标行为**。原型的构建及回归入口见 [README](README.md) 和[原型架构说明](docs/architecture.md)。
 
 | 状态 | 能力 | 接手时要知道的事实与证据 |
 | --- | --- | --- |
@@ -19,13 +19,21 @@
 | 待开发 | Rust 按锁安装、求解、写锁 | 尚需原生 Artifact 安装、通用 resolvo 的 Julia 适配器、Manifest 写入、`instantiate` 同义入口、`lock` 和独立的 `update` 命令。[子命令定义](src/main.rs) · [当前 provider](src/resolver.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
 | 待开发 | Rattler、Pixi 入口与 Pkg 退出 | 尚需实现 Conda 锁与离线重建、Pixi 自动绑定及无 Pkg 的批量预热。[Cargo 清单](Cargo.toml) · [当前 Julia 调用点](src/main.rs) · [组件复用表](docs/native-design.md#installing-and-running) |
 
-**开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。可以按第 5 节并行认领真实 Zstd 夹具、Manifest 校验和源码安装工作。仅克隆本仓库即可开展这三项工作；历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
+**开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。安装器开发从第 5 节的第 3 项开始，使用已有的 [Rust 锁读取器](src/resolver/environment/locked.rs) 和 [Zstd 夹具](zstd-smoke/README.md)。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
 
 ## 2. 第一个可交付版本：从已有锁运行 Zstd
 
 **用户与支持范围。** 首版面向已有匹配 Manifest 和外部 Julia 的用户。发布验收限于 Linux x86-64/glibc、Julia 1.12.7，覆盖 `Zstd_jll 1.5.7+1`、其锁定的注册表依赖闭包和该发行版自带的标准库。支持包服务器按 UUID 和树返回的源码，以及静态声明的非 lazy 原生 Artifact。首批输入使用该 Julia 生成的 v2 Manifest，支持普通文件名及适用的 `Manifest-v1.12.toml`。Git、开发路径、workspace、自定义平台选择脚本、构建脚本、lazy 和 Overrides 等留到后续里程碑。遇到范围外的来源或钩子，原生入口报出包名、UUID 和原因。过渡期保留的 Pkg 入口须显式标识后端，原生失败即返回错误。
 
-**拟新增夹具。** 提交一个小项目 `zstd-smoke/`，含声明 `Zstd_jll` 和 `Libdl` 的 `Project.toml`、参考 Pkg 生成的完整 `Manifest.toml` 和 `smoke.jl`。在参考环境中先按完整构建号选定 Zstd_jll，再提交生成的锁。制备时记录 Julia 构建、注册表快照、每个注册表包 UUID 与源码树，以及所选 Artifact 树。测试服务提供这些真实内容，可记录请求。以下预期值来自已有的 Zstd 加载实验。冷安装通过后才算首版可交付。[参考加载记录](docs/native-design.md#observations-used-to-design-acceptance-tests)
+**参考夹具。** [zstd-smoke](zstd-smoke/README.md) 记录了 Julia 构建、注册表快照、完整 Manifest 和归档摘要。重放脚本用 Pkg 做参考安装。Rust 安装器使用同一份[对象清单](zstd-smoke/objects.sha256)和[加载断言](zstd-smoke/smoke.jl)验收。
+
+**Rattler 原型验证。** 在 Linux x86-64 上，独立的 Rust 1.92 原型从本地镜像下载了三个源码归档和锁定的 Zstd Artifact，每个对象各请求一次。第二个空 depot 从归档缓存离线恢复，请求数为零。删除下载缓存后，两份安装均通过 Julia 1.12.7 加载测试，版本函数返回 10507，压缩往返还原全部 256 个字节。原型直接使用夹具记录的 Artifact 树，平台选择和两个严格恢复入口仍待接入。
+
+| 步骤 | 首版实现方案 |
+| --- | --- |
+| 下载 | 使用 `rattler_networking`，离线时启用 `OfflineMiddleware`。用 `rattler_digest` 核验声明的 SHA-256。用 `rattler_build_source_cache` 从无扩展名的包服务器 URL 下载原始归档（Rust 1.92 实测版本为 0.1.18）。按 URL 缓存的归档与按 Git 树哈希保存的已校验目录分开管理。 |
+| 解压与核验 | 显式设置 `UrlSource.file_name` 取得原始归档。自动解压在测试中移除了唯一的顶层目录。对 gzip 归档用 `flate2` 和 `tar` 保留完整目录结构，按 Julia 的文件模式和符号链接规则遍历，用 `gix-object` 编码并计算 Git 树哈希。树哈希不符时丢弃损坏的缓存归档，联网重试时重新下载。 |
+| 发布 | `rattler_package_streaming::fs::extract` 拒绝了无扩展名的归档，`rattler_cache` 校验时要求 Conda 元数据。在目标文件系统上创建临时 prefix，逐文件构造条目并调用 `rattler::install::link_file`。校验后只把包内容所在的子目录原子移入 depot。原型在每个 depot 复制了 97 个文件，重建了 8 个符号链接，`conda-meta` 留在临时目录中。 |
 
 **目标行为。** 在夹具目录执行，令 `JULIA_BIN` 指向上述 Julia，`rgv` 在 PATH 中。工作目录、缓存和首个 depot 均可换位置。
 
@@ -115,7 +123,7 @@ sha256sum -c "$work/inputs.sha256"
 
 | 用例（目标行为） | 操作与通过条件 | 现有证据 / 需新增的夹具 |
 | --- | --- | --- |
-| 空 depot 与离线重建 | A 用空 depot、空缓存在线严格恢复 Zstd。B 复制项目到另一根，换空 depot，仅保留对象缓存并断网。请求计数为零，运行结果、树哈希相同。删除下载缓存，两份安装仍可运行。另删一个所需对象并用新 depot 重试，报 UUID 或 Artifact 名与树哈希。 | 新增第 2 节夹具、可计数的包服务和禁网测试。现有 [JSON 预取实验](profiles/2026-12-10/report.md) 仅覆盖源码。 |
+| 空 depot 与离线重建 | A 用空 depot、空缓存在线严格恢复 Zstd。B 复制项目到另一根，换空 depot，仅保留对象缓存并断网。请求计数为零，运行结果、树哈希相同。删除下载缓存，两份安装仍可运行。另删一个所需对象并用新 depot 重试，报 UUID 或 Artifact 名与树哈希。 | 扩展[已有的计数服务](zstd-smoke/replay.py)，覆盖离线和缺失对象。现有 [JSON 预取实验](profiles/2026-12-10/report.md) 仅覆盖源码。 |
 | 两个项目共享源码 | A、B 各有 Project 和 Manifest，共用只读的后置 depot，各有首个可写 depot。新进程比较同 UUID、同树的 `pathof`，应指向同一文件，项目根无逐包链接。只更新 B 后加载两种版本并存的不同 slug。A 的路径和锁均不变。 | 已有[共享 depot 实验记录](docs/native-design.md)与[多 depot 入口](src/main.rs)。新增两项目、两个真实源码树及路径断言。首版先用两个预生成的锁，C 再测更新命令。 |
 | 相对路径依赖 | Manifest 记录 `../LocalPkg`，整体搬迁项目与兄弟目录，从别的工作目录启动。检查 `pathof` 指向新位置的工作树，编辑源码后新进程读到新值。移动或删去依赖时错误标出缺失路径。修改开发包依赖声明时严格恢复拒绝漂移，普通写锁更新依赖图。 | [试算读取器](src/resolver/environment.rs)当前拒绝 path。新增可搬迁开发包、Git 固定树和 workspace 夹具。 |
 | 平台选择与完整性 | 首版固定 Linux/glibc 的树和实际库路径。随后给相同 Artifact 名至少两个目标条目，比较目标 Julia 与 Rust 选择的树。无匹配项报平台和标签。每个宣称支持的平台都在对应 runner 加载并调用库。篡改归档、执行位或链接目标须使相应校验失败。并发安装同树、中途终止再重试，只发布完整对象。 | [Zstd 实验](docs/native-design.md)给出一个平台的预期。新增第二平台、无匹配、损坏、中断与跨设备安装用例。其他平台的结果待测。 |
@@ -123,15 +131,15 @@ sha256sum -c "$work/inputs.sha256"
 | Pixi prefix 所有权 | 先运行 `pixi install --locked`，记录 prefix 文件清单、内容摘要和 `pixi.lock`，再用 `pixi run --as-is` 在选定环境执行 rgv 任务。核对 `Sys.BINDIR`、活动项目和实际库路径。对照前后清单、锁字节、`conda-meta/`，rgv 只向其缓存和 Julia depot 安装。换命名环境、任务工作目录和外置 prefix 重测，禁止 rgv 在 Pixi prefix 调 Installer。 | 已有 [Linux 缓存命中实验](docs/native-design.md#observations-used-to-design-acceptance-tests)。新增带任务和两份锁的可重放项目、空缓存及只读 prefix 测试。 |
 | 预热是否有效 | 分开计时同步、预热和首次正确执行，记录 Julia 构建、CPU 目标、preferences、编译选项、worker 数和实际缓存写入。每轮新建可写 depot，冷热交替。跨机器另计传输、解包和重编译，用同一计算断言判定可用。 | 可直接复用 [StaticArrays 项目与步骤](profiles/precompile/README.md)和[五轮原始样本](profiles/precompile/samples.csv)。历史条件为 Linux x86-64、Julia 1.13.2、CPU 目标 generic、4 workers、相同源码缓存且 Pkg 离线。跨机器数据需另采。 |
 
-## 5. 第一批可认领的 issue
+## 5. 首批安装任务
 
-以下是拟开的工作项。第 1～3 项可以同时启动。第 4 项可先用已解包的源码开发，最后按第 5 项联调。
+第 1 项的[参考夹具](zstd-smoke/README.md)和第 2 项的 [Manifest 读取器](src/resolver/environment/locked.rs)已具备。接下来做第 3 项。第 4 项的平台选择可先用已解包的源码开发。
 
 | Issue | 输入 | 交付物 | 前置依赖 | 完成定义 |
 | --- | --- | --- | --- | --- |
 | 1 · Julia：制备 Zstd 参考项目 | 第 2 节的 Julia 构建、UUID、版本与 Linux 实验 | 原生 Project/Manifest、`smoke.jl`、真实对象清单、制备步骤和本地测试服务输入 | 外部 Julia 与一次可联网的制备环境 | 在隔离 depot 用参考 Pkg 恢复。记录锁摘要、源码树、Artifact 树与加载路径，版本函数返回 10507，压缩往返逐字节一致。 |
 | 2 · Rust：选择 Manifest 并检查时效 | [环境读取器](src/resolver/environment.rs)、[运行时定位](src/resolver/runtime.rs)、普通及版本化锁 | 不依赖注册表或求解器的严格读取接口，返回所选锁路径、目标及完整安装条目 | 可先用手写选择用例，最终接入 issue 1 的真实锁 | 在目标 Julia 的副本上用 Pkg 对照选锁与时效。缺锁、过期、重复 UUID 和不支持的来源报错，无写入。两份同存时选择正确，保留原始字节。 |
-| 3 · Rust：取得、校验和发布树 | UUID、包名、树哈希、包服务 URL 以及有序 depot。参考 [Pkg 预取协议调用](src/resolver/fetch.jl) | 共用对象获取与校验、原生 slug 和 depot 发布函数，可观测请求数 | 可用自制小树独立开发 | 与参考 Julia 算出的 slug 相同。命中共享 depot 时零下载。篡改树、并发、下载或发布中断均无残缺成品，重试可恢复。清缓存后 depot 中源码可读。 |
+| 3 · Rust：取得、校验和发布树 | 锁中的 UUID、包名、树哈希、包服务 URL 及有序 depot | 按第 2 节的 Rattler 方案实现下载、Julia slug 计算，以及与第 4 项共用的树校验和发布函数 | 第 1、2 项 | slug 与 Julia 一致。命中共享 depot 时零下载。保留唯一顶层目录，拒绝被篡改的树。缓存归档损坏、并发发布或中途打断后均可重试，无残缺成品。清缓存后 depot 中源码可读。 |
 | 4 · Rust / Julia：选择并物化 Zstd Artifact | 已解包的 `Zstd_jll/Artifacts.toml`、目标标签、锁定树及直接下载摘要 | 原生平台选择、Artifact 获取及可定位的错误信息 | 选择器可独立开发。落盘复用 issue 3，对照值取自 issue 1 | 正例选择第 2 节的树，校验后发布到 `artifacts/<tree>/`。直接下载 SHA-256 错误、树哈希错误、平台不匹配或不支持的钩子分别返回非零，报出包与 Artifact。 |
 | 5 · Rust / Julia：接通两个严格恢复入口 | issues 1～4 的参考项目、安装计划与对象接口。现有 [run 入口](src/main.rs) | `sync --locked` 和 `instantiate --locked` 共用 Rust 安装器，串起冷装、离线重建与脚本执行 | 1～4 | 第 2 节命令可复现。第 4 节首版用例通过，包括失败重试。记录文件差异、后端、请求与子进程，证明两入口均未启动 Pkg 或求解器，且 Julia 从预期 depot 加载并返回正确结果。 |
 
