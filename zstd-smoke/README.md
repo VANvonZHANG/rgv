@@ -49,6 +49,16 @@ project's load path intact.
 JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked_reuse.py "$mirror"
 ```
 
+To check depot overrides, run both locked commands against a temporary
+copy of the mirror. The test creates a local Zstd directory and a second
+tree with an extra file. Fresh Julia processes check the selected paths,
+library version and executable round trip. The mirror log shows when
+clearing the overrides restores the original download.
+
+```sh
+JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked_overrides.py "$mirror"
+```
+
 To test the Rust installer directly, run the following check.
 
 ```sh

@@ -65,7 +65,10 @@ fn rejects_unsupported_inputs_before_artifact_requests() -> Result<()> {
     }
 
     fs::create_dir(root.join("shared/artifacts"))?;
-    fs::write(root.join("shared/artifacts/Overrides.toml"), "")?;
+    fs::write(
+        root.join("shared/artifacts/Overrides.toml"),
+        format!("{TREE} = 'relative/path'"),
+    )?;
     let lock = wrapper(
         root,
         "Artifacts.toml",
@@ -78,6 +81,41 @@ fn rejects_unsupported_inputs_before_artifact_requests() -> Result<()> {
     assert!(check(&lock, "Overrides.toml").contains("Tool"));
     assert!(server.requests().is_empty());
     assert!(!depots[0].exists());
+    Ok(())
+}
+
+#[test]
+fn missing_replacement_never_falls_back_to_the_original_download() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let shared = root.join("shared");
+    let server = Server::new(|_| None);
+    let replacement = "1".repeat(40);
+    fs::create_dir_all(shared.join("artifacts"))?;
+    fs::write(
+        shared.join("artifacts/Overrides.toml"),
+        format!("[{ID}]\nTool = '{replacement}'"),
+    )?;
+    let lock = wrapper(
+        root,
+        "Artifacts.toml",
+        &format!(
+            "[Tool]\ngit-tree-sha1='{TREE}'\n[[Tool.download]]\nurl='{}original'\nsha256='{}'",
+            server.url,
+            "0".repeat(64)
+        ),
+    )?;
+    let result = restore(
+        &lock,
+        &[root.join("private"), shared],
+        &root.join("cache"),
+        &server.url,
+        false,
+        TARGET,
+        &[],
+    );
+    assert!(result.is_err());
+    assert_eq!(server.requests(), [format!("/artifact/{replacement}")]);
     Ok(())
 }
 

@@ -57,7 +57,7 @@ Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV ch
   --reuse-depot /path/to/prepared-depot run "$project/example.jl"
 ```
 
-The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, eager Artifacts by default. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths, build scripts, and Artifact overrides. A native error stops the command.
+The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, eager Artifacts by default. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths and build scripts. A native error stops the command.
 
 For static Artifacts, RGV first checks the CPU architecture, operating system, and libc. If a candidate also specifies ABI or extended tags, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
 
@@ -73,6 +73,19 @@ Some packages run `.pkg/select_artifacts.jl` to choose a build. The selector can
 ```
 
 Use this option only for trusted packages. Selectors run with your permissions. RGV passes the selected Julia runtime's platform triplet and verifies the trees the selector requests. Empty or malformed output stops the restore. The offline option restricts RGV downloads and sets `JULIA_PKG_OFFLINE=true`. It cannot prevent a script from accessing the network. Build scripts remain unsupported.
+
+### Use a local Artifact or a replacement tree
+
+Both locked commands read `artifacts/Overrides.toml` from Julia's depots after selecting the platform. To use a local Zstd installation, add this entry to the file in your first depot. Use the same depot order for restore and `rgv run`.
+
+```toml
+[3161d3a3-bdf6-5164-811a-617609db77b4]
+Zstd = "/opt/zstd"
+```
+
+An absolute path must point to an existing directory. RGV leaves its contents untouched and trusts you to supply the library and executable. To select a verified replacement, use its 40-digit Git tree SHA-1 as the value. RGV checks the replacement in the depots and cache before requesting it from the package server. It skips the original Artifact and its download URLs.
+
+You can also use the original tree hash as a top-level key, before any TOML tables. A package UUID and Artifact name take precedence over a hash entry. The override applies to all selected names that share that tree. For the same key, the first depot wins. Set the value to `""` to clear that key from later depots. RGV follows chained hashes and reports cycles, missing directories and unavailable offline trees.
 
 ### Restore a Julia workspace
 
