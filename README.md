@@ -63,6 +63,17 @@ For static Artifacts, RGV first checks the CPU architecture, operating system, a
 
 To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
 
+### Allow a package to select Artifacts
+
+Some packages run `.pkg/select_artifacts.jl` to choose a build. The selector can load `platform_augmentation.jl` to add platform tags. Both locked commands stop before running a selector unless you pass `--allow-artifact-hooks`.
+
+```bash
+"$rgv" --project "$project" sync --locked --allow-artifact-hooks
+"$rgv" --project "$project" instantiate --locked --allow-artifact-hooks --offline
+```
+
+Use this option only for trusted packages. Selectors run with your permissions. RGV passes the selected Julia runtime's platform triplet and verifies the trees the selector requests. Empty or malformed output stops the restore. The offline option restricts RGV downloads and sets `JULIA_PKG_OFFLINE=true`. It cannot prevent a script from accessing the network. Build scripts remain unsupported.
+
 ### Restore a Julia workspace
 
 If the root project lists `projects = ["LocalPkg", "App", "Analysis"]` under `[workspace]`, run `rgv sync --locked` or `rgv instantiate --locked` at the root. Both commands restore every member from the shared Julia 1.12 Manifest. Each member still declares its own dependencies. RGV checks their combined version requirements and loads local packages in place.

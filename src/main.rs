@@ -44,6 +44,10 @@ struct SharedDepots {
 
 #[derive(Args)]
 struct Restore {
+    /// Allow trusted packages to run Julia Artifact selectors. Requires --locked.
+    #[arg(long, requires = "locked")]
+    allow_artifact_hooks: bool,
+
     /// Restore from local depots and cache only. Requires --locked.
     #[arg(long, requires = "locked")]
     offline: bool,
