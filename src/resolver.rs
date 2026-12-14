@@ -459,7 +459,15 @@ pub fn restore(
         libc: "glibc",
         tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
     };
-    install::restore(&lock, &runtime.depots, &cache, &server, offline, target)?;
+    install::restore(
+        &lock,
+        &runtime.depots,
+        &cache,
+        &server,
+        offline,
+        target,
+        &options.prefetch_artifact,
+    )?;
     Ok(())
 }
 

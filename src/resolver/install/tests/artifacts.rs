@@ -31,6 +31,7 @@ fn rejects_unsupported_inputs_before_artifact_requests() -> Result<()> {
             &server.url,
             false,
             TARGET,
+            &[],
         )
         .unwrap_err();
         let msg = format!("{err:#}");
@@ -52,7 +53,6 @@ fn rejects_unsupported_inputs_before_artifact_requests() -> Result<()> {
             "[[Tool]]\narch='x86_64'\nos='linux'\nlibc='musl'",
             "x86_64-linux-glibc",
         ),
-        ("[Tool]\nlazy=true", "lazy"),
         ("[Tool]", "without downloads"),
     ] {
         let lock = wrapper(
@@ -102,7 +102,7 @@ fn rejects_corrupt_artifacts_and_retries_without_partial_trees() -> Result<()> {
     let lock = wrapper(root, "Artifacts.toml", &declaration(&package()))?;
     let wrong_tree = wrapper(root, "Artifacts.toml", &declaration(&damaged))?;
     let installed = depots[0].join("artifacts").join(TREE);
-    let offline = restore(&lock, &depots, &cache, &server.url, true, TARGET).unwrap_err();
+    let offline = restore(&lock, &depots, &cache, &server.url, true, TARGET, &[]).unwrap_err();
     let message = format!("{offline:#}");
     assert!(
         message.contains("Tool") && message.contains(TREE),
@@ -111,7 +111,7 @@ fn rejects_corrupt_artifacts_and_retries_without_partial_trees() -> Result<()> {
     assert!(server.requests().is_empty() && direct.requests().is_empty());
     assert!(!installed.exists());
 
-    let run = |input| restore(input, &depots, &cache, &server.url, false, TARGET);
+    let run = |input| restore(input, &depots, &cache, &server.url, false, TARGET, &[]);
     for (input, reason) in [
         (&lock, "tree mismatch"),
         (&lock, "SHA-256 mismatch"),

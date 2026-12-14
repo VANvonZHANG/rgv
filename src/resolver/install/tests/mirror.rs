@@ -42,6 +42,7 @@ fn restore_zstd_project() -> Result<()> {
         &server.url,
         false,
         target,
+        &[],
     )?;
     let artifact = fs::read_to_string(format!("zstd-smoke/{}-linux-gnu.sha256", target.arch))?;
     let mut expected: Vec<_> = include_str!("../../../../zstd-smoke/objects.sha256")
@@ -57,7 +58,7 @@ fn restore_zstd_project() -> Result<()> {
     assert_eq!(requests, expected);
     assert_eq!(roots.len(), 3);
     let wrapper = shared.join("packages/Zstd_jll/YX1LN");
-    let glibc = artifacts::read(&wrapper, target)?;
+    let glibc = artifacts::read(&wrapper, target, Default::default())?;
     assert_eq!(glibc.len(), 1);
     let musl = artifacts::read(
         &wrapper,
@@ -65,6 +66,7 @@ fn restore_zstd_project() -> Result<()> {
             libc: "musl",
             ..target
         },
+        Default::default(),
     )?;
     assert_eq!(musl.len(), 1);
     assert_eq!(musl[0].name, "Zstd");
@@ -72,7 +74,7 @@ fn restore_zstd_project() -> Result<()> {
         arch: "s390x",
         ..target
     };
-    assert!(artifacts::read(&wrapper, unmatched).is_err());
+    assert!(artifacts::read(&wrapper, unmatched, Default::default()).is_err());
 
     let relocated = root.join("second-project");
     fs::create_dir(&relocated)?;
@@ -90,7 +92,7 @@ fn restore_zstd_project() -> Result<()> {
             .status()
     };
     assert!(chmod("a-w")?.success());
-    let reused = restore(&second, &depots, &unused, &server.url, false, target);
+    let reused = restore(&second, &depots, &unused, &server.url, false, target, &[]);
     assert!(chmod("u+w")?.success());
     assert_eq!(reused?, roots);
     assert!(!fresh.exists() && !unused.exists());
@@ -103,6 +105,7 @@ fn restore_zstd_project() -> Result<()> {
         &server.url,
         true,
         target,
+        &[],
     )?;
     assert_eq!(offline.len(), 3);
     assert_eq!(server.requests().len(), expected.len());

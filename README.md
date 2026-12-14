@@ -57,7 +57,7 @@ Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV ch
   --reuse-depot /path/to/prepared-depot run "$project/example.jl"
 ```
 
-The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths, build scripts, and Artifact overrides. A native error stops the command.
+The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, eager Artifacts by default. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths, build scripts, and Artifact overrides. A native error stops the command.
 
 For static Artifacts, RGV first checks the CPU architecture, operating system, and libc. If a candidate also specifies ABI or extended tags, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
 
@@ -110,6 +110,23 @@ cache="$PWD/rgv-cache"
 `--cache-dir` overrides `RGV_CACHE_DIR`. Without either setting, the installer uses the same cache root as `resolve`. Both `JULIA_PKG_OFFLINE=true` and an empty `JULIA_PKG_SERVER` disable downloads. A missing object stops an offline restore and the error identifies its tree hash.
 
 To share installed files between projects, pass `--depot` for your writable depot and repeat `--reuse-depot` for each trusted shared depot. Use the same order for restore and `run`. RGV checks those depots before the cache. A matching shared tree stays in place.
+
+### Prepare lazy Artifacts for offline use
+
+Both locked commands skip Artifacts marked `lazy = true` for the selected platform. If your workload needs one, pass `--prefetch-artifact PACKAGE:NAME` for each one. Use the package name from the Manifest and the exact Artifact name from that package's `Artifacts.toml` or `JuliaArtifacts.toml`.
+
+For example, suppose `LocalPkg` declares a lazy Artifact named `Weights`. Start with an empty depot so RGV downloads and verifies the tree in the cache. To rebuild another depot offline, repeat the flag with the same cache.
+
+```bash
+cache="$PWD/rgv-cache"
+"$rgv" --project "$project" --depot /path/to/first sync --locked \
+  --cache-dir "$cache" --prefetch-artifact LocalPkg:Weights
+"$rgv" --project "$project" --depot /path/to/second instantiate --locked --offline \
+  --cache-dir "$cache" --prefetch-artifact LocalPkg:Weights
+"$rgv" --project "$project" --depot /path/to/second run "$project/main.jl"
+```
+
+RGV reuses a verified copy in a depot or the cache without downloading it again. If the requested Artifact is missing offline, rerun the first command online.
 
 ## Install Julia for a project
 

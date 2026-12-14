@@ -10,7 +10,7 @@ use rattler_build_source_cache::{
 use rattler_digest::{Sha256, Sha256Hash, compute_file_digest};
 use rattler_networking::OfflineMiddleware;
 use reqwest::{StatusCode, Url};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,24 @@ pub(super) fn restore(
     server: &Url,
     offline: bool,
     target: Target<'_>,
+    prefetch: &[crate::ArtifactRequest],
 ) -> Result<BTreeMap<Uuid, PathBuf>> {
+    let mut requests: BTreeMap<Uuid, BTreeSet<&str>> = BTreeMap::new();
+    for crate::ArtifactRequest { package, name } in prefetch {
+        let mut matches = lock.packages.iter().filter(|(_, pkg)| pkg.name == *package);
+        let (uuid, pkg) = matches
+            .next()
+            .with_context(|| format!("unknown package {package} for Artifact {name}"))?;
+        ensure!(
+            matches.next().is_none(),
+            "ambiguous package {package} for Artifact {name}"
+        );
+        ensure!(
+            !matches!(pkg.source, Source::Stdlib),
+            "cannot prefetch stdlib {package} Artifact {name}"
+        );
+        requests.entry(*uuid).or_default().insert(name);
+    }
     let mut store = TreeStore {
         cache,
         offline,
@@ -64,7 +81,8 @@ pub(super) fn restore(
                     .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?
             }
         };
-        let selected = artifacts::read(&root, target).with_context(|| {
+        let requested = requests.remove(&uuid).unwrap_or_default();
+        let selected = artifacts::read(&root, target, requested).with_context(|| {
             format!(
                 "read Artifacts for {} ({uuid}) at {}",
                 package.name,
@@ -100,10 +118,17 @@ pub(super) fn restore(
                 Fetch::Archive(url, &artifact.downloads),
             )
             .with_context(|| {
-                format!(
+                let mut message = format!(
                     "install {package} ({uuid}) Artifact {} ({hash})",
                     artifact.name
-                )
+                );
+                if offline && artifact.lazy {
+                    message.push_str(&format!(
+                        " offline. Retry online with --prefetch-artifact {package}:{}",
+                        artifact.name
+                    ));
+                }
+                message
             })?;
     }
     Ok(roots)
