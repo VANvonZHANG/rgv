@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 mod resolver;
 
@@ -28,8 +28,8 @@ struct Cli {
     #[arg(long, global = true)]
     depot: Option<PathBuf>,
 
-    /// Existing trusted depot to read after the writable depot. Repeat for additional depots.
-    #[arg(long, global = true, requires = "depot")]
+    /// Read this trusted depot after --depot. Requires --depot and can be repeated.
+    #[arg(long, global = true)]
     reuse_depot: Vec<PathBuf>,
 
     #[command(subcommand)]
@@ -94,6 +94,14 @@ enum Action {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if !cli.reuse_depot.is_empty() && cli.depot.is_none() {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--reuse-depot requires --depot",
+            )
+            .exit();
+    }
     match cli.execute() {
         Ok(code) => code,
         Err(error) => {

@@ -61,6 +61,20 @@ The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.1
 
 To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
 
+### Restore without network access
+
+Keep the cache from an online restore. To rebuild a different depot, point either locked command at the same cache.
+
+```bash
+cache="$PWD/rgv-cache"
+"$rgv" --project "$project" --depot /path/to/first sync --locked --cache-dir "$cache"
+"$rgv" --project "$project" --depot /path/to/second instantiate --locked --offline --cache-dir "$cache"
+```
+
+`--cache-dir` overrides `RGV_CACHE_DIR`. Without either setting, the installer uses the same cache root as `resolve`. Both `JULIA_PKG_OFFLINE=true` and an empty `JULIA_PKG_SERVER` disable downloads. A missing object stops an offline restore and the error identifies its tree hash.
+
+To share installed files between projects, pass `--depot` for your writable depot and repeat `--reuse-depot` for each trusted shared depot. Use the same order for restore and `run`. RGV checks those depots before the cache. A matching shared tree stays in place.
+
 ## Install Julia for a project
 
 On Linux x86-64, run these commands from the repository root. The Zstd project's Manifest selects Julia 1.12.7. You need network access to conda-forge. You can start without Julia, Pixi, or Conda on your system.

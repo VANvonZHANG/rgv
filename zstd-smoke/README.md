@@ -35,6 +35,14 @@ JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked.py "$mirror"
 
 The CLI checks use a fresh depot and cache per command. They check the
 requested objects, selected Manifest, input bytes and Julia invocations.
+To check offline rebuilds and sharing, run the next check. It creates a
+second wrapper tree locally and checks that changing one project's lock
+leaves the other project's load path intact.
+
+```sh
+JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked_reuse.py "$mirror"
+```
+
 To test the Rust installer directly, run the following check.
 
 ```sh
