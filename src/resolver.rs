@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
+use std::env;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
@@ -15,11 +16,7 @@ use pubgrub::{
 mod compat;
 mod environment;
 mod fetch;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "strict CLI wiring follows Artifact selection")
-)]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 mod install;
 mod provision;
 mod registry;
@@ -380,6 +377,92 @@ impl DependencyProvider for Resolver {
     }
 }
 
+fn cache_root() -> Option<PathBuf> {
+    ["RGV_CACHE_DIR", "JV_CACHE_DIR"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .find(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("XDG_CACHE_HOME")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| env::home_dir().map(|home| home.join(".cache")))
+                .map(|dir| {
+                    let current = dir.join("rgv");
+                    let legacy = dir.join("jv");
+                    if !current.exists() && legacy.is_dir() {
+                        legacy
+                    } else {
+                        current
+                    }
+                })
+        })
+}
+
+fn enabled(variable: &str) -> bool {
+    env::var(variable).is_ok_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "t" | "true" | "y" | "yes" | "1"
+        )
+    })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub fn restore(
+    cli: &crate::Cli,
+    directory: &Path,
+    depot_path: Option<&OsStr>,
+    options: &crate::Restore,
+) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+
+    let runtime =
+        runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), depot_path)?;
+    let lock =
+        environment::locked::read(directory)?.validate(&runtime.version, &runtime.stdlibs)?;
+    let cache = options
+        .cache_dir
+        .clone()
+        .or_else(cache_root)
+        .context("cannot locate the cache, pass --cache-dir")?;
+    let server = match env::var("JULIA_PKG_SERVER") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error).context("read JULIA_PKG_SERVER"),
+    };
+    let offline = options.offline || enabled("JULIA_PKG_OFFLINE") || server.as_deref() == Some("");
+    let server = reqwest::Url::parse(
+        server
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://pkg.julialang.org"),
+    )
+    .context("invalid JULIA_PKG_SERVER")?;
+    ensure!(
+        matches!(server.scheme(), "https" | "http"),
+        "JULIA_PKG_SERVER must use HTTP or HTTPS"
+    );
+    let target = install::Target {
+        arch: env::consts::ARCH,
+        os: env::consts::OS,
+        libc: "glibc",
+    };
+    install::restore(&lock, &runtime.depots, &cache, &server, offline, target)?;
+    Ok(())
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+pub fn restore(
+    _: &crate::Cli,
+    _: &Path,
+    _: Option<&OsStr>,
+    _: &crate::Restore,
+) -> anyhow::Result<()> {
+    anyhow::bail!("native restore requires Linux x86-64 with glibc")
+}
+
 pub fn run(
     cli: &crate::Cli,
     directory: &Path,
@@ -392,14 +475,6 @@ pub fn run(
         .map_err(|error| error.to_string())?;
     profile.runtime_ms = ms(start.elapsed());
 
-    let enabled = |variable| {
-        std::env::var(variable).is_ok_and(|value| {
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "t" | "true" | "y" | "yes" | "1"
-            )
-        })
-    };
     let offline = options.offline || enabled("JULIA_PKG_OFFLINE");
     let source = if let Some(commit) = options.github_general.as_deref() {
         RegistrySource::Github { commit, offline }

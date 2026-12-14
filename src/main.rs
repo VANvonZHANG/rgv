@@ -9,18 +9,6 @@ use clap::{Parser, Subcommand};
 
 mod resolver;
 
-const LOCKED_INSTANTIATE: &str = r#"
-using Pkg
-project = dirname(Base.active_project())
-current = if applicable(Pkg.is_manifest_current, project)
-    Pkg.is_manifest_current(project)
-else
-    Pkg.is_manifest_current()
-end
-current === true || error("Missing or stale Manifest. Run Pkg.resolve() with the intended Julia version, then retry.")
-Pkg.instantiate(; manifest=true)
-"#;
-
 #[derive(Parser)]
 #[command(version, about = "Prepare and run Julia project environments")]
 struct Cli {
@@ -48,16 +36,40 @@ struct Cli {
     action: Action,
 }
 
+#[derive(clap::Args)]
+struct Restore {
+    /// Restore from local depots and cache only. Requires --locked.
+    #[arg(long, requires = "locked")]
+    offline: bool,
+
+    /// Override RGV_CACHE_DIR for this restore. Requires --locked.
+    #[arg(long, requires = "locked")]
+    cache_dir: Option<PathBuf>,
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Install the Manifest's Julia 1.12 release in .rgv/env with Rattler.
     Provision,
 
-    /// Instantiate the project with automatic Pkg precompilation disabled.
+    /// Install with Pkg or use --locked for a native restore without precompilation.
     Sync {
-        /// Require a Manifest matching the current project before instantiation.
+        /// Restore a matching Julia 1.12 Manifest in Rust on Linux x86-64 with glibc.
         #[arg(long)]
         locked: bool,
+
+        #[command(flatten)]
+        restore: Restore,
+    },
+
+    /// Restore the project in Rust, equivalent to sync --locked.
+    Instantiate {
+        /// Require a matching Julia 1.12 Manifest on Linux x86-64 with glibc.
+        #[arg(long, required = true)]
+        locked: bool,
+
+        #[command(flatten)]
+        restore: Restore,
     },
 
     /// Preview a dependency solution and conflicts without changing the project.
@@ -119,6 +131,18 @@ impl Cli {
             resolver::run(self, &project, depots.as_deref(), options)?;
             return Ok(ExitCode::SUCCESS);
         }
+        if let Action::Sync {
+            locked: true,
+            restore,
+        }
+        | Action::Instantiate { restore, .. } = &self.action
+        {
+            let start = Instant::now();
+            resolver::restore(self, &project, depots.as_deref(), restore)
+                .map_err(|error| format!("native restore: {error:#}"))?;
+            eprintln!("rgv: native restore {:.3} s", start.elapsed().as_secs_f64());
+            return Ok(ExitCode::SUCCESS);
+        }
         let mut julia = Command::new(&self.julia);
         if let Some(channel) = &self.channel {
             julia.arg(format!("+{channel}"));
@@ -135,17 +159,12 @@ impl Cli {
         }
 
         let phase = match &self.action {
-            Action::Provision | Action::Resolve(_) => unreachable!(),
-            Action::Sync { locked } => {
-                let script = if *locked {
-                    LOCKED_INSTANTIATE
-                } else {
-                    "using Pkg; Pkg.instantiate()"
-                };
+            Action::Provision | Action::Resolve(_) | Action::Instantiate { .. } => unreachable!(),
+            Action::Sync { .. } => {
                 julia
                     .env("JULIA_PKG_PRECOMPILE_AUTO", "0")
-                    .args(["-e", script]);
-                "instantiate"
+                    .args(["-e", "using Pkg; Pkg.instantiate()"]);
+                "instantiate (Pkg)"
             }
             Action::Precompile { jobs } => {
                 if let Some(jobs) = jobs {

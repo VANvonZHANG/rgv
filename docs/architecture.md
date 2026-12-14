@@ -6,6 +6,10 @@ The CLI and Julia subprocess arguments are defined in [src/main.rs](../src/main.
 
 [`rgv provision`](../src/resolver/provision.rs) selects the Julia 1.12 Manifest and checks the project hash before it contacts conda-forge. Rattler queries linux-64 and noarch, solves against the host virtual packages, and installs into `.rgv/env/`. RGV reads the resulting Julia distribution with the same runtime reader as `resolve`. The [locked reader](../src/resolver/environment/locked.rs) uses its standard libraries to distinguish bundled packages from registered trees. Other commands still take an explicit `--julia` path or use the Julia on `PATH`.
 
+## Locked restores
+
+`sync --locked` and `instantiate --locked` use the runtime reader and validate the selected Manifest before they call the [Rust installer](../src/resolver/install.rs). They skip registry lookup and PubGrub. The installer checks the ordered depots first, then the cache, then the package server. It verifies each source tree before it reads the package's Artifact declarations. Only verified trees enter the first writable depot. A native error ends the restore.
+
 ## Registry sources
 
 | Source | Package index | Versions and dependencies |
@@ -22,7 +26,7 @@ When preparing a local archive cache, rgv writes the TOML bytes and parsed index
 
 `rgv` supplies PubGrub with candidate versions and interprets package rules as the search needs them. The candidate list excludes yanked versions. A weak dependency may remain absent. If another dependency pulls it in, its version must satisfy the weak constraint. With a Manifest, rgv first tries to preserve the other locked versions, then retries with looser version constraints if the first attempt conflicts. [Resolver and selection policy](../src/resolver.rs) · [Version comparison and intervals](../src/resolver/versions.rs) · [Project compatibility syntax](../src/resolver/compat.rs)
 
-After a successful solve, `--fetch` passes package names, UUIDs, and `git-tree-sha1` values to one Julia subprocess. Pkg uses its standard depot and locks, fetches source trees from the official package server or the server configured by `JULIA_PKG_SERVER`, and verifies each tree hash before adding it to the depot. Pkg handles full installation, artifacts, and builds through `sync`. Use Pkg resolution for workspaces, `[sources]`, path dependencies, explicit Git sources, and pins. [Source fetching](../src/resolver/fetch.jl) · [Package server protocol](https://pkgdocs.julialang.org/v1/protocol/#Resources)
+After a successful solve, `--fetch` passes package names, UUIDs, and `git-tree-sha1` values to one Julia subprocess. Pkg uses its standard depot and locks, fetches source trees from the official package server or the server configured by `JULIA_PKG_SERVER`, and verifies each tree hash before adding it to the depot. Pkg handles full installation, artifacts, and builds through plain `sync`. Use Pkg resolution for workspaces, `[sources]`, path dependencies, explicit Git sources, and pins. [Source fetching](../src/resolver/fetch.jl) · [Package server protocol](https://pkgdocs.julialang.org/v1/protocol/#Resources)
 
 ## Dependencies
 

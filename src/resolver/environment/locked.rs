@@ -192,7 +192,8 @@ impl ManifestEntry {
     ) -> io::Result<Source> {
         if self.subdir.is_some() {
             return Err(io::Error::other(format!(
-                "unsupported repo-subdir for {name}"
+                "unsupported repo-subdir for {name} ({})",
+                self.uuid
             )));
         }
         let release = self
