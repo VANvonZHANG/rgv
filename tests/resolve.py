@@ -98,6 +98,8 @@ def run_checks(base):
     original = manifest.read_text()
     manifest.write_text(original + 'path = "../CoreLib"\n')
     assert "unsupported path" in preview(succeeds=False)
+    manifest.write_text(original + 'repo-url = "https://example.invalid/CoreLib.git"\n')
+    assert "unsupported Git" in preview(succeeds=False)
     manifest.write_text(original)
 
     project_with("Writer")

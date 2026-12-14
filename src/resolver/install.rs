@@ -1,4 +1,4 @@
-use super::environment::locked::{LockedEnvironment, Source};
+use super::environment::locked::{LockedEnvironment, Origin, Source};
 use anyhow::{Context, Result, ensure};
 use artifacts::Download;
 pub(super) use artifacts::Target;
@@ -18,6 +18,7 @@ use tree::{VerifiedTree, verify};
 use uuid::Uuid;
 
 mod artifacts;
+mod git;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -41,15 +42,25 @@ pub(super) fn restore(
         let root = match &package.source {
             Source::Stdlib => continue,
             Source::Local { root } => root.clone(),
-            Source::Registered { version, tree } => {
+            Source::Tree {
+                version,
+                tree,
+                origin,
+            } => {
                 let id = *tree;
                 let parent = Path::new("packages").join(&package.name);
                 let slug = slug(uuid, id);
                 // Julia searches every depot for the current slug before trying the legacy four-character form.
                 let paths = [parent.join(&slug), parent.join(&slug[..4])];
-                let url = server_url(server, &["package", &uuid.to_string(), &id.to_string()])?;
+                let fetch = match origin {
+                    Origin::Registered => Fetch::Archive(
+                        server_url(server, &["package", &uuid.to_string(), &id.to_string()])?,
+                        &[],
+                    ),
+                    Origin::Git { repository } => Fetch::Git(repository),
+                };
                 store
-                    .install(depots, &paths, id, url, &[])
+                    .install(depots, &paths, id, fetch)
                     .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?
             }
         };
@@ -82,7 +93,12 @@ pub(super) fn restore(
         let path = Path::new("artifacts").join(&hash);
         let url = server_url(server, &["artifact", &hash])?;
         store
-            .install(depots, &[path], artifact.tree, url, &artifact.downloads)
+            .install(
+                depots,
+                &[path],
+                artifact.tree,
+                Fetch::Archive(url, &artifact.downloads),
+            )
             .with_context(|| {
                 format!(
                     "install {package} ({uuid}) Artifact {} ({hash})",
@@ -116,6 +132,11 @@ fn slug(uuid: Uuid, tree: ObjectId) -> String {
         .collect()
 }
 
+enum Fetch<'a> {
+    Archive(Url, &'a [Download]),
+    Git(&'a str),
+}
+
 struct TreeStore<'a> {
     cache: &'a Path,
     offline: bool,
@@ -128,8 +149,7 @@ impl TreeStore<'_> {
         depots: &[PathBuf],
         paths: &[PathBuf],
         id: ObjectId,
-        url: Url,
-        mirrors: &[Download],
+        source: Fetch<'_>,
     ) -> Result<PathBuf> {
         for relative in paths {
             for depot in depots {
@@ -145,17 +165,12 @@ impl TreeStore<'_> {
             .join(paths.first().context("no installation path")?);
         let _writer = lock_destination(&target)?;
         if existing(&target, id)?.is_none() {
-            self.cached_tree(id, url, mirrors)?.publish(&target)?;
+            self.cached_tree(id, source)?.publish(&target)?;
         }
         Ok(target)
     }
 
-    fn cached_tree(
-        &mut self,
-        id: ObjectId,
-        url: Url,
-        mirrors: &[Download],
-    ) -> Result<VerifiedTree> {
+    fn cached_tree(&mut self, id: ObjectId, source: Fetch<'_>) -> Result<VerifiedTree> {
         let trees = self.cache.join("trees");
         let path = trees.join(id.to_string());
         if let Some(tree) = existing(&path, id)? {
@@ -166,6 +181,25 @@ impl TreeStore<'_> {
             return Ok(tree);
         }
 
+        let stage = tempfile::tempdir_in(&trees)?;
+        let tree = match source {
+            Fetch::Git(repository) => {
+                ensure!(!self.offline, "Git tree {id} is unavailable offline");
+                git::materialize(repository, id, stage.path())?;
+                verify(stage.path(), id)?
+            }
+            Fetch::Archive(url, mirrors) => self.download(id, url, mirrors, stage.path())?,
+        };
+        tree.rename(&path)
+    }
+
+    fn download(
+        &mut self,
+        id: ObjectId,
+        url: Url,
+        mirrors: &[Download],
+        dest: &Path,
+    ) -> Result<VerifiedTree> {
         let downloads = self.cache.join("downloads");
         let (runtime, cache) = match &mut self.downloads {
             Some(pair) => pair,
@@ -200,12 +234,10 @@ impl TreeStore<'_> {
             "invalid cached archive {}",
             archive.display()
         );
-        let stage = tempfile::tempdir_in(trees)?;
-        let tree = unpack(&archive, stage.path(), id, sha256).inspect_err(|_| {
+        unpack(&archive, dest, id, sha256).inspect_err(|_| {
             // Without an archive checksum Rattler trusts any existing file at this URL.
             let _ = fs::remove_file(&archive);
-        })?;
-        tree.rename(&path)
+        })
     }
 }
 

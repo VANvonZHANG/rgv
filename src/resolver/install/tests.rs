@@ -1,5 +1,5 @@
 use super::{Target, restore};
-use crate::resolver::environment::locked::{LockedEnvironment, LockedPackage, Source};
+use crate::resolver::environment::locked::{LockedEnvironment, LockedPackage, Origin, Source};
 use crate::resolver::versions::Release;
 use flate2::{Compression, write::GzEncoder};
 use reqwest::Url;
@@ -116,7 +116,8 @@ fn demo_lock() -> LockedEnvironment {
 fn lock_for_tree(tree: gix_hash::ObjectId) -> LockedEnvironment {
     let demo = LockedPackage {
         name: "Demo".into(),
-        source: Source::Registered {
+        source: Source::Tree {
+            origin: Origin::Registered,
             version: Release::parse("1.0.0").unwrap(),
             tree,
         },
@@ -328,7 +329,7 @@ fn checks_declared_archive_digest_and_gzip_trailer() -> anyhow::Result<()> {
 
 #[test]
 fn tries_declared_mirrors_in_order_only_after_a_missing_object() -> anyhow::Result<()> {
-    use super::{Download, TreeStore};
+    use super::{Download, Fetch, TreeStore};
     use rattler_digest::{Sha256, compute_bytes_digest};
 
     let tmp = tempfile::tempdir()?;
@@ -354,12 +355,12 @@ fn tries_declared_mirrors_in_order_only_after_a_missing_object() -> anyhow::Resu
     );
     let id = TREE.parse()?;
     let error = store
-        .cached_tree(id, unavailable.url.clone(), &mirrors)
+        .cached_tree(id, Fetch::Archive(unavailable.url.clone(), &mirrors))
         .unwrap_err();
     assert!(format!("{error:#}").contains("503"));
     assert!(server.requests().is_empty());
 
-    store.cached_tree(id, server.url.join("missing")?, &mirrors)?;
+    store.cached_tree(id, Fetch::Archive(server.url.join("missing")?, &mirrors))?;
     assert_eq!(server.requests(), ["/missing", "/first", "/second"]);
     Ok(())
 }

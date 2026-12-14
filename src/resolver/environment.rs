@@ -177,6 +177,12 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
                     e.uuid
                 )));
             }
+            if e.url.is_some() {
+                return Err(io::Error::other(format!(
+                    "{name} ({}) uses an unsupported Git source for dependency previews",
+                    e.uuid
+                )));
+            }
             let uuid = e.uuid.to_string();
             if let Some(v) = &e.version {
                 let version = Release::parse(v)?.to_string();
@@ -199,10 +205,20 @@ fn validate_entries(entries: &Entries) -> io::Result<()> {
     let mut seen = HashSet::new();
     for (name, group) in entries {
         for e in group {
-            if e.url.is_some() || e.rev.is_some() || e.pinned {
+            if e.pinned {
                 return Err(io::Error::other(format!(
-                    "{name} ({}) uses an unsupported Git source or pin",
+                    "{name} ({}) uses an unsupported pin",
                     e.uuid
+                )));
+            }
+            if e.rev.is_some() && e.url.is_none() {
+                return Err(io::Error::other(format!(
+                    "repo-rev without repo-url for {name}"
+                )));
+            }
+            if e.url.is_some() && e.path.is_some() {
+                return Err(io::Error::other(format!(
+                    "path conflicts with repo-url for {name}"
                 )));
             }
             if !seen.insert(e.uuid) {

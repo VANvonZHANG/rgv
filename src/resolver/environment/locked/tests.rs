@@ -86,7 +86,12 @@ fn recovers_registered_trees_and_bundled_stdlibs() {
         ),
     ] {
         let package = &lock.packages[&Uuid::parse_str(id).unwrap()];
-        let Source::Registered { version, tree } = &package.source else {
+        let Source::Tree {
+            version,
+            tree,
+            origin: Origin::Registered,
+        } = &package.source
+        else {
             panic!("{name} should require a download")
         };
         assert_eq!(package.name, name);
@@ -291,5 +296,52 @@ path = "../Child"
     let message = read(&app).err().unwrap().to_string();
     for detail in ["LocalPkg", "../LocalPkg", "Child"] {
         assert!(message.contains(detail), "{message}");
+    }
+}
+
+#[test]
+fn accepts_only_supported_git_sources_and_keeps_the_locked_tree() {
+    let header = "[[deps.Zstd_jll]]";
+    for url in [
+        "https://example.org/pkg.git",
+        "/tmp/pkg.git",
+        "file:///tmp/pkg.git",
+        "../pkg.git",
+    ] {
+        let manifest = MANIFEST.replace(header, &format!("{header}\nrepo-url = \"{url}\""));
+        let lock = check(PROJECT, &manifest).unwrap();
+        let package =
+            &lock.packages[&Uuid::parse_str("3161d3a3-bdf6-5164-811a-617609db77b4").unwrap()];
+        let Source::Tree {
+            origin: Origin::Git { repository },
+            tree,
+            ..
+        } = &package.source
+        else {
+            panic!("expected a Git tree")
+        };
+        assert_eq!(tree.to_string(), "446b23e73536f84e8037f5dce465e92275f6a308");
+        if url.starts_with("https:") {
+            assert_eq!(repository, url);
+        } else {
+            assert!(Path::new(repository).is_absolute());
+        }
+    }
+    for invalid in [
+        r#"repo-url = """#,
+        r#"repo-url = "ssh://git@example.org/repo.git""#,
+        r#"repo-url = "git@example.org:repo.git""#,
+        r#"repo-url = "https://user:secret@example.org/repo""#,
+        r#"repo-url = "http://example.org/repo""#,
+        r#"repo-rev = "main""#,
+        "repo-url = \"../repo\"\npath = \"../local\"",
+        "repo-url = \"../repo\"\npinned = true",
+    ] {
+        let manifest = MANIFEST.replace(header, &format!("{header}\n{invalid}"));
+        let error = check(PROJECT, &manifest).unwrap_err().to_string();
+        assert!(
+            error.contains("Zstd_jll") && !error.contains("secret"),
+            "{error}"
+        );
     }
 }
