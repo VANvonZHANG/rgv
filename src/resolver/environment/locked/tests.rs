@@ -136,14 +136,80 @@ fn matches_pkg_freshness_on_fixture_edits() {
 }
 
 #[test]
-fn rejects_project_sources_and_workspaces() {
-    for extra in [
-        "[sources]\nZstd_jll = { path = \"../local\" }",
-        "[workspace]\nprojects = [\"child\"]",
+fn rejects_external_sources_and_missing_workspace_members() {
+    for (extra, detail) in [
+        (
+            r#"[sources]
+Zstd_jll = { path = "../local" }"#,
+            "[sources]",
+        ),
+        (
+            r#"[workspace]
+projects = ["child"]"#,
+            "child",
+        ),
     ] {
         let err = check(&format!("{PROJECT}\n{extra}"), MANIFEST).unwrap_err();
-        assert!(err.to_string().contains("Project.toml"), "{err}");
+        assert!(err.to_string().contains(detail), "{err}");
     }
+}
+
+#[test]
+fn checks_workspace_sources_and_the_locked_parent_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let child = root.join("test");
+    fs::create_dir(&child).unwrap();
+    let uuid = "4e79f4d0-96c0-4bde-82f3-84268f4b9369";
+    let package = format!(
+        r#"name = "ClimateCore"
+uuid = "{uuid}"
+version = "0.1.0"
+[workspace]
+projects = ["test"]
+"#
+    );
+    let test = format!(
+        r#"[deps]
+ClimateCore = "{uuid}"
+[sources]
+ClimateCore = {{path = ".."}}
+"#
+    );
+    let lock = format!(
+        r#"julia_version = "1.12.7"
+manifest_format = "2.0"
+project_hash = "0d201fc4fb757df498367492ec7a686f2fe73353"
+
+[[deps.ClimateCore]]
+path = "."
+uuid = "{uuid}"
+version = "0.1.0"
+"#
+    );
+    fs::write(root.join("Project.toml"), &package).unwrap();
+    fs::write(child.join("Project.toml"), &test).unwrap();
+    fs::write(root.join(PLAIN), &lock).unwrap();
+    read(root)
+        .unwrap()
+        .validate(&Release::parse("1.12.7").unwrap(), &stdlibs())
+        .unwrap();
+
+    fs::write(child.join("Project.toml"), test.replace("..", ".")).unwrap();
+    assert!(read(root).err().unwrap().to_string().contains("[sources]"));
+    fs::write(child.join("Project.toml"), test).unwrap();
+    fs::write(
+        root.join(PLAIN),
+        lock.replace(r#"path = ".""#, r#"path = "test""#),
+    )
+    .unwrap();
+    assert!(
+        read(root)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("workspace package ClimateCore")
+    );
 }
 
 #[test]

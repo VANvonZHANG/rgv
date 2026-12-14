@@ -35,15 +35,16 @@ struct ProjectFile {
     compat: BTreeMap<String, String>,
     targets: BTreeMap<String, Vec<String>>,
     sources: toml::Table,
-    workspace: toml::Table,
+    workspace: Workspace,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Workspace {
+    projects: Vec<PathBuf>,
 }
 
 fn in_workspace(dir: &Path) -> io::Result<bool> {
-    #[derive(Deserialize, Default)]
-    struct Workspace {
-        #[serde(default)]
-        projects: Vec<PathBuf>,
-    }
     #[derive(Deserialize)]
     struct Parent {
         #[serde(default)]
@@ -260,7 +261,7 @@ fn validate_entries(entries: &Entries) -> io::Result<()> {
     Ok(())
 }
 
-fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
+fn project_metadata(dir: &Path) -> io::Result<ProjectFile> {
     let path = project_file(dir).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -268,13 +269,14 @@ fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
         )
     })?;
     let mut p: ProjectFile = read_toml(&path)?;
-    validate_project(&mut p, dir, version)
+    validate_project(&mut p)
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     Ok(p)
 }
 
-fn validate_project(p: &mut ProjectFile, dir: &Path, version: &Release) -> io::Result<()> {
-    if !p.workspace.is_empty() || (version.core >= [1, 12, 0] && in_workspace(dir)?) {
+fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
+    let p = project_metadata(dir)?;
+    if !p.workspace.projects.is_empty() || (version.core >= [1, 12, 0] && in_workspace(dir)?) {
         return Err(io::Error::other(
             "workspace projects are outside this resolver's supported inputs",
         ));
@@ -282,6 +284,10 @@ fn validate_project(p: &mut ProjectFile, dir: &Path, version: &Release) -> io::R
     if !p.sources.is_empty() {
         return Err(io::Error::other("[sources] requires Pkg's resolver"));
     }
+    Ok(p)
+}
+
+fn validate_project(p: &mut ProjectFile) -> io::Result<()> {
     if let Some(v) = &p.version {
         Release::parse(v)?;
     }
