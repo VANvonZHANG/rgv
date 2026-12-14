@@ -2,9 +2,11 @@
 
 [简体中文](ROADMAP.zh-CN.md)
 
-Start with a project that already has a valid Julia Manifest. The first deliverable is a Rust installer that can restore that project into an empty depot and run a Julia script that uses a real Artifact. An existing lock separates mistakes in installation from mistakes in version selection. When the solver is ready, feed its output to the same installer.
+**Current status.** All five installation tasks in section 5 have merged into `main`. Projects with a matching Manifest can use the Rust installer through `rgv sync --locked` or `rgv instantiate --locked`. Section 2 shows a cold install and offline rebuild with Zstd. Section 4 lists the checks and their limits.
 
-Rust will manage Julia dependencies. Julia will continue to load modules, compile them and execute user code. The [prototype architecture](docs/architecture.md) documents today's CLI. The [native design](docs/native-design.md) records the intended command semantics, storage layout, runtime ownership and the observations behind the acceptance tests. All rgv command examples after the baseline describe **target behavior**.
+**Next.** Start milestone A with relative path dependencies. Developers should be able to move an application and a sibling package together, restore offline and run edited sources in place.
+
+The [prototype architecture](docs/architecture.md) documents the CLI. The [native design](docs/native-design.md) covers planned commands, storage and runtime ownership.
 
 ## 1. Current baseline
 
@@ -23,7 +25,9 @@ Rust will manage Julia dependencies. Julia will continue to load modules, compil
 
 ## 2. First deliverable: restore and run Zstd
 
-**Supported case.** External Julia 1.12.7 on Linux x86-64/glibc. Start with `Zstd_jll 1.5.7+1`, its locked registered dependencies and that Julia distribution's stdlibs. Accept an existing Pkg-generated v2 Manifest under its ordinary or applicable `Manifest-v1.12.toml` name. Fetch registered package trees by UUID/hash and statically declared eager Artifacts by platform. Report package identity and cause for unsupported sources, workspace, development paths, Git, build or platform scripts, lazy Artifacts and overrides. During migration a caller can explicitly choose a Pkg-backed path. Failure of native restore must return a native error.
+**Verified scope.** Linux x86-64/glibc with external Julia 1.12.7, `Zstd_jll 1.5.7+1`, its locked registry dependencies and the bundled stdlibs. The installer reads a Pkg-generated v2 Manifest, preferring `Manifest-v1.12.toml` over `Manifest.toml`. It handles registered sources and statically declared eager Artifacts. Development paths, Git, workspaces, platform selection scripts, builds, lazy Artifacts and overrides belong to milestone A.
+
+Both `--locked` commands return native errors directly. Plain `sync` still calls `Pkg.instantiate()`. For now, `instantiate` requires `--locked`.
 
 **Reference fixture.** [zstd-smoke](zstd-smoke/README.md) pins the Julia build, registry snapshot, Manifest and archive digests. Its replay script uses Pkg as the reference installer. Use the same [object inventory](zstd-smoke/objects.sha256) and [load assertions](zstd-smoke/smoke.jl) to check the Rust installer.
 
@@ -35,7 +39,7 @@ Rust will manage Julia dependencies. Julia will continue to load modules, compil
 | Extract and verify | Request the raw archive with an explicit `UrlSource.file_name`. Automatic extraction stripped a sole top-level directory in a test archive. Preserve that directory with `flate2` and `tar` for gzip inputs. Walk the tree using Julia's file modes and symlink rules and use `gix-object` for Git encoding and hashing. On a tree mismatch, discard the bad cached archive so an online retry can fetch fresh bytes. |
 | Publish | `rattler_package_streaming::fs::extract` rejected the extensionless archive and `rattler_cache` validation required Conda metadata. Use `rattler::install::link_file` with per-file entries under a temporary prefix on the destination filesystem. Verify and atomically rename only its payload into the depot. The probe copied 97 files and recreated eight symlinks per depot, keeping `conda-meta` outside the Julia tree. |
 
-**Target behavior.** From the fixture directory, set `JULIA_BIN` to the reference executable and put the candidate rgv binary on PATH.
+**Replay.** Run in [zstd-smoke](zstd-smoke/) with `JULIA_BIN` pointing to Julia 1.12.7 and `rgv` on `PATH`. The first install needs a reachable package server. The second uses the same cache and a fresh depot.
 
 ```sh
 work=$(mktemp -d)
@@ -43,21 +47,29 @@ export RGV_CACHE_DIR="$work/cache"
 sha256sum Project.toml Manifest.toml > "$work/inputs.sha256"
 rgv --project . --julia "$JULIA_BIN" --depot "$work/depot" sync --locked
 rgv --project . --julia "$JULIA_BIN" --depot "$work/depot" run smoke.jl
+rgv --project . --julia "$JULIA_BIN" --depot "$work/offline" instantiate --locked --offline
+rgv --project . --julia "$JULIA_BIN" --depot "$work/offline" run smoke.jl
 sha256sum -c "$work/inputs.sha256"
 ```
 
 - Rust validates the selected Manifest, dependency closure, identities and Pkg-compatible project hash before installing. The trace shows no registry query, solve, lock write or Pkg subprocess.
 - On disk, registered sources are under `packages/<name>/<slug>/`. Derive the slug from UUID and Git tree using Julia's rules. Verify the unpacked tree from `/package/<uuid>/<tree>`. Read the installed `Artifacts.toml`, select the target entry and verify the tree from `/artifact/<tree>` or a declared mirror. When using a declared download, also verify that archive's SHA-256.
 - In a fresh Julia process, assert that `pathof(Zstd_jll)` points inside the locked source directory and that `realpath(Libdl.dlpath(Zstd_jll.libzstd_handle))` is inside the depot's `artifacts/4db1e58d71ac6bbb35ecc832033264c630d5d3b3/`. Assert `ccall((:ZSTD_versionNumber, Zstd_jll.libzstd), Cuint, ()) == 10507`. Round-trip known bytes through the packaged zstd executable and compare the result byte for byte.
-- Repeat using `instantiate --locked`. Both entry points leave the input bytes intact and require no `rgv.lock`. Julia can populate `compiled/v1.12/` on first load. Gate the release on the cold, offline, sharing, integrity and strict-lock checks in section 4.
+- `instantiate --locked --offline` rebuilds the second depot from cache with the same result. Both commands preserve the input bytes and require no `rgv.lock`. Restore skips warm-up. Julia can populate `compiled/v1.12/` on first load.
 
 ## 3. Milestones and dependencies
 
-Agree on the runtime, platform, project root and ordered depots at the installer boundary first. After the Zstd slice, the source/solver work and the two runtime integrations can proceed in parallel. Warm-up development can start with an installed fixture. Production solver cutover requires working lock generation **and** update policy. The final Pkg exit depends on both runtime modes, build handling and warm-up.
+Extend the sources supported by strict restore first. Registry-only lock generation, Conda locks, Pixi integration and warm-up can proceed in parallel. Production solver cutover requires lock generation in B and update policy in C. Removing Pkg also depends on both runtime modes, build handling and warm-up.
 
 ### A. Restore more Julia sources and Artifacts
 
-Users can move a checkout with relative dependencies, restore fixed Git trees and prepare a workload with platform hooks or lazy Artifacts for offline use. Extend the project reader and native installer with workspace roots, target ABI and extra tags, verified overrides and build scheduling. Reuse the first release's checked tree publisher and the existing [environment reader](src/resolver/environment.rs).
+**A1. Move local packages with the project.** Start with `path = "../LocalPkg"` in an existing Manifest. Resolve the path relative to the selected Manifest. Julia loads the working tree directly. Skip downloads, depot copies and content-addressed caching for that package.
+
+- Move `App/` and its sibling `LocalPkg/` together. From another directory, point `--project` at the moved `App/` and run both `sync --locked --offline` and `instantiate --locked --offline`. Both must succeed and preserve the project files.
+- Use `rgv run` to check that `pathof(LocalPkg)` points into the moved tree. Edit only the source and verify the new result in a fresh process without reinstalling.
+- If the directory is missing, the name or UUID differs, or declared dependencies disagree with the lock, report the package, path and cause before installing. Strict restore never solves or rewrites the lock.
+
+**Later in A.** Extend the [environment reader](src/resolver/environment.rs) and [installer](src/resolver/install.rs) to support pinned Git trees, workspaces, more platforms and ABI tags, selection scripts, overrides and builds. Let users prepare selected lazy Artifacts for offline use.
 
 **Done when** the relocation and two-platform checks pass, Git restores the pinned tree, a disconnected workload finds all explicitly prepared lazy objects, and a failing build or unsupported hook names its package. Retrying a failed build must leave the source cache usable by another project.
 
@@ -95,32 +107,35 @@ Users can run directly or warm explicitly with `precompile --jobs N`. Reuse [pro
 
 ## 4. Filesystem and lock acceptance tests
 
-Use isolated project roots, a fresh first writable depot and explicitly named caches. The proposed lookup order is ordered depots, verified tree cache, then network. Choose the object-cache root from an explicit `--cache-dir`, then `RGV_CACHE_DIR`, then a cache path supplied by the Pixi integration, then the platform default. An ordinary Pixi task can pass the root explicitly. Cache objects and depot installs each publish on their destination filesystem. Portable locks contain selections, digests and relative references. Prefix paths, depot paths, generated absolute overrides and compiled images are local installation state. [Path and lock contracts](docs/native-design.md)
+Native restore checks ordered depots, verified `trees/<git-tree-sha1>/` and cached archives in `downloads/`. Only online runs can use the network. Cache root precedence is `--cache-dir`, `RGV_CACHE_DIR`, legacy `JV_CACHE_DIR`, then the platform default. Cache and depot entries publish atomically on their respective filesystems. Absolute installation paths and compiled images stay local. See [path and lock contracts](docs/native-design.md).
 
-| Test | Passing observation | Reuse or add |
+| Case | Observation or acceptance criterion | Evidence and limits |
 | --- | --- | --- |
-| Empty depot and offline recovery | A restores online with empty cache/depot. Move Project and Manifest to B, give B only the object cache and a fresh depot, block network. Check zero requests, same trees and successful execution. Remove the download cache and rerun both installed projects. With a required object missing and an empty depot, report its UUID or Artifact tree. | Repeat the [native mirror test](src/resolver/install/tests/mirror.rs) through the strict commands. The [JSON report](profiles/2026-12-10/report.md) covers source prefetch. |
-| Shared sources | A and B use separate first depots and a read-only shared depot. The same locked UUID/tree gives the same `pathof` in two processes. Put a different tree in B's lock and check a different slug while A retains its path and lock. | Add two real trees and projects. Use pre-generated locks for the first release and a directed update after C. [Earlier sharing probe](docs/native-design.md#observations-used-to-design-acceptance-tests) |
-| Relative path dependency | Move the project together with sibling `../LocalPkg`. Start from another directory, check `pathof` and observe a source edit in a fresh process. Missing paths name the dependency. Changing its declared dependencies makes strict restore fail until the lock is refreshed. | Add a relocatable development package, pinned Git and workspace cases. [Existing reader](src/resolver/environment.rs) |
-| Artifact platform and integrity | Check the Linux/glibc tree and actual handle first. Add another target for the same Artifact name, compare selections against Julia and load on each claimed runner. Missing matches identify target tags. Corrupt an archive, executable bit or link target. Concurrent and interrupted installs publish only complete verified trees and permit retry. | Run on each additional target before claiming support. Keep [integrity and retry checks](src/resolver/install/tests/artifacts.rs) and exercise concurrent installs across filesystems. [Linux reference](docs/native-design.md#observations-used-to-design-acceptance-tests) |
-| Strict lock preservation | Provide ordinary and versioned Manifests selecting different trees, then try the ordinary one alone. Compare selection with target Julia. Save Project and every applicable lock and compare bytes with `cmp` after both strict commands. Missing required locks, changed compat, wrong platform or a broken additional binding fail before solving, writing locks or placing packages. | Extend [selection tests](tests/resolve.py) and [real Manifest](profiles/precompile/StaticArrays/Manifest.toml) with two distinct trees and drift cases. |
-| Pixi prefix ownership | Run `pixi install --locked`. Snapshot `pixi.lock`, prefix file list and digests including `conda-meta/`. Use `pixi run --as-is` for the rgv task. Check `Sys.BINDIR`, active project, actual library and exit status. Repeat with read-only, named and relocated prefixes and a different task directory. Only Pixi installs into its prefix. | Add a replayable task and cold-cache test. [Warm Linux probe](docs/native-design.md#observations-used-to-design-acceptance-tests) |
-| Precompile reuse | Time sync, warm-up and first correct result separately. Alternate cold and warm ordering with fresh writable depots. Record Julia build, CPU target, preferences, compiler options, workers and cache writes. For cross-machine transfer, measure transport, extraction and recompilation. | Use the [StaticArrays steps](profiles/precompile/README.md) and [five paired samples](profiles/precompile/samples.csv). The recorded run used Julia 1.13.2, generic CPU target and four workers on one Linux host. |
+| Passed · Empty depot and offline recovery | Delete downloaded archives after an online install and move the project. Both commands rebuild fresh depots from cached trees with zero requests. A missing Artifact reports its name and tree. Installed projects still run after cache removal. | [Offline tests](tests/locked_reuse.py) |
+| Passed · Shared sources | Two projects with separate writable depots load the same tree from a read-only depot at the same path. A different tree can coexist with the original. | [Sharing tests](tests/locked_reuse.py) synthesize a second wrapper version and reuse the same Zstd binary. Directed updates belong to C. |
+| Passed · Strict lock preservation | Test an ordinary Manifest alone and two Manifests pointing to different trees. Neither command starts Julia or changes inputs. Missing or stale locks, unsupported format or Julia version, missing dependencies and unsupported paths fail before download. | [CLI tests](tests/locked.py) |
+| Passed · Integrity and retry | Reject damaged archives, mode or symlink changes and bad download digests. After an interrupted transfer, one of two competing restores waits for the destination lock. Zstd runs after recovery. | [Recovery tests](tests/locked_recovery.py) also cover cross-filesystem installation when a second filesystem is available. |
+| Next · Relative path dependency | Move the project and sibling package together. Check the loaded path, live edits and diagnostics as described in A1. | The [environment reader](src/resolver/environment.rs) currently rejects path dependencies. |
+| Partial · Platform selection | Linux x86-64/glibc runs the real library. For musl, only tree selection was compared with Julia. | [Mirror test](src/resolver/install/tests/mirror.rs). Load the library and verify execution on each new platform before claiming support. Report the target tags when selection fails. |
+| Planned · Pixi prefix ownership | Run `pixi install --locked`. Snapshot `pixi.lock`, prefix file list and digests including `conda-meta/`. Use `pixi run --as-is` for the rgv task. Check `Sys.BINDIR`, active project, actual library and exit status. Repeat with read-only, named and relocated prefixes and a different task directory. Only Pixi installs into its prefix. | Add a replayable task and cold-cache test. [Warm Linux probe](docs/native-design.md#observations-used-to-design-acceptance-tests) |
+| Experimental · Precompile reuse | Time sync, warm-up and first correct result separately. Alternate cold and warm ordering with fresh writable depots. Record Julia build, CPU target, preferences, compiler options, workers and cache writes. For cross-machine transfer, measure transport, extraction and recompilation. | Use the [StaticArrays steps](profiles/precompile/README.md) and [five paired samples](profiles/precompile/samples.csv). The recorded run used Julia 1.13.2, generic CPU target and four workers on one Linux host. |
 
 ## 5. First installation tasks
 
-Items 1 through 4 have a [fixture](zstd-smoke/README.md), [Manifest reader](src/resolver/environment/locked.rs), [tree installer](src/resolver/install.rs) and [Artifact selector](src/resolver/install/artifacts.rs). Item 5 covers [both CLI commands](https://github.com/VANvonZHANG/rgv/issues/12), [offline rebuilds and shared depots](https://github.com/VANvonZHANG/rgv/issues/13) and [recovery](https://github.com/VANvonZHANG/rgv/issues/14).
+All five tasks have merged into `main`. Three PRs completed item 5.
 
-| Issue | Inputs and deliverable | Depends on | Definition of done |
+| Task | Deliverable | Issue | Merged PR |
 | --- | --- | --- | --- |
-| 1. Build the Julia reference fixture | Use section 2's runtime and exact JLL. Deliver Project, full Manifest, smoke script, real object inventory and reproducible preparation steps for a local test service. | External Julia and an online preparation run | Reference Pkg restores into an isolated depot. Record lock digest, source and Artifact trees and loaded library path. Version is 10507 and round-trip bytes match. |
-| 2. Select and validate the Manifest in Rust | Extract the reader from [environment lookup](src/resolver/environment.rs) and [runtime detection](src/resolver/runtime.rs). Return the selected path, target and complete install entries without a registry or solver. | Start with hand-written selection cases, then use issue 1 | Match Pkg selection and freshness checks on copies. Reject missing or stale lock, duplicate UUID and unsupported sources with zero writes. Keep original bytes when both filenames exist. |
-| 3. Fetch, verify and publish source trees | Apply the Rattler steps in section 2 to the locked UUID, name and tree. Implement Julia's slug and share verification and publication with item 4. | Items 1 and 2 | Match Julia's slug, observe zero downloads on a shared hit, reject tampering, preserve a sole top-level directory and recover from a corrupt cached archive, interruption or concurrent publication. Clearing the download cache leaves installed sources readable. |
-| 4. Select and install the Zstd Artifact | Given the wrapper's installed `Artifacts.toml`, target tags and download record, select the entry and publish its verified tree. | Selection can start from unpacked source. Installation uses 3 and compares with 1. | Match section 2's tree. Reject a bad archive digest, bad tree, unmatched target and unsupported hook with identifiable package/Artifact errors. |
-| 5. Connect the strict CLI entry points | Use issues 1–4 and the [existing run command](src/main.rs) to wire both strict commands to one native installer. | 1–4 | Pass section 2 and all first-release cases in section 4. Capture requests, file differences and child processes. Both commands skip Pkg and the solver and Julia runs the expected library. |
+| 1 | [Zstd reference project and runtime checks](zstd-smoke/README.md) | [#1](https://github.com/VANvonZHANG/rgv/issues/1) | [#2](https://github.com/VANvonZHANG/rgv/pull/2) |
+| 2 | [Manifest selection and freshness checks](src/resolver/environment/locked.rs) | [#3](https://github.com/VANvonZHANG/rgv/issues/3) | [#4](https://github.com/VANvonZHANG/rgv/pull/4) |
+| 3 | [Source tree download, verification and publication](src/resolver/install.rs) | [#8](https://github.com/VANvonZHANG/rgv/issues/8) | [#9](https://github.com/VANvonZHANG/rgv/pull/9) |
+| 4 | [Zstd Artifact selection and installation](src/resolver/install/artifacts.rs) | [#10](https://github.com/VANvonZHANG/rgv/issues/10) | [#11](https://github.com/VANvonZHANG/rgv/pull/11) |
+| 5 | [Both locked commands use the Rust installer](tests/locked.py) | [#12](https://github.com/VANvonZHANG/rgv/issues/12) | [#15](https://github.com/VANvonZHANG/rgv/pull/15) |
+| 5 | [Offline rebuilds and read-only depot reuse](tests/locked_reuse.py) | [#13](https://github.com/VANvonZHANG/rgv/issues/13) | [#16](https://github.com/VANvonZHANG/rgv/pull/16) |
+| 5 | [Corruption checks, interrupted transfers and concurrent retries](tests/locked_recovery.py) | [#14](https://github.com/VANvonZHANG/rgv/issues/14) | [#17](https://github.com/VANvonZHANG/rgv/pull/17) |
 
 ## 6. Maintaining the public prototype
 
 rgv uses the [MIT license](LICENSE). The [contribution instructions](README.md#contributing-and-license) and [Linux CI workflow](.github/workflows/ci.yml) use the same locked build and CLI checks. The [fixture notes](profiles/README.md#fixture-sources) identify third-party inputs. The replay instructions fetch the exact compressed General snapshot and verify its digest.
 
-Keep the original source history for benchmark comparisons. The `profile-2026-12-09` tag identifies the pre-cache implementation, and `v0.1.0` identifies the original prototype snapshot. A future native release should get its own tag after the acceptance tests in section 2 pass. Keep behavior changes with their regression tests, and submit benchmark samples with their inputs and measurement conditions.
+Keep the original source history for benchmark comparisons. The `profile-2026-12-09` tag identifies the pre-cache implementation, and `v0.1.0` identifies the original prototype snapshot. The native installer is on the main branch. Tag its release separately. Keep behavior changes with their regression tests, and submit benchmark samples with their inputs and measurement conditions.
