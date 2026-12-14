@@ -71,10 +71,10 @@ def inputs(project):
     return {path.name: path.read_bytes() for path in project.iterdir()}
 
 
-def restore(command, project, depot, env, *extra, succeeds=True):
+def restore(command, project, depot, env, *extra, succeeds=True, global_args=()):
     before = inputs(project)
     result = subprocess.run(
-        [RGV, "--project", project, "--julia", env["JULIA"], "--depot", depot,
+        [RGV, "--project", project, "--julia", env["JULIA"], "--depot", depot, *global_args,
          command, "--locked", *extra], env=env, text=True, capture_output=True, timeout=90,
     )
     assert not Path(env["JULIA_LOG"]).exists(), "locked restore launched Julia"

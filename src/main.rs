@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 mod resolver;
 
@@ -28,15 +28,21 @@ struct Cli {
     #[arg(long, global = true)]
     depot: Option<PathBuf>,
 
-    /// Existing trusted depot to read after the writable depot. Repeat for additional depots.
-    #[arg(long, global = true, requires = "depot")]
-    reuse_depot: Vec<PathBuf>,
+    #[command(flatten)]
+    shared: SharedDepots,
 
     #[command(subcommand)]
     action: Action,
 }
 
-#[derive(clap::Args)]
+#[derive(Args)]
+struct SharedDepots {
+    /// Read this trusted depot after --depot. Requires --depot and can be repeated.
+    #[arg(long)]
+    reuse_depot: Vec<PathBuf>,
+}
+
+#[derive(Args)]
 struct Restore {
     /// Restore from local depots and cache only. Requires --locked.
     #[arg(long, requires = "locked")]
@@ -93,7 +99,23 @@ enum Action {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    // Clap replaces repeated global values before a subcommand with those after it.
+    let matches = Cli::command()
+        .mut_subcommands(SharedDepots::augment_args)
+        .get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    if let Some((_, args)) = matches.subcommand() {
+        let shared = SharedDepots::from_arg_matches(args).unwrap_or_else(|error| error.exit());
+        cli.shared.reuse_depot.extend(shared.reuse_depot);
+    }
+    if !cli.shared.reuse_depot.is_empty() && cli.depot.is_none() {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--reuse-depot requires --depot",
+            )
+            .exit();
+    }
     match cli.execute() {
         Ok(code) => code,
         Err(error) => {
@@ -125,7 +147,7 @@ impl Cli {
         let depots = self
             .depot
             .as_deref()
-            .map(|writable| depot_path(writable, &self.reuse_depot))
+            .map(|writable| depot_path(writable, &self.shared.reuse_depot))
             .transpose()?;
         if let Action::Resolve(options) = &self.action {
             resolver::run(self, &project, depots.as_deref(), options)?;
