@@ -195,7 +195,8 @@ fn validate_entries(entries: &Entries) -> io::Result<()> {
         for e in group {
             if e.path.is_some() || e.url.is_some() || e.rev.is_some() || e.pinned {
                 return Err(io::Error::other(format!(
-                    "{name} uses a path, Git source or pin; use Pkg's resolver for this project"
+                    "{name} ({}) uses an unsupported path, Git source or pin",
+                    e.uuid
                 )));
             }
             if !seen.insert(e.uuid) {

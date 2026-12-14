@@ -1,0 +1,165 @@
+"""Exercise both native restore commands against the pinned Zstd mirror."""
+
+import argparse
+from contextlib import contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RGV = Path(os.environ.get("RGV", ROOT / "target/debug/rgv"))
+FIXTURE = ROOT / "zstd-smoke"
+COMMANDS = ("sync", "instantiate")
+OBJECTS = [
+    "/" + path for _, path in map(str.split, (FIXTURE / "objects.sha256").read_text().splitlines())
+    if path.startswith(("package/", "artifact/"))
+]
+
+
+@contextmanager
+def mirror_server(mirror, handler=SimpleHTTPRequestHandler):
+    requests = []
+
+    class Recorder(handler):
+        def log_request(self, code="-", size="-"):
+            requests.append(self.path)
+            super().log_request(code, size)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Recorder, directory=mirror)) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def julia_binary():
+    path = subprocess.check_output([
+        os.environ.get("JULIA", "julia"), "--startup-file=no", "-e",
+        '@assert VERSION == v"1.12.7"; print(joinpath(Sys.BINDIR, Base.julia_exename()))',
+    ], text=True)
+    return Path(path)
+
+
+def copy_project(project):
+    project.mkdir(parents=True)
+    for name in ("Project.toml", "Manifest.toml", "smoke.jl"):
+        shutil.copyfile(FIXTURE / name, project / name)
+
+
+def restore_env(root, url, julia):
+    trap = root / "runtime/bin/julia"
+    trap.parent.mkdir(parents=True)
+    for name in ("include", "share"):
+        (trap.parent.parent / name).symlink_to(julia.parent.parent / name)
+    trap.write_text('#!/bin/sh\necho "$@" >> "$JULIA_LOG"\nexit 42\n')
+    trap.chmod(0o755)
+    return dict(os.environ, JULIA=str(trap), JULIA_LOG=str(root / "launches"),
+                PATH=f"{trap.parent}:{os.environ['PATH']}", RGV_CACHE_DIR=str(root / "cache"),
+                JULIA_PKG_SERVER=url, JULIA_PKG_OFFLINE="false")
+
+
+def inputs(project):
+    return {path.name: path.read_bytes() for path in project.iterdir()}
+
+
+def restore(command, project, depot, env, *extra, succeeds=True):
+    before = inputs(project)
+    result = subprocess.run(
+        [RGV, "--project", project, "--julia", env["JULIA"], "--depot", depot,
+         command, "--locked", *extra], env=env, text=True, capture_output=True, timeout=90,
+    )
+    assert not Path(env["JULIA_LOG"]).exists(), "locked restore launched Julia"
+    assert before == inputs(project), "locked restore changed the project"
+    assert result.returncode == (0 if succeeds else 1), result.stderr
+    assert "native" in result.stderr.lower(), result.stderr
+    print(command, "--locked", result.stderr.strip(), "Julia launches=0, project unchanged", flush=True)
+    return result.stderr
+
+
+def check_dispatch(root, env):
+    project = root / "project"
+    copy_project(project)
+    cli = [RGV, "--project", project, "--depot", root / "depot", "--julia", env["JULIA"]]
+    log = Path(env["JULIA_LOG"])
+    for args in (["instantiate"], ["sync", "--offline"], ["sync", "--cache-dir", root]):
+        result = subprocess.run([*cli, *args], env=env, text=True, capture_output=True)
+        assert result.returncode == 2 and "--locked" in result.stderr, result.stderr
+        assert not log.exists()
+    plain = subprocess.run([*cli, "sync"], env=env, text=True, capture_output=True)
+    assert plain.returncode == 42 and "Pkg" in plain.stderr, plain.stderr
+    assert "Pkg.instantiate" in log.read_text()
+    print("sync", plain.stderr.strip(), log.read_text().strip(), flush=True)
+
+
+def check_cold(root, command, env, julia, requests, versioned):
+    project, depot = root / "project", root / "depot"
+    copy_project(project)
+    if versioned:
+        plain = project / "Manifest.toml"
+        shutil.copyfile(plain, project / "Manifest-v1.12.toml")
+        plain.write_text(plain.read_text().replace("1.5.7+1", "1.5.7+0").replace(
+            "446b23e73536f84e8037f5dce465e92275f6a308", "622cf78670d067c738667aaa96c553430b65e269"))
+    requests.clear()
+    restore(command, project, depot, env)
+    assert sorted(requests) == sorted(OBJECTS), requests
+    assert not (depot / "compiled").exists()
+    assert not (depot / "registries").exists()
+    output = subprocess.check_output([RGV, "--project", project, "--depot", depot, "--julia", julia,
+                                      "run", project / "smoke.jl"], env=env, text=True, timeout=120)
+    assert "Zstd version 10507; round trip matched all 256 bytes" in output, output
+    print(output, end="", flush=True)
+
+
+def check_invalid(root, command, env, requests):
+    original = (FIXTURE / "Manifest.toml").read_text()
+    cases = {
+        "missing": None,
+        "stale": original,
+        "manifest_format": original.replace('"2.0"', '"1.0"'),
+        "julia_version": original.replace('"1.12.7"', '"1.13.0"'),
+        "NoSuchPackage": original.replace('"JLLWrappers"', '"NoSuchPackage"'),
+        "path": original + '\npath = "../Zstd"\n',
+    }
+    requests.clear()
+    for index, (reason, content) in enumerate(cases.items()):
+        project, depot = root / str(index), root / "depot"
+        copy_project(project)
+        if content is None:
+            (project / "Manifest.toml").unlink()
+        else:
+            (project / "Manifest-v1.12.toml").write_text(content)
+        if reason == "stale":
+            with (project / "Project.toml").open("a") as file:
+                file.write('\n[compat]\nZstd_jll = "1.5"\n')
+        error = restore(command, project, depot, env, succeeds=False)
+        assert reason in error, error
+        if reason == "path":
+            assert "Zstd_jll" in error and "3161d3a3-bdf6-5164-811a-617609db77b4" in error, error
+        assert not requests, requests
+        assert not (depot / "packages").exists() and not (depot / "artifacts").exists()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mirror", type=Path)
+    args = parser.parse_args()
+    julia = julia_binary()
+    with mirror_server(args.mirror) as (url, requests), TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        check_dispatch(root, restore_env(root, url, julia))
+        for command in COMMANDS:
+            work = root / command
+            check_invalid(work, command, restore_env(work, url, julia), requests)
+            for name in ("ordinary", "versioned"):
+                case = work / name
+                check_cold(case, command, restore_env(case, url, julia), julia, requests,
+                           versioned=name == "versioned")

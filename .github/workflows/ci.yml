@@ -39,5 +39,11 @@ jobs:
         run: |
           rustup toolchain install 1.92.0 --profile minimal
           RGV_ZSTD_MIRROR="$RUNNER_TEMP/zstd-mirror" cargo +1.92.0 test --locked --bin rgv restore_zstd_project -- --ignored --nocapture
+      - name: Exercise both locked commands
+        run: |
+          cargo +1.92.0 build --locked
+          for check in tests/locked*.py; do
+            python3 "$check" "$RUNNER_TEMP/zstd-mirror"
+          done
       - name: Restore Zstd with Pkg as a reference
         run: python3 zstd-smoke/replay.py "$RUNNER_TEMP/zstd-mirror"

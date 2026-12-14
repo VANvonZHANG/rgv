@@ -379,7 +379,7 @@ impl Registry {
         runtime: String,
         timing: &mut RegistryPreparation,
     ) -> io::Result<Self> {
-        let cache = use_cache.then(cache::root).flatten();
+        let cache = use_cache.then(super::cache_root).flatten();
         let (files, index) = match source {
             RegistrySource::Snapshot(path) => Files::open(path, cache.as_deref(), timing)?,
             RegistrySource::Installed { depots, packed } => {

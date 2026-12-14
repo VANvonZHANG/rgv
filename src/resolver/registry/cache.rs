@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::env;
 use std::fs::{self, File};
 use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
@@ -9,29 +8,6 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use super::{Entry, Index};
-
-pub(super) fn root() -> Option<PathBuf> {
-    ["RGV_CACHE_DIR", "JV_CACHE_DIR"]
-        .into_iter()
-        .filter_map(env::var_os)
-        .find(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("XDG_CACHE_HOME")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| env::home_dir().map(|home| home.join(".cache")))
-                .map(|dir| {
-                    let current = dir.join("rgv");
-                    let legacy = dir.join("jv");
-                    if !current.exists() && legacy.is_dir() {
-                        legacy
-                    } else {
-                        current
-                    }
-                })
-        })
-}
 
 pub(super) fn fingerprint(file: &mut File) -> io::Result<String> {
     let mut digest = Sha256::new();

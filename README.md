@@ -6,7 +6,7 @@ A uv-inspired CLI for previewing Julia dependency changes and restoring projects
 
 A Julia developer considering a package upgrade wants to see which other packages would move. The next CI job needs to run the versions the team approved. If StaticArrays is a direct dependency, `rgv resolve --update StaticArrays` shows the proposed version changes without editing the project. With a committed Manifest, `rgv sync --locked` restores the recorded environment and `rgv run script.jl` runs the script in it.
 
-RGV takes its cue from uv's project workflow for Python: synchronize an environment, reuse cached packages across jobs, and run code from the project directory. The prototype previews registered Julia dependencies in Rust without starting Julia. Today it calls Pkg.jl to install and precompile. The next milestones use Rust to install from an existing Manifest and then to write one when dependencies change. Julia continues to load, compile and run packages. [uv project workflow](https://docs.astral.sh/uv/guides/projects/) · [rgv roadmap](ROADMAP.md)
+RGV takes its cue from uv's project workflow for Python: synchronize an environment, reuse cached packages across jobs, and run code from the project directory. Rust previews dependency changes and restores supported locked projects without starting Julia. Plain `sync` and `precompile` still use Pkg. Julia loads packages and runs your scripts. [uv project workflow](https://docs.astral.sh/uv/guides/projects/) · [rgv roadmap](ROADMAP.md)
 
 ## How RGV fits with Pixi
 
@@ -18,9 +18,9 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For an existing installation, use Julia 1.10 or later. Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For dependency previews, use Julia 1.10 or later. Native locked restores require Julia 1.12 on Linux x86-64 with glibc. Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
 
-Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands. Existing Julia projects and depots work as before.
+Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
 To build and run it from a checkout:
 
@@ -46,6 +46,10 @@ general_commit=233a5b993488663ac4ff9917fb3d8d965875fab9
 
 `--github-general` pins all metadata reads to the same Git commit. `--fetch` downloads the selected source trees, verifies their hashes, and stores them in the Julia depot for Pkg to reuse. See `rgv resolve --help` for cache, offline, and profiling options. Set `RGV_CACHE_DIR` to select the cache. The older `JV_CACHE_DIR` is also accepted. With neither variable set, RGV uses `$XDG_CACHE_HOME/rgv` (or `~/.cache/rgv`). If only the old `jv` directory exists there, RGV reuses it.
 
+## Restore a locked project
+
+Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution and precompilation.
+
 ```bash
 "$rgv" --project "$project" --depot /path/to/prepared-depot sync --locked
 "$rgv" --project "$project" --depot /path/to/prepared-depot precompile --jobs 4
@@ -53,7 +57,9 @@ general_commit=233a5b993488663ac4ff9917fb3d8d965875fab9
   --reuse-depot /path/to/prepared-depot run "$project/example.jl"
 ```
 
-Use `sync --locked` when the project has a matching Manifest. Plain `sync` lets Pkg install the environment and create or update the Manifest as needed. It disables automatic precompilation so you can run and measure `precompile` separately.
+The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.12.7 on Linux x86-64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as Git or path dependencies, build scripts, and Artifact overrides. A native error stops the command.
+
+To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
 
 ## Install Julia for a project
 
@@ -69,7 +75,7 @@ Expect `1.12.7 42`. RGV installs Julia and its system libraries into `.rgv/env/`
 
 For your own project, supply a current v2 Manifest with an exact stable Julia 1.12 release available on conda-forge. RGV honors the project's explicit Manifest path and prefers a matching versioned Manifest over the ordinary one. Set `RATTLER_CACHE_DIR` to choose the cache for repodata and packages. Each run solves Conda dependencies again and can select newer builds. RGV does not yet write a Conda lock.
 
-Pass `--julia "$julia"` to use this runtime with other commands. Run `target/release/rgv --project zstd-smoke --julia "$julia" sync --locked` separately to install Julia packages and Artifacts with Pkg.
+Pass `--julia "$julia"` to use this runtime with other commands. Run `target/release/rgv --project zstd-smoke --julia "$julia" sync --locked` separately to install Julia packages and Artifacts with Rust.
 
 ## Run the checks
 
@@ -79,7 +85,7 @@ cargo build --release --locked
 python3 tests/resolve.py
 ```
 
-The CLI checks use a temporary registry and depot. Set `JULIA=/path/to/julia` to select the runtime. The checks cover version preservation, weak dependencies, conflicts, native environment loading, concurrent cache creation, archive updates, and recovery from an unreadable cache.
+Run the [locked CLI checks](zstd-smoke/README.md#check-the-rust-installer) separately with Julia 1.12.7 and the pinned mirror. The preview checks use a temporary registry and depot. Set `JULIA=/path/to/julia` to select the runtime. The checks cover version preservation, weak dependencies, conflicts, native environment loading, concurrent cache creation, archive updates, and recovery from an unreadable cache.
 
 Run `cargo test --release --locked --test provision -- --ignored` to install the Zstd runtime in a temporary project and repeat the check with a versioned Manifest. This test downloads packages from conda-forge on Linux x86-64.
 

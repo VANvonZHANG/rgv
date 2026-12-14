@@ -25,8 +25,17 @@ mirror to repeat the test with a new empty depot.
 
 ## Check the Rust installer
 
-Use the same mirror on Linux x86-64 with glibc. This test calls the Rust
-installer directly. The CLI still uses Pkg for strict sync.
+Use the same mirror on Linux x86-64 with glibc. Run both strict CLI commands
+and check the installation with `rgv run`.
+
+```sh
+cargo build --locked
+JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked.py "$mirror"
+```
+
+The CLI checks use a fresh depot and cache per command. They check the
+requested objects, selected Manifest, input bytes and Julia invocations.
+To test the Rust installer directly, run the following check.
 
 ```sh
 RGV_ZSTD_MIRROR="$mirror" RGV_JULIA=/path/to/julia-1.12.7/bin/julia \
