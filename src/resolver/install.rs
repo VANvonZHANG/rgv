@@ -4,6 +4,7 @@ use artifacts::Download;
 pub(super) use artifacts::Target;
 use flate2::read::MultiGzDecoder;
 use gix_hash::ObjectId;
+use overrides::{Destination, Overrides};
 use rattler_build_source_cache::{
     BaseClient, CacheError, SourceCache, SourceCacheBuilder, UrlSource,
 };
@@ -19,6 +20,7 @@ use uuid::Uuid;
 
 mod artifacts;
 mod git;
+mod overrides;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -95,28 +97,36 @@ pub(super) fn restore(
         roots.insert(uuid, root);
     }
 
-    if let Some((package, uuid, artifact)) = bindings.first() {
-        for depot in depots {
-            let path = depot.join("artifacts/Overrides.toml");
-            ensure!(
-                !path.try_exists()?,
-                "{package} ({uuid}) Artifact {}: unsupported overrides at {}",
-                artifact.name,
-                path.display()
-            );
-        }
+    let Some((package, uuid, artifact)) = bindings.first() else {
+        return Ok(roots);
+    };
+    let mut overrides = Overrides::load(depots).with_context(|| {
+        format!(
+            "read overrides for {package} ({uuid}) Artifact {}",
+            artifact.name
+        )
+    })?;
+    // Julia applies a package override to the hash, including aliases that precede it.
+    for (_, uuid, artifact) in &bindings {
+        overrides.bind(*uuid, artifact);
     }
     for (package, uuid, artifact) in bindings {
-        let hash = artifact.tree.to_string();
+        let destination = overrides.resolve(artifact.tree).with_context(|| {
+            format!(
+                "resolve {package} ({uuid}) Artifact {} ({})",
+                artifact.name, artifact.tree
+            )
+        })?;
+        let (tree, mirrors) = match destination {
+            None => (artifact.tree, artifact.downloads.as_slice()),
+            Some(Destination::Directory(_)) => continue,
+            Some(Destination::Tree(tree)) => (*tree, &[][..]),
+        };
+        let hash = tree.to_string();
         let path = Path::new("artifacts").join(&hash);
         let url = server_url(server, &["artifact", &hash])?;
         store
-            .install(
-                depots,
-                &[path],
-                artifact.tree,
-                Fetch::Archive(url, &artifact.downloads),
-            )
+            .install(depots, &[path], tree, Fetch::Archive(url, mirrors))
             .with_context(|| {
                 let mut message = format!(
                     "install {package} ({uuid}) Artifact {} ({hash})",
