@@ -59,6 +59,8 @@ Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV ch
 
 The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.12.7 on Linux x86-64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths, build scripts, and Artifact overrides. A native error stops the command.
 
+For static Artifacts, RGV first checks the CPU architecture, operating system, and libc. If a candidate also specifies ABI or extended tags, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
+
 To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
 
 ### Restore a Julia workspace

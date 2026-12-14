@@ -86,6 +86,7 @@ const TARGET: Target<'_> = Target {
     arch: "x86_64",
     os: "linux",
     libc: "glibc",
+    tags: &|| panic!("basic platform matching must not query Julia"),
 };
 const ID: Uuid = uuid::uuid!("3f36b762-50ae-4175-9f9e-fc269e62a396");
 const TREE: &str = "c71753f567daeb6570192ab50a7f74e18a68f14b";

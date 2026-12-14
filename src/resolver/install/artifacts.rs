@@ -1,16 +1,20 @@
+use crate::resolver::versions::Release;
 use anyhow::{Context, Result, ensure};
 use gix_hash::ObjectId;
 use rattler_digest::{Sha256, Sha256Hash, parse_digest_from_hex};
 use reqwest::Url;
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 use toml::{Table, Value};
+
+type Tags = BTreeMap<String, String>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Target<'a> {
     pub(crate) arch: &'a str,
     pub(crate) os: &'a str,
     pub(crate) libc: &'a str,
+    pub(crate) tags: &'a dyn Fn() -> Result<&'a Tags>,
 }
 
 #[derive(Debug)]
@@ -33,6 +37,125 @@ struct Variant {
     libc: Option<String>,
     #[serde(flatten)]
     binding: Table,
+}
+
+impl Variant {
+    fn matches(&self, target: Target<'_>) -> bool {
+        let arch = self.arch.to_ascii_lowercase();
+        let arch = match arch.as_str() {
+            "amd64" => "x86_64",
+            "arm64" => "aarch64",
+            other => other,
+        };
+        let default = if target.os == "linux" { "glibc" } else { "" };
+        arch == target.arch
+            && self.os.eq_ignore_ascii_case(target.os)
+            && self
+                .libc
+                .as_deref()
+                .unwrap_or(default)
+                .eq_ignore_ascii_case(target.libc)
+    }
+
+    fn split(self) -> Result<(Tags, Table)> {
+        let mut tags = Tags::new();
+        let mut binding = Table::new();
+        for (key, value) in self.binding {
+            if !matches!(key.as_str(), "git-tree-sha1" | "lazy" | "download")
+                && let Value::String(tag) = value
+            {
+                ensure!(
+                    !key.chars()
+                        .chain(tag.chars())
+                        .any(|c| r#"+- /<>:"'\|?*"#.contains(c)),
+                    "invalid platform tag {key}={tag}"
+                );
+                tags.insert(key.to_lowercase(), tag.to_lowercase());
+            } else {
+                binding.insert(key, value);
+            }
+        }
+        Ok((tags, binding))
+    }
+}
+
+fn compatible(key: &str, required: &str, host: &str) -> Result<bool> {
+    Ok(match key {
+        "julia_version" => Release::parse(required)?.core[..2] == Release::parse(host)?.core[..2],
+        "libstdcxx_version" | "os_version" => Release::parse(required)? <= Release::parse(host)?,
+        "libgfortran_version" => Release::parse(required)? == Release::parse(host)?,
+        _ => required == host,
+    })
+}
+
+// Julia appends extra tags in Dict iteration order. Bound the suffix across all orders.
+fn triplet_bounds(tags: &Tags) -> Result<(String, String)> {
+    let mut suffix = tags.get("call_abi").cloned().unwrap_or_default();
+    if let Some(version) = tags.get("libgfortran_version") {
+        suffix.push_str(&format!("-libgfortran{}", Release::parse(version)?.core[0]));
+    }
+    if let Some(abi) = tags.get("cxxstring_abi") {
+        suffix.push_str(&format!("-{abi}"));
+    }
+    if let Some(version) = tags.get("libstdcxx_version") {
+        suffix.push_str(&format!("-libstdcxx{}", Release::parse(version)?.core[2]));
+    }
+    let mut extensions = Vec::new();
+    for (key, value) in tags {
+        match key.as_str() {
+            "call_abi"
+            | "libgfortran_version"
+            | "cxxstring_abi"
+            | "libstdcxx_version"
+            | "os_version" => {}
+            _ => extensions.push(format!("-{key}+{value}")),
+        }
+    }
+    extensions.sort();
+    let lower = suffix.clone() + &extensions.concat();
+    extensions.reverse();
+    Ok((lower, suffix + &extensions.concat()))
+}
+
+fn select_variant(rows: Vec<Value>, target: Target<'_>) -> Result<Binding> {
+    let mut candidates = BTreeMap::new();
+    let mut host = None;
+    'candidate: for row in rows {
+        let variant: Variant = row.try_into()?;
+        if !variant.matches(target) {
+            continue;
+        }
+        let (tags, binding) = variant.split()?;
+        let mut score = 0;
+        if !tags.is_empty() {
+            let platform = (target.tags)()?;
+            host = Some(platform);
+            // Relative to a generic build, each shared tag removes one mismatch.
+            for (key, value) in &tags {
+                if let Some(actual) = platform.get(key) {
+                    if !compatible(key, value, actual).with_context(|| format!("compare {key}"))? {
+                        continue 'candidate;
+                    }
+                    score += 1;
+                } else {
+                    score -= 1;
+                }
+            }
+        }
+        let (lower, upper) = triplet_bounds(&tags)?;
+        candidates.insert((score, lower, upper), binding);
+    }
+    let ((score, lower, _), binding) = candidates.pop_last().with_context(|| match host {
+        Some(tags) => format!("no matching platform for target tags {tags:?}"),
+        None => "no matching platform".to_owned(),
+    })?;
+    ensure!(
+        !candidates
+            .keys()
+            .any(|(other, _, upper)| *other == score && *upper >= lower),
+        "ambiguous platform match depends on Julia's extension tag order"
+    );
+    Ok(binding.try_into()?)
 }
 
 #[derive(Deserialize)]
@@ -84,22 +207,7 @@ pub(super) fn read(root: &Path, target: Target<'_>) -> Result<Vec<Artifact>> {
 
 fn select(name: &str, value: Value, target: Target<'_>) -> Result<Artifact> {
     let binding: Binding = match value {
-        Value::Array(rows) => {
-            let mut selected = None;
-            for row in rows {
-                let variant: Variant = row.try_into()?;
-                if variant.arch != target.arch || variant.os != target.os {
-                    continue;
-                }
-                let default = if variant.os == "linux" { "glibc" } else { "" };
-                if variant.libc.as_deref().unwrap_or(default) != target.libc {
-                    continue;
-                }
-                ensure!(selected.is_none(), "ambiguous platform match");
-                selected = Some(variant.binding);
-            }
-            selected.context("no matching platform")?.try_into()?
-        }
+        Value::Array(rows) => select_variant(rows, target)?,
         table => table.try_into()?,
     };
     ensure!(!binding.lazy, "lazy Artifacts are unsupported");
@@ -134,6 +242,7 @@ mod tests {
         arch: "x86_64",
         os: "linux",
         libc: "glibc",
+        tags: &|| unreachable!("a basic match does not require a Julia probe"),
     };
 
     #[test]
@@ -168,16 +277,99 @@ mod tests {
     }
 
     #[test]
+    fn selects_compatible_tags_and_breaks_ties_like_julia() -> Result<()> {
+        let host = Tags::from([
+            ("julia_version".into(), "1.12.7".into()),
+            ("libstdcxx_version".into(), "3.4.30".into()),
+            ("libgfortran_version".into(), "5.0.0".into()),
+            ("cxxstring_abi".into(), "cxx11".into()),
+            ("flavor".into(), "custom".into()),
+        ]);
+        let target = Target {
+            tags: &|| Ok(&host),
+            ..TARGET
+        };
+        let root = tempfile::tempdir()?;
+        for (requirements, expected) in [
+            (
+                vec!["cxxstring_abi='cxx03'", "cxxstring_abi='cxx11'", ""],
+                2,
+            ),
+            (
+                vec!["libgfortran_version='5'", "libgfortran_version='4.0.0'", ""],
+                1,
+            ),
+            (
+                vec![
+                    "libstdcxx_version='3.4.31'",
+                    "libstdcxx_version='3.4.29'",
+                    "libstdcxx_version='3.4.26'",
+                ],
+                2,
+            ),
+            (
+                vec!["julia_version='1.12.0'", "julia_version='1.13.0'", ""],
+                1,
+            ),
+            (vec!["flavor='other'", "", "flavor='CUSTOM'"], 3),
+            (vec!["flavor='other'", "", "unknown='x'"], 2),
+            (vec!["", ""], 2),
+            (vec!["mpi='1'\ncuda='0'", "mpi='0'\ncuda='1'", ""], 3),
+            (vec!["mpi='1'\ncuda='0'", "mpi='1'\ncuda='0'"], 2),
+        ] {
+            let mut declaration = String::new();
+            for (index, tags) in requirements.iter().enumerate() {
+                declaration.push_str(&format!(
+                    "[[Tool]]\narch='x86_64'\nos='linux'\n{tags}\ngit-tree-sha1='{:040x}'\n\
+                    [[Tool.download]]\nurl='https://example.org/tool'\nsha256='{:064x}'\n",
+                    index + 1,
+                    index + 1
+                ));
+            }
+            fs::write(root.path().join("Artifacts.toml"), declaration)?;
+            let artifacts = read(root.path(), target)?;
+            assert_eq!(
+                artifacts[0].tree.to_string(),
+                format!("{expected:040x}"),
+                "{requirements:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_ties_that_depend_on_julia_dict_order() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let host = Tags::new();
+        let target = Target {
+            tags: &|| Ok(&host),
+            ..TARGET
+        };
+        let row = "[[Tool]]\narch='x86_64'\nos='linux'\n";
+        fs::write(
+            root.path().join("Artifacts.toml"),
+            format!("{row}mpi='1'\ncuda='0'\n{row}mpi='0'\ncuda='1'"),
+        )?;
+        let error = read(root.path(), target).unwrap_err();
+        assert!(format!("{error:#}").contains("ambiguous platform match"));
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unsupported_bindings() -> Result<()> {
         let root = tempfile::tempdir()?;
         let row = "[[Tool]]\narch='x86_64'\nos='linux'\ngit-tree-sha1='1111111111111111111111111111111111111111'\n";
+        let host = Tags::from([("cxxstring_abi".into(), "cxx11".into())]);
+        let target = Target {
+            tags: &|| Ok(&host),
+            ..TARGET
+        };
         for (extra, reason) in [
             ("", "without downloads"),
-            (row, "ambiguous"),
-            ("cxxstring_abi='cxx11'", "cxxstring_abi"),
+            ("cxxstring_abi='cxx03'", "cxx11"),
         ] {
             fs::write(root.path().join("Artifacts.toml"), format!("{row}{extra}"))?;
-            let error = read(root.path(), TARGET).unwrap_err();
+            let error = read(root.path(), target).unwrap_err();
             let message = format!("{error:#}");
             assert!(
                 message.contains("Tool") && message.contains(reason),
