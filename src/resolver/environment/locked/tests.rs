@@ -305,6 +305,8 @@ fn accepts_only_supported_git_sources_and_keeps_the_locked_tree() {
     for url in [
         "https://example.org/pkg.git",
         "/tmp/pkg.git",
+        "/tmp/team:repo",
+        "../team:repo",
         "file:///tmp/pkg.git",
         "../pkg.git",
     ] {

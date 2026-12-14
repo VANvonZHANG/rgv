@@ -57,7 +57,10 @@ fn repository(raw: &str, manifest_dir: &Path) -> io::Result<String> {
     if raw.trim().is_empty() || raw.chars().any(char::is_control) {
         return Err(invalid());
     }
-    let path = if raw.contains(':') {
+    let path = if raw
+        .split_once(':')
+        .is_some_and(|(prefix, _)| !prefix.contains('/'))
+    {
         let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
         if !url.username().is_empty()
             || url.password().is_some()

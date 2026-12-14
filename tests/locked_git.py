@@ -129,7 +129,7 @@ def check_cold(root, project, env, julia):
 def check_subdir(root, url, julia):
     env = restore_env(root, url, julia)
     subdir = "packages/GitPkg"
-    project, _, tree = lock_package(root, julia, subdir)
+    project, repo, tree = lock_package(root, julia, subdir)
     manifest = project / "Manifest.toml"
     original = manifest.read_text()
     depot = root / "invalid"
@@ -141,6 +141,12 @@ def check_subdir(root, url, julia):
         assert not (root / "cache/trees" / tree).exists()
     manifest.write_text(original)
     check_cold(root, project, env, julia)
+    local = repo.rename(root / "team:repo")
+    for label, url in [("relative", os.path.relpath(local, project)), ("file", local.as_uri())]:
+        manifest.write_text(original.replace(str(repo), url))
+        work = root / label
+        restore("sync", project, work / "depot", env, "--cache-dir", work / "cache")
+        check_value(project, work / "depot", env, julia)
 
 
 if __name__ == "__main__":
