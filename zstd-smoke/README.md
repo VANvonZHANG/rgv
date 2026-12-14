@@ -60,10 +60,12 @@ there. A failed integrity check stops the restore.
 
 ## Check recovery after a failed restore
 
-Run the CLI checks against the prepared mirror. The test changes a source
-file's executable bit, an Artifact symlink and a direct download's archive
-digest in a temporary copy. It then interrupts a transfer and starts both
-commands against the same depot. Only one retry should fetch the Artifact.
+Run the CLI checks against the prepared mirror. The test truncates a source
+archive, changes an executable bit and an Artifact symlink, and recompresses
+a direct download in a temporary copy. It then interrupts a transfer and
+starts both commands against the same depot. Before the mirror finishes
+the retry, the test reads Linux `/proc/locks` to confirm that the second
+process is waiting for the Artifact lock. Only one retry should fetch it.
 
 ```sh
 JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked_recovery.py "$mirror"

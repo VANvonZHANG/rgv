@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 from threading import Event
+import time
 
 from locked import OBJECTS, RGV, copy_project, inputs, julia_binary, mirror_server, restore, restore_env
 
@@ -44,14 +45,21 @@ def check_corruption(root, mirror, julia):
 
     with mirror_server(local) as (url, requests):
         env = restore_env(root, url, julia)
+        wrapper = depot / "packages/Zstd_jll/YX1LN"
         for command, path, entry, destination in [
-            ("sync", SOURCE, "src/Zstd_jll.jl", depot / "packages/Zstd_jll/YX1LN"),
+            ("instantiate", SOURCE, None, wrapper),
+            ("sync", SOURCE, "src/Zstd_jll.jl", wrapper),
             ("instantiate", ARTIFACT, "bin/unzstd", depot / "artifacts" / TREE),
         ]:
             original, altered = mirror / path[1:], local / path[1:]
-            tamper(original, altered, entry)
+            if entry is None:
+                altered.write_bytes(original.read_bytes()[:-8])
+                cause = "unexpected end of file"
+            else:
+                tamper(original, altered, entry)
+                cause = "tree mismatch"
             error = restore(command, project, depot, env, succeeds=False)
-            for detail in ("Zstd_jll", UUID, Path(path).name, "tree mismatch"):
+            for detail in ("Zstd_jll", UUID, Path(path).name, cause):
                 assert detail in error, error
             if path == ARTIFACT:
                 assert "Artifact Zstd" in error, error
@@ -60,7 +68,7 @@ def check_corruption(root, mirror, julia):
             shutil.copyfile(original, altered)
 
         restore("sync", project, depot, env)
-        assert sorted(requests) == sorted([*OBJECTS, SOURCE, ARTIFACT]), requests
+        assert sorted(requests) == sorted([*OBJECTS, SOURCE, SOURCE, ARTIFACT]), requests
         check_direct_download(root / "direct", local, julia, url, requests)
 
 
@@ -101,6 +109,20 @@ def check_direct_download(root, local, julia, url, requests):
     assert (depot / "artifacts" / TREE / "bin/zstd").is_file()
 
 
+def wait_for_lock(peer, path):
+    stat = path.stat()
+    key = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
+    waiter = ["->", "FLOCK", "ADVISORY", "WRITE", str(peer.pid), key]
+    deadline = time.monotonic() + 30
+    while peer.poll() is None and time.monotonic() < deadline:
+        with open("/proc/locks") as locks:
+            if any(line.split()[1:7] == waiter for line in locks):
+                print(f"PID {peer.pid} blocked on {path}")
+                return
+        time.sleep(0.01)
+    raise AssertionError(f"PID {peer.pid} did not block on {path}, exit={peer.returncode}")
+
+
 def check_interruption(root, mirror, cache, julia):
     project, depot = root / "project", root / "depot"
     copy_project(project)
@@ -138,6 +160,7 @@ def check_interruption(root, mirror, cache, julia):
             with launch("instantiate") as retry:
                 assert retrying.wait(30), requests
                 with launch("sync") as peer:
+                    wait_for_lock(peer, depot / "artifacts" / f"{TREE}.lock")
                     release.set()
                     assert peer.wait(timeout=60) == 0
                     assert retry.wait(timeout=60) == 0
