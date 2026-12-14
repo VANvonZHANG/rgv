@@ -453,11 +453,17 @@ pub fn restore(
         "JULIA_PKG_SERVER must use HTTP or HTTPS"
     );
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
+    let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let target = install::Target {
         arch: env::consts::ARCH,
         os: env::consts::OS,
         libc: "glibc",
         tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
+        selector: if options.allow_artifact_hooks {
+            Some(&select)
+        } else {
+            None
+        },
     };
     install::restore(
         &lock,

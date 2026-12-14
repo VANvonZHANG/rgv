@@ -232,6 +232,47 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
+    pub(super) fn select_artifacts(
+        &self,
+        script: &Path,
+        project: &Path,
+        offline: bool,
+    ) -> anyhow::Result<toml::Table> {
+        use anyhow::{Context, ensure};
+
+        let mut project_arg = std::ffi::OsString::from("--project=");
+        project_arg.push(project);
+        let output = std::process::Command::new(&self.binary)
+            .arg(project_arg)
+            .env("JULIA_DEPOT_PATH", env::join_paths(&self.depots)?)
+            .env("JULIA_LOAD_PATH", "@:@stdlib")
+            .env("JULIA_PKG_OFFLINE", offline.to_string())
+            .args([
+                "--startup-file=no",
+                "--history-file=no",
+                "--compiled-modules=existing",
+                "--compile=min",
+                "-O0",
+                "-t1",
+                "-e",
+                r#"let script = abspath(only(ARGS))
+                    ARGS[1] = Base.BinaryPlatforms.triplet(Base.BinaryPlatforms.HostPlatform())
+                    cd(dirname(script))
+                    include(script)
+                end"#,
+            ])
+            .arg(script)
+            .output()
+            .with_context(|| format!("run {}", self.binary.display()))?;
+        ensure!(
+            output.status.success(),
+            "Julia selector failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        toml::from_str(std::str::from_utf8(&output.stdout)?).context("parse selector TOML")
+    }
+
     pub(super) fn platform_tags(
         &self,
     ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {

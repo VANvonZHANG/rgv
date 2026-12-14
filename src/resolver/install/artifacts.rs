@@ -12,6 +12,7 @@ use std::{
 use toml::{Table, Value};
 
 type Tags = BTreeMap<String, String>;
+type Selector<'a> = dyn Fn(&Path) -> Result<Table> + 'a;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Target<'a> {
@@ -19,6 +20,7 @@ pub(crate) struct Target<'a> {
     pub(crate) os: &'a str,
     pub(crate) libc: &'a str,
     pub(crate) tags: &'a dyn Fn() -> Result<&'a Tags>,
+    pub(crate) selector: Option<&'a Selector<'a>>,
 }
 
 #[derive(Debug)]
@@ -66,7 +68,7 @@ impl Variant {
         let mut tags = Tags::new();
         let mut binding = Table::new();
         for (key, value) in self.binding {
-            if !matches!(key.as_str(), "git-tree-sha1" | "lazy" | "download")
+            if !binding_field(&key)
                 && let Value::String(tag) = value
             {
                 ensure!(
@@ -82,6 +84,10 @@ impl Variant {
         }
         Ok((tags, binding))
     }
+}
+
+fn binding_field(key: &str) -> bool {
+    matches!(key, "git-tree-sha1" | "lazy" | "download")
 }
 
 fn compatible(key: &str, required: &str, host: &str) -> Result<bool> {
@@ -181,36 +187,75 @@ struct Archive {
     sha256: String,
 }
 
+fn run_selector(hook: &Path, target: Target<'_>) -> Result<Table> {
+    let run = target.selector.context("requires --allow-artifact-hooks")?;
+    let mut selected = run(hook)?;
+    ensure!(
+        !selected.is_empty(),
+        "no matching platform for {}-{}-{}",
+        target.arch,
+        target.os,
+        target.libc
+    );
+    for (name, value) in &mut selected {
+        let binding = value
+            .as_table_mut()
+            .with_context(|| format!("expected one selected table for Artifact {name}"))?;
+        binding.retain(|key, value| binding_field(key) || !value.is_str());
+    }
+    Ok(selected)
+}
+
 pub(super) fn read(
     root: &Path,
     target: Target<'_>,
     mut requested: BTreeSet<&str>,
 ) -> Result<Vec<Artifact>> {
-    for hook in [
-        ".pkg/select_artifacts.jl",
-        ".pkg/platform_augmentation.jl",
-        "deps/build.jl",
-    ] {
-        ensure!(!root.join(hook).try_exists()?, "unsupported hook {hook}");
-    }
-    let mut artifacts = Vec::new();
+    ensure!(
+        !root.join("deps/build.jl").try_exists()?,
+        "unsupported hook deps/build.jl"
+    );
+    let hook = root.join(".pkg/select_artifacts.jl");
+    let dynamic = hook.try_exists()?;
+    ensure!(
+        dynamic || !root.join(".pkg/platform_augmentation.jl").try_exists()?,
+        "unsupported hook .pkg/platform_augmentation.jl without .pkg/select_artifacts.jl"
+    );
+    let mut declaration = None;
     for file in ["JuliaArtifacts.toml", "Artifacts.toml"] {
         let path = root.join(file);
         if path.try_exists()? {
-            let declarations: Table = toml::from_str(&fs::read_to_string(&path)?)
-                .with_context(|| format!("parse {}", path.display()))?;
-            for (name, value) in declarations {
-                let prefetch = requested.remove(name.as_str());
-                let artifact = select(&name, value, target, prefetch).with_context(|| {
-                    format!(
-                        "Artifact {name} for {}-{}-{}",
-                        target.arch, target.os, target.libc
-                    )
-                })?;
-                artifacts.extend(artifact);
-            }
+            declaration = Some(path);
             break;
         }
+    }
+    let mut artifacts = Vec::new();
+    if let Some(path) = declaration {
+        let (source, declarations) = if dynamic {
+            ensure!(path.is_file(), "expected a file at {}", path.display());
+            let selected = run_selector(&hook, target)
+                .with_context(|| format!("Artifact selector {}", hook.display()))?;
+            (&hook, selected)
+        } else {
+            let declarations = toml::from_str(&fs::read_to_string(&path)?)
+                .with_context(|| format!("parse {}", path.display()))?;
+            (&path, declarations)
+        };
+        for (name, value) in declarations {
+            let prefetch = requested.remove(name.as_str());
+            let artifact = select(&name, value, target, prefetch).with_context(|| {
+                format!(
+                    "Artifact {name} for {}-{}-{} from {}",
+                    target.arch,
+                    target.os,
+                    target.libc,
+                    source.display()
+                )
+            })?;
+            artifacts.extend(artifact);
+        }
+    } else if dynamic {
+        anyhow::bail!("{} requires an Artifact declaration", hook.display());
     }
     if let Some(name) = requested.first() {
         anyhow::bail!("unknown Artifact {name}");
@@ -274,6 +319,7 @@ mod tests {
         os: "linux",
         libc: "glibc",
         tags: &|| unreachable!("a basic match does not require a Julia probe"),
+        selector: None,
     };
 
     #[test]
@@ -406,6 +452,39 @@ mod tests {
         assert!(read(root.path(), TARGET, BTreeSet::new())?.is_empty());
         let error = read(root.path(), TARGET, BTreeSet::from(["Tool"])).unwrap_err();
         assert!(format!("{error:#}").contains("without downloads"));
+        Ok(())
+    }
+
+    #[test]
+    fn validates_selected_bindings_without_reselecting_variants() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join(".pkg"))?;
+        fs::write(root.path().join(".pkg/select_artifacts.jl"), "")?;
+        fs::write(root.path().join("Artifacts.toml"), "")?;
+        for (output, cause) in [
+            ("[[Tool]]", "one selected table"),
+            (
+                "[Tool]\nflavor='custom'\ngit-tree-sha1='bad'",
+                "invalid git-tree-sha1",
+            ),
+            (
+                "[Tool]\ngit-tree-sha1='1111111111111111111111111111111111111111'\n\
+                 [[Tool.download]]\nurl='https://example.org/tool'\nsha256='bad'",
+                "invalid archive SHA-256",
+            ),
+        ] {
+            let run = |_: &Path| Ok(toml::from_str(output)?);
+            let target = Target {
+                selector: Some(&run),
+                tags: &|| unreachable!("the hook already selected the build"),
+                ..TARGET
+            };
+            let error = read(root.path(), target, BTreeSet::new()).unwrap_err();
+            let message = format!("{error:#}");
+            for detail in [".pkg/select_artifacts.jl", "Tool", cause] {
+                assert!(message.contains(detail), "{message}");
+            }
+        }
         Ok(())
     }
 
