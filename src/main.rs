@@ -51,6 +51,33 @@ struct Restore {
     /// Override RGV_CACHE_DIR for this restore. Requires --locked.
     #[arg(long, requires = "locked")]
     cache_dir: Option<PathBuf>,
+
+    /// Include a lazy Artifact. Requires --locked and can be repeated.
+    #[arg(long, requires = "locked", value_name = "PACKAGE:NAME")]
+    prefetch_artifact: Vec<ArtifactRequest>,
+}
+
+#[derive(Clone)]
+struct ArtifactRequest {
+    package: String,
+    name: String,
+}
+
+impl std::str::FromStr for ArtifactRequest {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (package, name) = value
+            .split_once(':')
+            .filter(|(package, name)| {
+                !package.trim().is_empty() && !name.trim().is_empty() && !name.contains(':')
+            })
+            .ok_or("expected PACKAGE:NAME")?;
+        Ok(Self {
+            package: package.into(),
+            name: name.into(),
+        })
+    }
 }
 
 #[derive(Subcommand)]

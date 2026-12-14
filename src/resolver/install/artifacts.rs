@@ -4,7 +4,11 @@ use gix_hash::ObjectId;
 use rattler_digest::{Sha256, Sha256Hash, parse_digest_from_hex};
 use reqwest::Url;
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 use toml::{Table, Value};
 
 type Tags = BTreeMap<String, String>;
@@ -21,6 +25,7 @@ pub(crate) struct Target<'a> {
 pub(super) struct Artifact {
     pub(super) name: String,
     pub(super) tree: ObjectId,
+    pub(super) lazy: bool,
     pub(super) downloads: Vec<Download>,
 }
 
@@ -176,7 +181,11 @@ struct Archive {
     sha256: String,
 }
 
-pub(super) fn read(root: &Path, target: Target<'_>) -> Result<Vec<Artifact>> {
+pub(super) fn read(
+    root: &Path,
+    target: Target<'_>,
+    mut requested: BTreeSet<&str>,
+) -> Result<Vec<Artifact>> {
     for hook in [
         ".pkg/select_artifacts.jl",
         ".pkg/platform_augmentation.jl",
@@ -184,33 +193,54 @@ pub(super) fn read(root: &Path, target: Target<'_>) -> Result<Vec<Artifact>> {
     ] {
         ensure!(!root.join(hook).try_exists()?, "unsupported hook {hook}");
     }
+    let mut artifacts = Vec::new();
     for file in ["JuliaArtifacts.toml", "Artifacts.toml"] {
         let path = root.join(file);
         if path.try_exists()? {
             let declarations: Table = toml::from_str(&fs::read_to_string(&path)?)
                 .with_context(|| format!("parse {}", path.display()))?;
-            let mut artifacts = Vec::new();
             for (name, value) in declarations {
-                let artifact = select(&name, value, target).with_context(|| {
+                let prefetch = requested.remove(name.as_str());
+                let artifact = select(&name, value, target, prefetch).with_context(|| {
                     format!(
                         "Artifact {name} for {}-{}-{}",
                         target.arch, target.os, target.libc
                     )
                 })?;
-                artifacts.push(artifact);
+                artifacts.extend(artifact);
             }
-            return Ok(artifacts);
+            break;
         }
     }
-    Ok(Vec::new())
+    if let Some(name) = requested.first() {
+        anyhow::bail!("unknown Artifact {name}");
+    }
+    Ok(artifacts)
 }
 
-fn select(name: &str, value: Value, target: Target<'_>) -> Result<Artifact> {
+fn select(
+    name: &str,
+    value: Value,
+    target: Target<'_>,
+    prefetch: bool,
+) -> Result<Option<Artifact>> {
     let binding: Binding = match value {
-        Value::Array(rows) => select_variant(rows, target)?,
+        Value::Array(rows) => {
+            if !prefetch
+                && !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|row| row.get("lazy").and_then(Value::as_bool) == Some(true))
+            {
+                return Ok(None);
+            }
+            select_variant(rows, target)?
+        }
         table => table.try_into()?,
     };
-    ensure!(!binding.lazy, "lazy Artifacts are unsupported");
+    if binding.lazy && !prefetch {
+        return Ok(None);
+    }
     let tree = binding.tree.parse().context("invalid git-tree-sha1")?;
     ensure!(
         !binding.download.is_empty(),
@@ -227,11 +257,12 @@ fn select(name: &str, value: Value, target: Target<'_>) -> Result<Artifact> {
             parse_digest_from_hex::<Sha256>(&archive.sha256).context("invalid archive SHA-256")?;
         downloads.push(Download { url, sha256 });
     }
-    Ok(Artifact {
+    Ok(Some(Artifact {
+        lazy: binding.lazy,
         name: name.into(),
         tree,
         downloads,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -266,7 +297,7 @@ mod tests {
             sha256 = "abababababababababababababababababababababababababababababababab"
         "#,
         )?;
-        let artifacts = read(root.path(), TARGET)?;
+        let artifacts = read(root.path(), TARGET, BTreeSet::new())?;
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].name, "Tool");
         assert_eq!(artifacts[0].tree.to_string(), "2".repeat(40));
@@ -327,7 +358,7 @@ mod tests {
                 ));
             }
             fs::write(root.path().join("Artifacts.toml"), declaration)?;
-            let artifacts = read(root.path(), target)?;
+            let artifacts = read(root.path(), target, BTreeSet::new())?;
             assert_eq!(
                 artifacts[0].tree.to_string(),
                 format!("{expected:040x}"),
@@ -350,8 +381,31 @@ mod tests {
             root.path().join("Artifacts.toml"),
             format!("{row}mpi='1'\ncuda='0'\n{row}mpi='0'\ncuda='1'"),
         )?;
-        let error = read(root.path(), target).unwrap_err();
+        let error = read(root.path(), target, BTreeSet::new()).unwrap_err();
         assert!(format!("{error:#}").contains("ambiguous platform match"));
+        Ok(())
+    }
+
+    #[test]
+    fn checks_downloads_only_for_required_variants() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("Artifacts.toml"),
+            r#"
+            [[Tool]]
+            arch = "aarch64"
+            os = "linux"
+            git-tree-sha1 = "1111111111111111111111111111111111111111"
+            [[Tool]]
+            arch = "x86_64"
+            os = "linux"
+            lazy = true
+            git-tree-sha1 = "2222222222222222222222222222222222222222"
+        "#,
+        )?;
+        assert!(read(root.path(), TARGET, BTreeSet::new())?.is_empty());
+        let error = read(root.path(), TARGET, BTreeSet::from(["Tool"])).unwrap_err();
+        assert!(format!("{error:#}").contains("without downloads"));
         Ok(())
     }
 
@@ -369,7 +423,7 @@ mod tests {
             ("cxxstring_abi='cxx03'", "cxx11"),
         ] {
             fs::write(root.path().join("Artifacts.toml"), format!("{row}{extra}"))?;
-            let error = read(root.path(), target).unwrap_err();
+            let error = read(root.path(), target, BTreeSet::new()).unwrap_err();
             let message = format!("{error:#}");
             assert!(
                 message.contains("Tool") && message.contains(reason),
