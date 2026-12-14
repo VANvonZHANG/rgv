@@ -44,7 +44,7 @@ struct Workspace {
     projects: Vec<PathBuf>,
 }
 
-fn in_workspace(dir: &Path) -> io::Result<bool> {
+pub(super) fn workspace_root(dir: &Path) -> io::Result<&Path> {
     #[derive(Deserialize)]
     struct Parent {
         #[serde(default)]
@@ -62,11 +62,11 @@ fn in_workspace(dir: &Path) -> io::Result<bool> {
                 .iter()
                 .any(|member| parent.join(member).canonicalize().is_ok_and(|p| p == dir))
             {
-                return Ok(true);
+                return Ok(parent);
             }
         }
     }
-    Ok(false)
+    Ok(dir)
 }
 
 fn manifest_file(dir: &Path, version: &Release, explicit: Option<&Path>) -> Option<PathBuf> {
@@ -276,7 +276,9 @@ fn project_metadata(dir: &Path) -> io::Result<ProjectFile> {
 
 fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
     let p = project_metadata(dir)?;
-    if !p.workspace.projects.is_empty() || (version.core >= [1, 12, 0] && in_workspace(dir)?) {
+    if !p.workspace.projects.is_empty()
+        || (version.core >= [1, 12, 0] && workspace_root(dir)? != dir)
+    {
         return Err(io::Error::other(
             "workspace projects are outside this resolver's supported inputs",
         ));

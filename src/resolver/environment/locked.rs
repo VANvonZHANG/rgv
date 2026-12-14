@@ -99,11 +99,7 @@ pub(crate) struct LockedProject {
 
 pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
     let series = Release::parse("1.12")?;
-    if super::in_workspace(dir)? {
-        return Err(io::Error::other(
-            "select the workspace root for locked restore",
-        ));
-    }
+    let dir = super::workspace_root(dir)?;
     let projects = workspace::collect(dir)?;
     let project = &projects[dir];
     let requirements = Requirements::from_projects(&projects)?;
