@@ -86,6 +86,53 @@ def check_members(root, project, env, julia, requests):
     assert not requests, requests
 
 
+def check_nested(root, env, julia, requests):
+    project = root / "nested"
+    models = project / "Models"
+    app = models / "App"
+    package = models / "LocalPkg"
+    app.mkdir(parents=True)
+    (package / "src").mkdir(parents=True)
+    (project / "Project.toml").write_text('[workspace]\nprojects = ["Models"]\n')
+    children = '[workspace]\nprojects = ["LocalPkg", "App"]\n'
+    (models / "JuliaProject.toml").write_text(children)
+    (package / "Project.toml").write_text(PACKAGE)
+    (package / "src/LocalPkg.jl").write_text("module LocalPkg\nvalue() = 77\nend\n")
+    (app / "Project.toml").write_text(f'[deps]\nLocalPkg = "{UUID}"\n')
+    (app / "main.jl").write_text(
+        'using LocalPkg\n@assert realpath(pathof(LocalPkg)) == realpath(ARGS[1])\n'
+        'println(LocalPkg.value())\n'
+    )
+    subprocess.run([
+        julia, "--startup-file=no", "--compiled-modules=existing", "--compile=min", "-O0",
+        f"--project={project}", "-e", "using Pkg; Pkg.resolve()",
+    ], env=dict(os.environ, JULIA_DEPOT_PATH=str(root / "pkg-depot") + os.pathsep,
+                JULIA_PKG_SERVER="", JULIA_PKG_OFFLINE="true"), check=True, timeout=120)
+    unrelated = root / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "Project.toml").write_text('[workspace]\nprojects = ["Other"]\nextra = true\n')
+    moved = project.rename(unrelated / "moved-nested")
+    models = moved / "Models"
+    app = models / "App"
+    (models / "Manifest.toml").write_text("invalid = [")
+    before = inputs(moved)
+    for command in COMMANDS:
+        for entry in (moved, models, app):
+            depot = root / f"nested-{command}-{entry.name}"
+            restore(command, entry, depot, env, "--offline")
+            assert inputs(moved) == before
+        assert run_local(app, models / "LocalPkg/src/LocalPkg.jl", depot, julia, env) == "77"
+
+    for member, reason in [("..", "cycle"), ("Missing", "Missing")]:
+        (models / "JuliaProject.toml").write_text(children.replace('"]', f'", "{member}"]'))
+        for command in COMMANDS:
+            depot = root / "broken"
+            error = restore(command, app, depot, env, succeeds=False)
+            assert reason in error and str(moved) in error, error
+            assert not any(depot.iterdir())
+    assert not requests, requests
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirror", type=Path)
@@ -110,3 +157,4 @@ if __name__ == "__main__":
             assert not (depot / "packages/LocalPkg").exists()
             assert not requests, requests
         check_members(root, project, env, julia, requests)
+        check_nested(root, env, julia, requests)
