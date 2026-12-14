@@ -1,6 +1,6 @@
 use super::{Manifest, ProjectFile, VersionSpec};
 use crate::resolver::environment::project_metadata;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -8,30 +8,46 @@ use uuid::Uuid;
 pub(super) type Projects = BTreeMap<PathBuf, ProjectFile>;
 
 pub(super) fn collect(root: &Path) -> io::Result<Projects> {
-    let project = project_metadata(root)?;
-    let mut projects = BTreeMap::new();
-    for member in &project.workspace.projects {
-        let path = root.join(member);
-        let dir = path.canonicalize().map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!(
-                    "{}: workspace member {}: {e}",
-                    root.display(),
-                    path.display()
-                ),
-            )
-        })?;
-        let child = project_metadata(&dir)?;
-        if !child.workspace.projects.is_empty() {
+    enum Visit {
+        Enter(PathBuf),
+        Leave(PathBuf),
+    }
+
+    let mut pending = vec![Visit::Enter(root.to_owned())];
+    let mut active = HashSet::new();
+    let mut projects = Projects::new();
+    while let Some(visit) = pending.pop() {
+        let dir = match visit {
+            Visit::Leave(dir) => {
+                active.remove(&dir);
+                continue;
+            }
+            Visit::Enter(dir) => dir,
+        };
+        if active.contains(&dir) {
             return Err(io::Error::other(format!(
-                "{}: nested workspaces are unsupported",
+                "workspace cycle at {}",
                 dir.display()
             )));
         }
-        projects.insert(dir, child);
+        if projects.contains_key(&dir) {
+            continue;
+        }
+        let project = project_metadata(&dir)?;
+        active.insert(dir.clone());
+        pending.push(Visit::Leave(dir.clone()));
+        for member in &project.workspace.projects {
+            let path = dir.join(member);
+            let child = path.canonicalize().map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("workspace member {}: {e}", path.display()),
+                )
+            })?;
+            pending.push(Visit::Enter(child));
+        }
+        projects.insert(dir, project);
     }
-    projects.insert(root.to_owned(), project);
     Ok(projects)
 }
 

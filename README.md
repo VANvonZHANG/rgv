@@ -67,7 +67,7 @@ If the root project lists `projects = ["LocalPkg", "App", "Analysis"]` under `[w
 
 A member can use a `[sources]` path to another workspace package if the name, UUID and directory match the lock. Use Julia Pkg to resolve changes to workspace dependencies before the next locked restore.
 
-You can also select a member. RGV follows the parent that lists the member and restores the entire shared lock. Julia runs with the selected member active. Unlisted subdirectories keep their own environments.
+You can also select a member. For nested workspaces, RGV follows each parent that explicitly lists the current project. It restores the entire shared lock from the outermost workspace. Each member path is relative to the project that declares it. Julia runs with the selected member active. Unlisted subdirectories keep their own environments.
 
 ```bash
 rgv --project App sync --locked --offline

@@ -45,12 +45,18 @@ struct Workspace {
 }
 
 pub(super) fn workspace_root(dir: &Path) -> io::Result<&Path> {
+    #[derive(Default, Deserialize)]
+    struct Membership {
+        #[serde(default)]
+        projects: Vec<PathBuf>,
+    }
     #[derive(Deserialize)]
     struct Parent {
         #[serde(default)]
-        workspace: Workspace,
+        workspace: Membership,
     }
     let home = env::home_dir().filter(|h| dir.starts_with(h));
+    let mut root = dir;
     for parent in dir.ancestors().skip(1) {
         if home.as_ref().is_some_and(|h| !parent.starts_with(h)) {
             break;
@@ -60,13 +66,13 @@ pub(super) fn workspace_root(dir: &Path) -> io::Result<&Path> {
             if p.workspace
                 .projects
                 .iter()
-                .any(|member| parent.join(member).canonicalize().is_ok_and(|p| p == dir))
+                .any(|member| parent.join(member).canonicalize().is_ok_and(|p| p == root))
             {
-                return Ok(parent);
+                root = parent;
             }
         }
     }
-    Ok(dir)
+    Ok(root)
 }
 
 fn manifest_file(dir: &Path, version: &Release, explicit: Option<&Path>) -> Option<PathBuf> {
