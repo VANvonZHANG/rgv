@@ -95,6 +95,11 @@ def run_checks(base):
     update = preview("--update", "CoreLib")
     assert f'~ CoreLib [{IDS["CoreLib"]}] 1.0.0 -> 2.0.0' in update, update
 
+    original = manifest.read_text()
+    manifest.write_text(original + 'path = "../CoreLib"\n')
+    assert "unsupported path" in preview(succeeds=False)
+    manifest.write_text(original)
+
     project_with("Writer")
     changed = preview()
     assert f'~ CoreLib [{IDS["CoreLib"]}] 1.0.0 -> 2.0.0' in changed, changed

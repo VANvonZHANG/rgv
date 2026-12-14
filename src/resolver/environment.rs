@@ -171,6 +171,12 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
     let mut locked = Vec::new();
     for (name, group) in entries {
         for e in group {
+            if e.path.is_some() {
+                return Err(io::Error::other(format!(
+                    "{name} ({}) uses an unsupported path for dependency previews",
+                    e.uuid
+                )));
+            }
             let uuid = e.uuid.to_string();
             if let Some(v) = &e.version {
                 let version = Release::parse(v)?.to_string();
@@ -193,9 +199,9 @@ fn validate_entries(entries: &Entries) -> io::Result<()> {
     let mut seen = HashSet::new();
     for (name, group) in entries {
         for e in group {
-            if e.path.is_some() || e.url.is_some() || e.rev.is_some() || e.pinned {
+            if e.url.is_some() || e.rev.is_some() || e.pinned {
                 return Err(io::Error::other(format!(
-                    "{name} ({}) uses an unsupported path, Git source or pin",
+                    "{name} ({}) uses an unsupported Git source or pin",
                     e.uuid
                 )));
             }
