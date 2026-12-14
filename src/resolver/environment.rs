@@ -221,7 +221,12 @@ fn validate_entries(entries: &Entries) -> io::Result<()> {
             }
             for (links, weak) in [(&e.deps, false), (&e.weakdeps, true)] {
                 if let Some(links) = links {
-                    check_links(links, weak, entries)?;
+                    check_links(links, weak, entries).map_err(|err| match &e.path {
+                        Some(path) => {
+                            io::Error::other(format!("{name} ({}) at path {path:?}: {err}", e.uuid))
+                        }
+                        None => err,
+                    })?;
                 }
             }
         }

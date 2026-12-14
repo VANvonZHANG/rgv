@@ -70,7 +70,7 @@ If a Manifest entry points to a sibling package with `path = "../LocalPkg"`, mov
 "$rgv" --project "$project" run "$project/main.jl"
 ```
 
-After editing the package source, repeat the run command. This first step supports local packages without dependencies. Dependency previews still reject path entries.
+After editing the package source, repeat the run command. RGV restores registered dependencies and supported Artifacts as usual. If the local package changes its required or weak dependency names or UUIDs, refresh the Manifest with Julia Pkg before restoring again. Both locked commands report a mismatch before downloading or installing packages. Dependency previews still reject path entries.
 
 ### Restore without network access
 

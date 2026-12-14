@@ -5,7 +5,8 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from locked import COMMANDS, RGV, julia_binary, mirror_server, restore, restore_env
+from locked import (COMMANDS, FIXTURE, OBJECTS, RGV, julia_binary, mirror_server,
+                    restore, restore_env)
 
 
 UUID = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
@@ -91,6 +92,56 @@ def check_invalid(root, env, requests):
             assert not requests and not any(depot.iterdir())
 
 
+def check_dependencies(root, env, julia, requests):
+    app, package = relocate(root / "mixed")
+    source = package / "src/LocalPkg.jl"
+    source.write_text("""module LocalPkg
+using Zstd_jll
+value() = ccall((:ZSTD_versionNumber, Zstd_jll.libzstd), Cuint, ())
+end
+""")
+    zstd = "3161d3a3-bdf6-5164-811a-617609db77b4"
+    deps = f'[deps]\nZstd_jll = "{zstd}"\n'
+    optional_id = "ef645360-f231-41bb-950d-087527f10327"
+    optional = f'[weakdeps]\nOptional = "{optional_id}"\n'
+    metadata = package / "Project.toml"
+    lock = app / "Manifest-v1.12.toml"
+    registered = (FIXTURE / "Manifest.toml").read_text()
+    registered = registered[registered.index("[[deps."):]
+    header = MANIFEST + f'weakdeps = {{ Optional = "{optional_id}" }}\n'
+    lock.write_text(header + 'deps = ["Zstd_jll"]\n' + registered)
+
+    # Even online, drift must fail before fetching the first registered tree.
+    invalid = root / "drift"
+    for detail, changed in [
+        ("Optional", deps),
+        ("Zstd_jll", optional),
+        ("Zstd_jll", deps.replace(zstd, "00000000-0000-0000-0000-000000000001") + optional),
+        ("Libdl", deps + 'Libdl = "8f399da3-3557-5675-b5ff-fb832c97cbdb"\n' + optional),
+    ]:
+        metadata.write_text(PACKAGE + changed)
+        for command in COMMANDS:
+            error = restore(command, app, invalid, env, succeeds=False)
+            assert all(s in error for s in ("LocalPkg", "../LocalPkg", detail)), error
+            assert not requests and not any(invalid.iterdir())
+            assert not Path(env["RGV_CACHE_DIR"]).exists()
+            assert metadata.read_text() == PACKAGE + changed
+
+    metadata.write_text(PACKAGE + deps + optional)
+    restore("sync", app, root / "online", env)
+    assert sorted(requests) == sorted(OBJECTS), requests
+    requests.clear()
+    for command in COMMANDS:
+        if command == "instantiate":
+            lock.write_text(header + f'deps = {{ Zstd_jll = "{zstd}" }}\n' + registered)
+        depot = root / "offline" / command
+        restore(command, app, depot, env, "--offline")
+        assert not (depot / "packages/LocalPkg").exists()
+        assert run_local(app, source, depot, julia, env) == "10507"
+        assert metadata.read_text() == PACKAGE + deps + optional
+    assert not requests, requests
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirror", type=Path)
@@ -101,3 +152,4 @@ if __name__ == "__main__":
         env = restore_env(root, url, julia)
         check_relocation(root, env, julia, requests)
         check_invalid(root, env, requests)
+        check_dependencies(root, env, julia, requests)

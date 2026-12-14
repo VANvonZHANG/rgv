@@ -1,6 +1,6 @@
 use super::{
-    Builtin, Entries, ManifestEntry, ProjectFile, Release, manifest_file, read_project, read_toml,
-    validate_entries,
+    Builtin, Entries, Links, ManifestEntry, ProjectFile, Release, manifest_file, read_project,
+    read_toml, validate_entries,
 };
 use compat::VersionSpec;
 use gix_hash::ObjectId;
@@ -102,16 +102,86 @@ impl LockedProject {
         for (name, group) in &self.lock.deps {
             for entry in group {
                 if let Some(path) = &entry.path {
-                    entry
-                        .check_local(name, path, self.manifest.parent().unwrap(), series)
-                        .map_err(|e| {
-                            io::Error::other(format!(
-                                "{name} ({}) at path {path:?}: {e}",
-                                entry.uuid
-                            ))
-                        })?;
+                    self.check_local(name, entry, path, series).map_err(|e| {
+                        io::Error::other(format!("{name} ({}) at path {path:?}: {e}", entry.uuid))
+                    })?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn check_local(
+        &self,
+        name: &str,
+        entry: &ManifestEntry,
+        path: &str,
+        series: &Release,
+    ) -> io::Result<()> {
+        if path.is_empty() || Path::new(path).is_absolute() {
+            return Err(io::Error::other("expected a nonempty relative path"));
+        }
+        if entry.tree.is_some() || entry.subdir.is_some() {
+            return Err(io::Error::other(
+                "path conflicts with git-tree-sha1 or repo-subdir",
+            ));
+        }
+        let root = self.manifest.parent().unwrap().join(path);
+        if !root.is_dir() {
+            return Err(io::Error::other("missing local package directory"));
+        }
+        let local = read_project(&root.canonicalize()?, series)?;
+        if local.name.as_deref() != Some(name) {
+            return Err(io::Error::other(format!(
+                "package name mismatch: found {}",
+                local.name.as_deref().unwrap_or("<missing>")
+            )));
+        }
+        if local.uuid != Some(entry.uuid) {
+            return Err(io::Error::other(format!(
+                "package UUID mismatch: found {}",
+                local
+                    .uuid
+                    .map_or_else(|| "<missing>".into(), |id| id.to_string())
+            )));
+        }
+        self.check_local_deps("deps", local.deps, entry.deps.as_ref())?;
+        self.check_local_deps("weakdeps", local.weakdeps, entry.weakdeps.as_ref())
+    }
+
+    fn check_local_deps(
+        &self,
+        table: &str,
+        mut declared: BTreeMap<String, Uuid>,
+        links: Option<&Links>,
+    ) -> io::Result<()> {
+        let mut check = |name: &str, locked: Uuid| match declared.remove(name) {
+            Some(id) if id == locked => Ok(()),
+            Some(id) => Err(io::Error::other(format!(
+                "[{table}] {name} UUID mismatch: project has {id}, Manifest has {locked}"
+            ))),
+            None => Err(io::Error::other(format!(
+                "locked dependency {name} is missing from the local project's [{table}]"
+            ))),
+        };
+        match links {
+            Some(Links::Ids(ids)) => {
+                for (name, id) in ids {
+                    check(name, *id)?;
+                }
+            }
+            Some(Links::Names(names)) => {
+                // validate_entries has already checked that each name resolves uniquely.
+                for name in names {
+                    check(name, self.lock.deps[name][0].uuid)?;
+                }
+            }
+            None => {}
+        }
+        if let Some((name, id)) = declared.first_key_value() {
+            return Err(io::Error::other(format!(
+                "[{table}] {name}={id} is missing from the locked dependencies"
+            )));
         }
         Ok(())
     }
@@ -207,52 +277,6 @@ impl Manifest {
 }
 
 impl ManifestEntry {
-    fn check_local(
-        &self,
-        name: &str,
-        path: &str,
-        manifest_dir: &Path,
-        series: &Release,
-    ) -> io::Result<()> {
-        if path.is_empty() || Path::new(path).is_absolute() {
-            return Err(io::Error::other("expected a nonempty relative path"));
-        }
-        if self.tree.is_some() || self.subdir.is_some() {
-            return Err(io::Error::other(
-                "path conflicts with git-tree-sha1 or repo-subdir",
-            ));
-        }
-        let root = manifest_dir.join(path);
-        if !root.is_dir() {
-            return Err(io::Error::other("missing local package directory"));
-        }
-        let local = read_project(&root.canonicalize()?, series)?;
-        if local.name.as_deref() != Some(name) {
-            return Err(io::Error::other(format!(
-                "package name mismatch: found {}",
-                local.name.as_deref().unwrap_or("<missing>")
-            )));
-        }
-        if local.uuid != Some(self.uuid) {
-            return Err(io::Error::other(format!(
-                "package UUID mismatch: found {}",
-                local
-                    .uuid
-                    .map_or_else(|| "<missing>".into(), |id| id.to_string())
-            )));
-        }
-        if !local.deps.is_empty()
-            || !local.weakdeps.is_empty()
-            || self.deps.is_some()
-            || self.weakdeps.is_some()
-        {
-            return Err(io::Error::other(
-                "local packages with dependencies are unsupported",
-            ));
-        }
-        Ok(())
-    }
-
     fn into_source(
         self,
         name: &str,
