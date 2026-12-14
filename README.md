@@ -18,7 +18,7 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For dependency previews, use Julia 1.10 or later. Native locked restores require Julia 1.12 on Linux x86-64 with glibc. Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For dependency previews, use Julia 1.10 or later. Native locked restores require Julia 1.12 on Linux with glibc (x86-64 or ARM64). Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
 
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
@@ -57,7 +57,7 @@ Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV ch
   --reuse-depot /path/to/prepared-depot run "$project/example.jl"
 ```
 
-The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.12.7 on Linux x86-64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths, build scripts, and Artifact overrides. A native error stops the command.
+The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths, build scripts, and Artifact overrides. A native error stops the command.
 
 For static Artifacts, RGV first checks the CPU architecture, operating system, and libc. If a candidate also specifies ABI or extended tags, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
 

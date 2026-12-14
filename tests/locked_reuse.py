@@ -7,8 +7,8 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 
-from locked import (COMMANDS, OBJECTS, RGV, copy_project, inputs, julia_binary,
-                    mirror_server, restore, restore_env)
+from locked import (COMMANDS, OBJECTS, RGV, ZSTD_TREE, copy_project, inputs, julia_binary,
+                    mirror_server, restore, restore_env, smoke)
 
 
 def tree_hashes(julia, paths):
@@ -39,12 +39,11 @@ def check_offline(root, env, julia, requests):
         restore(command, moved, fresh, env, "--offline", "--cache-dir", cache)
         installs.append((moved, fresh))
     assert not Path(env["RGV_CACHE_DIR"]).exists()
-    artifact, = [Path(p).name for p in OBJECTS if p.startswith("/artifact/")]
-    shutil.rmtree(cache / "trees" / artifact)
+    shutil.rmtree(cache / "trees" / ZSTD_TREE)
     for command in COMMANDS:
         error = restore(command, moved, root / f"missing-{command}", env,
                         "--offline", "--cache-dir", cache, succeeds=False)
-        assert "Zstd" in error and artifact in error, error
+        assert "Zstd" in error and ZSTD_TREE in error, error
     assert not requests, requests
     shutil.rmtree(cache)
     expected = sorted(Path(p).name for p in OBJECTS)
@@ -52,8 +51,8 @@ def check_offline(root, env, julia, requests):
         trees = [p for pattern in ("packages/*/*", "artifacts/*")
                  for p in depot.glob(pattern) if p.is_dir()]
         assert sorted(tree_hashes(julia, trees)) == expected, depot
-        subprocess.run([RGV, "--julia", julia, "--project", project, "--depot", depot,
-                        "run", project / "smoke.jl"], env=env, check=True, timeout=120)
+        smoke(project, depot, env, julia)
+    assert not requests, requests
     return online
 
 

@@ -16,7 +16,11 @@ use pubgrub::{
 mod compat;
 mod environment;
 mod fetch;
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
 mod install;
 mod provision;
 mod registry;
@@ -409,7 +413,11 @@ fn enabled(variable: &str) -> bool {
     })
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
 pub fn restore(
     cli: &crate::Cli,
     directory: &Path,
@@ -455,14 +463,18 @@ pub fn restore(
     Ok(())
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+)))]
 pub fn restore(
     _: &crate::Cli,
     _: &Path,
     _: Option<&OsStr>,
     _: &crate::Restore,
 ) -> anyhow::Result<()> {
-    anyhow::bail!("native restore requires Linux x86-64 with glibc")
+    anyhow::bail!("native restore requires Linux x86-64 or ARM64 with glibc")
 }
 
 pub fn run(

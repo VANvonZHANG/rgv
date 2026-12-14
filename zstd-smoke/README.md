@@ -1,15 +1,16 @@
 # Zstd locked-install reference
 
-This fixture records how Julia 1.12.7 Pkg restores Zstd_jll 1.5.7+1 on
-x86-64 Linux with glibc. A native installer can use the same Project,
-Manifest and smoke script to compare the wrapper, loaded library and output.
+CI restores Zstd_jll 1.5.7+1 on Linux x86-64 and ARM64 with glibc.
+Both runners use the same Project and Manifest with an external Julia
+1.12.7. Each runner compares the static Zstd binding with Julia's selection
+and runs the native library and executable from that Artifact.
 
 ## Replay
 
-From the repository root on x86-64 Linux with glibc, use Python 3, Bash,
+From the repository root on either target, use Python 3, Bash,
 curl, GNU sha256sum and the official Julia 1.12.7 binary. The preparation
 step downloads the pinned General registry, three package archives and the
-Zstd Artifact. Pass an empty directory for the mirror.
+Zstd Artifact for your host. Pass an empty directory for the mirror.
 
 ```sh
 mirror=$(mktemp -d)
@@ -25,19 +26,24 @@ mirror to repeat the test with a new empty depot.
 
 ## Check the Rust installer
 
-Use the same mirror on Linux x86-64 with glibc. Run both strict CLI commands
-and check the installation with `rgv run`.
+Run `sync --locked` and `instantiate --locked` against the prepared mirror.
+Check each installation in a fresh Julia process with `rgv run`.
 
 ```sh
 cargo build --locked
 JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked.py "$mirror"
 ```
 
-The CLI checks use a fresh depot and cache per command. They check the
-requested objects, selected Manifest, input bytes and Julia invocations.
-To check offline rebuilds and sharing, run the next check. It creates a
-second wrapper tree locally and checks that changing one project's lock
-leaves the other project's load path intact.
+Each command starts with an empty depot and cache. The mirror must receive
+exactly three package requests and one request for the host's Zstd Artifact.
+The checks compare the Project and Manifest bytes before and after each
+restore and smoke test.
+
+The next check removes the downloaded archives. Both commands restore
+offline from verified trees into fresh depots and repeat the smoke test
+without contacting the mirror. The check also creates a second wrapper tree
+locally and verifies that changing one project's lock leaves the other
+project's load path intact.
 
 ```sh
 JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked_reuse.py "$mirror"
@@ -89,12 +95,14 @@ library and pass the same byte comparison as the reference run.
 - General registry tree `bb9b0b8800af554b5120a967a38e0f1afe32f7ca`.
 - Manifest SHA-256 `0c22dae844e8390aa34a9676d9b253fe1d08a92c37a4e5b2be990d3f882f7335`.
 - Wrapper path relative to the depot: `packages/Zstd_jll/YX1LN/src/Zstd_jll.jl`.
-- Loaded library relative to the depot: `artifacts/4db1e58d71ac6bbb35ecc832033264c630d5d3b3/lib/libzstd.so.1.5.7`.
+- Library and executable relative to the selected Artifact: `lib/libzstd.so.1.5.7` and `bin/zstd`.
 - The library returns `10507`. The packaged executable restores all 256 input byte values.
 
 [Manifest.toml](Manifest.toml) records package names, versions, UUIDs and source
-trees. [objects.sha256](objects.sha256) records the package-server paths and
-SHA-256 of each served archive. Standard libraries come with the Julia build.
+trees. [objects.sha256](objects.sha256) pins the shared registry and package
+archives. The [x86-64](x86_64-linux-gnu.sha256) and [ARM64](aarch64-linux-gnu.sha256)
+files each pin the SHA-256 of the package-server archive and the expected
+Git tree in its `artifact/<tree>` path. Standard libraries come with Julia.
 
 ## Regenerate the Manifest
 
