@@ -78,18 +78,23 @@ def second_version(root, shared, julia, mirror, project):
 def check_shared(root, shared, env, julia, mirror, requests):
     probe = root / "loaded.jl"
     probe.write_text("""using Libdl, Zstd_jll
+@assert DEPOT_PATH[2:3] == ARGS[1:2]
+@assert ARGS[3:end] == ["--reuse-depot", "script-argument"]
 println(realpath(pathof(Zstd_jll)))
 println(realpath(Libdl.dlpath(Zstd_jll.libzstd_handle)))
 println(pkgversion(Zstd_jll))
 """)
     reuse = ["--reuse-depot", shared]
+    empty = root / "empty"
+    empty.mkdir()
     missing = subprocess.run([RGV, "--project", root / "original", "sync", "--locked", *reuse],
                              env=env, capture_output=True, text=True, timeout=30)
     assert missing.returncode == 2 and "--depot" in missing.stderr, missing.stderr
 
     def loaded(project, depot):
         result = subprocess.check_output([RGV, "--julia", julia, "--project", project,
-                                          "--depot", depot, *reuse, "run", probe],
+                                          "--depot", depot, *reuse, "run", "--reuse-depot", empty,
+                                          probe, shared, empty, "--reuse-depot", "script-argument"],
                                          env=env, text=True, timeout=120)
         wrapper, library, version = result.splitlines()
         print(project, wrapper, library, version)
@@ -99,7 +104,7 @@ println(pkgversion(Zstd_jll))
     second = root / "b", root / "depot-b"
     for command, (project, depot) in zip(COMMANDS, (first, second)):
         copy_project(project)
-        restore(command, project, depot, env, *reuse)
+        restore(command, project, depot, env, "--reuse-depot", empty, global_args=reuse)
         assert not (depot / "packages").exists() and not (depot / "artifacts").exists()
         assert not any(p.is_symlink() for p in project.iterdir())
     before = inputs(first[0])
