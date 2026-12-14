@@ -57,9 +57,19 @@ Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV ch
   --reuse-depot /path/to/prepared-depot run "$project/example.jl"
 ```
 
-The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.12.7 on Linux x86-64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as Git dependencies, absolute package paths, build scripts, and Artifact overrides. A native error stops the command.
+The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.12.7 on Linux x86-64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths, build scripts, and Artifact overrides. A native error stops the command.
 
 To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
+
+### Restore a package from Git
+
+If your Manifest records a Git repository, both locked commands restore the exact package tree identified by `git-tree-sha1`. A later commit on the recorded branch does not change the package you run. If the locked tree is unavailable, the command reports the package and tree hash.
+
+RGV accepts public HTTPS repositories, local Git paths and local `file://` URLs. Relative repository paths start at the selected Manifest's directory. On a cache miss, install Git on your `PATH`. RGV clones the repository history into a temporary directory and verifies the package files before it installs them. It skips user Git configuration and credential prompts. SSH, private authentication, submodules and Git dependencies in `resolve` remain unsupported.
+
+For a package in a repository subdirectory, Julia records the directory in `repo-subdir` and the package tree in `git-tree-sha1`. When RGV fetches the repository, it checks that the selected directory contained that tree in the available history. It installs only the package directory.
+
+Once you have restored the project, you can reuse a verified source tree from the cache or a shared depot with `--offline`. Neither case requires Git or access to the original repository. If a tree fails verification, remove the damaged copy reported in the error and retry with a trusted source.
 
 ### Edit a local package in place
 

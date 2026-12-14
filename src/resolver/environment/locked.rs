@@ -30,8 +30,54 @@ pub(crate) struct LockedPackage {
 #[derive(Debug)]
 pub(crate) enum Source {
     Stdlib,
-    Local { root: PathBuf },
-    Registered { version: Release, tree: ObjectId },
+    Local {
+        root: PathBuf,
+    },
+    Tree {
+        version: Release,
+        tree: ObjectId,
+        origin: Origin,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum Origin {
+    Registered,
+    Git(GitSource),
+}
+
+#[derive(Debug)]
+pub(crate) struct GitSource {
+    pub repository: String,
+    pub subdir: Option<String>,
+}
+
+fn repository(raw: &str, manifest_dir: &Path) -> io::Result<String> {
+    let invalid = || io::Error::other("expected a local Git path or a public HTTPS repo-url");
+    if raw.trim().is_empty() || raw.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let path = if raw
+        .split_once(':')
+        .is_some_and(|(prefix, _)| !prefix.contains('/'))
+    {
+        let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(invalid());
+        }
+        match url.scheme() {
+            "https" if raw.starts_with("https://") && url.host().is_some() => return Ok(url.into()),
+            "file" if raw.starts_with("file://") => url.to_file_path().map_err(|_| invalid())?,
+            _ => return Err(invalid()),
+        }
+    } else {
+        manifest_dir.join(raw)
+    };
+    path.into_os_string().into_string().map_err(|_| invalid())
 }
 
 #[derive(Deserialize)]
@@ -121,10 +167,8 @@ impl LockedProject {
         if path.is_empty() || Path::new(path).is_absolute() {
             return Err(io::Error::other("expected a nonempty relative path"));
         }
-        if entry.tree.is_some() || entry.subdir.is_some() {
-            return Err(io::Error::other(
-                "path conflicts with git-tree-sha1 or repo-subdir",
-            ));
+        if entry.tree.is_some() {
+            return Err(io::Error::other("path conflicts with git-tree-sha1"));
         }
         let root = self.manifest.parent().unwrap().join(path);
         if !root.is_dir() {
@@ -284,12 +328,6 @@ impl ManifestEntry {
         spec: Option<&VersionSpec>,
         manifest_dir: &Path,
     ) -> io::Result<Source> {
-        if self.subdir.is_some() {
-            return Err(io::Error::other(format!(
-                "unsupported repo-subdir for {name} ({})",
-                self.uuid
-            )));
-        }
         let release = self
             .version
             .as_deref()
@@ -316,6 +354,7 @@ impl ManifestEntry {
         }
         if let Some(stdlib) = builtin {
             if stdlib.name != name
+                || self.url.is_some()
                 || self.tree.is_some()
                 || release
                     .as_ref()
@@ -339,7 +378,21 @@ impl ManifestEntry {
         let tree = self
             .tree
             .ok_or_else(|| io::Error::other(format!("missing git-tree-sha1 for {name}")))?;
-        Ok(Source::Registered {
+        let origin = match self.url {
+            Some(url) => {
+                if self.rev.as_deref().is_some_and(|rev| rev.trim().is_empty()) {
+                    return Err(io::Error::other(format!("empty repo-rev for {name}")));
+                }
+                Origin::Git(GitSource {
+                    subdir: self.subdir,
+                    repository: repository(&url, manifest_dir)
+                        .map_err(|e| io::Error::other(format!("{name}: {e}")))?,
+                })
+            }
+            None => Origin::Registered,
+        };
+        Ok(Source::Tree {
+            origin,
             version,
             tree: tree.parse().map_err(io::Error::other)?,
         })
