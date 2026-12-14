@@ -58,6 +58,21 @@ each direct archive against its own SHA-256. The package server may
 recompress the same tree, so only the extracted Git tree hash applies
 there. A failed integrity check stops the restore.
 
+## Check recovery after a failed restore
+
+Run the CLI checks against the prepared mirror. The test changes a source
+file's executable bit, an Artifact symlink and a direct download's archive
+digest in a temporary copy. It then interrupts a transfer and starts both
+commands against the same depot. Only one retry should fetch the Artifact.
+
+```sh
+JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked_recovery.py "$mirror"
+```
+
+The test uses a cache on `/dev/shm` when available and reports whether the
+cache and depot use separate filesystems. Julia must load the restored
+library and pass the same byte comparison as the reference run.
+
 ## Reference inputs and observations
 
 - Julia 1.12.7, build commit `6d172b025e4befc4d274d9fbc9339917a8a86b65`.
