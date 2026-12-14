@@ -444,10 +444,12 @@ pub fn restore(
         matches!(server.scheme(), "https" | "http"),
         "JULIA_PKG_SERVER must use HTTP or HTTPS"
     );
+    let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let target = install::Target {
         arch: env::consts::ARCH,
         os: env::consts::OS,
         libc: "glibc",
+        tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
     };
     install::restore(&lock, &runtime.depots, &cache, &server, offline, target)?;
     Ok(())

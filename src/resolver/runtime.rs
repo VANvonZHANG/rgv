@@ -232,6 +232,44 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
+    pub(super) fn platform_tags(
+        &self,
+    ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+        use anyhow::{Context, ensure};
+
+        let output = std::process::Command::new(&self.binary)
+            .env("JULIA_LOAD_PATH", "@stdlib")
+            .args([
+                "--startup-file=no",
+                "--history-file=no",
+                "--compiled-modules=existing",
+                "-e",
+                "using TOML, Base.BinaryPlatforms; TOML.print(tags(HostPlatform()))",
+            ])
+            .output()
+            .with_context(|| format!("query platform tags from {}", self.binary.display()))?;
+        ensure!(
+            output.status.success(),
+            "Julia platform query failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        let tags: std::collections::BTreeMap<String, String> =
+            toml::from_str(std::str::from_utf8(&output.stdout)?)
+                .context("parse Julia platform tags")?;
+        for (key, expected) in [
+            ("arch", env::consts::ARCH),
+            ("os", env::consts::OS),
+            ("libc", "glibc"),
+        ] {
+            ensure!(
+                tags.get(key).is_some_and(|value| value == expected),
+                "expected {key}={expected} in Julia platform tags {tags:?}"
+            );
+        }
+        Ok(tags)
+    }
+
     pub fn read(
         project: &Path,
         command: &OsStr,
