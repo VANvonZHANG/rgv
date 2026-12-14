@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import tomllib
@@ -23,7 +24,7 @@ def lock_package(root, julia):
         'name = "Empty"\nuuid = "8acbc44c-5c6a-48a0-875d-150584aa806e"\n[packages]\n'
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(JULIA_DEPOT_PATH=str(depot), JULIA_PKG_SERVER="", JULIA_PKG_OFFLINE="true",
+    env.update(JULIA_DEPOT_PATH=str(depot) + os.pathsep, JULIA_PKG_SERVER="", JULIA_PKG_OFFLINE="true",
                JULIA_PKG_PRECOMPILE_AUTO="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
     def git(*args):
@@ -56,6 +57,60 @@ def check_value(project, depot, env, julia, *extra):
     assert value.strip() == "42", value
 
 
+def check_recovery(root, project, env, julia, tree):
+    manifest = project / "Manifest.toml"
+    original = manifest.read_text()
+    missing = "a" * 40
+    manifest.write_text(original.replace(tree, missing))
+    depot = root / "retry"
+    trees = root / "cache/trees"
+    error = restore("sync", project, depot, env, succeeds=False)
+    assert "GitPkg" in error and missing in error, error
+    assert not (trees / missing).exists()
+    manifest.write_text(original)
+
+    restore("sync", project, root / "online", env)
+    cached = trees / tree
+    (cached / "src/GitPkg.jl").write_text("corrupt")
+    error = restore("instantiate", project, depot, env, "--offline", succeeds=False)
+    assert "tree mismatch" in error and tree in error, error
+    assert not list(depot.glob("packages/GitPkg/*/Project.toml"))
+    shutil.rmtree(cached)
+    restore("sync", project, depot, env)
+    check_value(project, depot, env, julia)
+    installed, = depot.glob("packages/GitPkg/*/src/GitPkg.jl")
+    installed.write_text("corrupt")
+    error = restore("sync", project, depot, env, "--offline", succeeds=False)
+    assert "GitPkg" in error and "tree mismatch" in error and tree in error, error
+
+
+def check_reuse(root, project, repo, env, julia, tree):
+    empty = root / "empty-cache"
+    trap = root / "runtime/bin/git"
+    trap.write_text('#!/bin/sh\necho git >> "$0.log"\nexit 1\n')
+    trap.chmod(0o755)
+    error = restore("sync", project, root / "miss", env, "--offline", "--cache-dir", empty,
+                    succeeds=False)
+    assert "GitPkg" in error and "offline" in error and tree in error, error
+    repo.rename(root / "hidden")
+    for command in COMMANDS:
+        rebuilt = root / f"rebuilt-{command}"
+        restore(command, project, rebuilt, env, "--offline")
+        check_value(project, rebuilt, env, julia)
+
+    shared = root / "rebuilt-sync"
+    fresh = root / "fresh"
+    subprocess.run(["chmod", "-R", "a-w", shared], check=True)
+    try:
+        restore("sync", project, fresh, env, "--offline", "--cache-dir", empty,
+                "--reuse-depot", shared)
+        assert not (fresh / "packages").exists()
+        check_value(project, fresh, env, julia, "--reuse-depot", shared)
+    finally:
+        subprocess.run(["chmod", "-R", "u+w", shared], check=True)
+    assert not trap.with_suffix(".log").exists(), "offline restore invoked Git"
+
+
 def check_cold(root, project, env, julia):
     for command in COMMANDS:
         depot = root / command
@@ -73,4 +128,6 @@ if __name__ == "__main__":
         project, repo, tree = lock_package(root, julia)
         env = restore_env(root, url, julia)
         check_cold(root, project, env, julia)
+        check_recovery(root, project, env, julia, tree)
+        check_reuse(root, project, repo, env, julia, tree)
         assert not requests, requests
