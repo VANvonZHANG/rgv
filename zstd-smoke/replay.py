@@ -16,7 +16,8 @@ FIXTURE = Path(__file__).resolve().parent
 
 
 def replay(mirror, julia):
-    objects = [line.split()[1] for line in (FIXTURE / "objects.sha256").read_text().splitlines()]
+    inventories = [FIXTURE / "objects.sha256", FIXTURE / f"{os.uname().machine}-linux-gnu.sha256"]
+    objects = [line.split()[1] for file in inventories for line in file.read_text().splitlines()]
     requests = Counter()
 
     class Handler(SimpleHTTPRequestHandler):

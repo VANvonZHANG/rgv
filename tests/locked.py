@@ -18,8 +18,11 @@ FIXTURE = ROOT / "zstd-smoke"
 COMMANDS = ("sync", "instantiate")
 OBJECTS = [
     "/" + path for _, path in map(str.split, (FIXTURE / "objects.sha256").read_text().splitlines())
-    if path.startswith(("package/", "artifact/"))
+    if path.startswith("package/")
 ]
+_, artifact = (FIXTURE / f"{os.uname().machine}-linux-gnu.sha256").read_text().split()
+ZSTD_TREE = Path(artifact).name
+OBJECTS.append("/" + artifact)
 
 
 @contextmanager
@@ -114,8 +117,17 @@ def check_cold(root, command, env, julia, requests, versioned):
     assert sorted(requests) == sorted(OBJECTS), requests
     assert not (depot / "compiled").exists()
     assert not (depot / "registries").exists()
+    requests.clear()
+    smoke(project, depot, env, julia)
+    assert not requests, requests
+
+
+def smoke(project, depot, env, julia):
+    before = inputs(project)
     output = subprocess.check_output([RGV, "--project", project, "--depot", depot, "--julia", julia,
                                       "run", project / "smoke.jl"], env=env, text=True, timeout=120)
+    assert before == inputs(project), "rgv run changed the project"
+    assert f"Zstd tree: {ZSTD_TREE}" in output.splitlines(), output
     assert "Zstd version 10507; round trip matched all 256 bytes" in output, output
     print(output, end="", flush=True)
 

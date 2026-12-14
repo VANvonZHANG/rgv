@@ -31,16 +31,22 @@ fn restore_zstd_project() -> Result<()> {
     let cache_dir = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir())?;
     let cache = cache_dir.path().join("cache");
     let shared = root.join("shared");
+    let target = Target {
+        arch: env::consts::ARCH,
+        ..TARGET
+    };
     let roots = restore(
         &lock,
         std::slice::from_ref(&shared),
         &cache,
         &server.url,
         false,
-        TARGET,
+        target,
     )?;
+    let artifact = fs::read_to_string(format!("zstd-smoke/{}-linux-gnu.sha256", target.arch))?;
     let mut expected: Vec<_> = include_str!("../../../../zstd-smoke/objects.sha256")
         .lines()
+        .chain(artifact.lines())
         .filter_map(|line| line.split_once("  "))
         .filter(|(_, key)| key.starts_with("package/") || key.starts_with("artifact/"))
         .map(|(_, key)| format!("/{key}"))
@@ -51,18 +57,20 @@ fn restore_zstd_project() -> Result<()> {
     assert_eq!(requests, expected);
     assert_eq!(roots.len(), 3);
     let wrapper = shared.join("packages/Zstd_jll/YX1LN");
+    let glibc = artifacts::read(&wrapper, target)?;
+    assert_eq!(glibc.len(), 1);
     let musl = artifacts::read(
         &wrapper,
         Target {
             libc: "musl",
-            ..TARGET
+            ..target
         },
     )?;
     assert_eq!(musl.len(), 1);
     assert_eq!(musl[0].name, "Zstd");
     let unmatched = Target {
         arch: "s390x",
-        ..TARGET
+        ..target
     };
     assert!(artifacts::read(&wrapper, unmatched).is_err());
 
@@ -82,7 +90,7 @@ fn restore_zstd_project() -> Result<()> {
             .status()
     };
     assert!(chmod("a-w")?.success());
-    let reused = restore(&second, &depots, &unused, &server.url, false, TARGET);
+    let reused = restore(&second, &depots, &unused, &server.url, false, target);
     assert!(chmod("u+w")?.success());
     assert_eq!(reused?, roots);
     assert!(!fresh.exists() && !unused.exists());
@@ -94,7 +102,7 @@ fn restore_zstd_project() -> Result<()> {
         &cache,
         &server.url,
         true,
-        TARGET,
+        target,
     )?;
     assert_eq!(offline.len(), 3);
     assert_eq!(server.requests().len(), expected.len());
@@ -108,10 +116,9 @@ fn restore_zstd_project() -> Result<()> {
             .args(["--startup-file=no", "--compiled-modules=existing", "--project=.", "-e", r#"
                 include("smoke.jl")
                 using Artifacts, Base.BinaryPlatforms, TOML, Pkg
-                bindings = joinpath(source_dir, "Artifacts.toml")
                 zstd_hash(arch, libc) = artifact_hash("Zstd", bindings; platform=Platform(arch, "linux"; libc))
-                @assert string(zstd_hash("x86_64", "glibc")) == basename(artifact_dir)
-                @assert string(zstd_hash("x86_64", "musl")) == only(ARGS)
+                @assert string(tree) == ARGS[1]
+                @assert string(zstd_hash(string(Sys.ARCH), "musl")) == ARGS[2]
                 @assert isnothing(zstd_hash("s390x", "glibc"))
                 @assert bytes2hex(Pkg.GitTools.tree_hash(artifact_dir)) == basename(artifact_dir)
                 for (name, group) in TOML.parsefile("Manifest.toml")["deps"]
@@ -125,7 +132,7 @@ fn restore_zstd_project() -> Result<()> {
                     @assert bytes2hex(Pkg.GitTools.tree_hash(path)) == hash
                     @assert !ispath(joinpath(path, "conda-meta"))
                 end
-            "#]).arg(musl[0].tree.to_string()).status()?;
+            "#]).args([glibc[0].tree.to_string(), musl[0].tree.to_string()]).status()?;
         assert!(status.success());
         for file in inputs {
             assert_eq!(

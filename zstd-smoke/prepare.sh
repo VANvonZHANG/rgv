@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-inventory=$(dirname "$0")/objects.sha256
+fixture=$(dirname "$0")
+inventory=$(cat "$fixture/objects.sha256" "$fixture/$(uname -m)-linux-gnu.sha256")
 mkdir -p "${1:?usage: prepare.sh MIRROR_DIRECTORY}"
 while read -r digest path; do
     mkdir -p "$1/$(dirname "$path")"
@@ -9,5 +10,5 @@ while read -r digest path; do
     if [[ $path == registry/* ]]; then
         printf '/%s\n' "$path" > "$1/registries"
     fi
-done < "$inventory"
-(cd "$1" && sha256sum --check -) < "$inventory"
+done <<< "$inventory"
+(cd "$1" && sha256sum --check -) <<< "$inventory"
