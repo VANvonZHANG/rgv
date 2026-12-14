@@ -67,6 +67,8 @@ If your Manifest records a Git repository, both locked commands restore the exac
 
 RGV accepts public HTTPS repositories, local Git paths and local `file://` URLs. Relative repository paths start at the selected Manifest's directory. On a cache miss, install Git on your `PATH`. RGV clones the repository history into a temporary directory and verifies the package files before it installs them. It skips user Git configuration and credential prompts. SSH, private authentication, submodules and Git dependencies in `resolve` remain unsupported.
 
+For a package in a repository subdirectory, Julia records the directory in `repo-subdir` and the package tree in `git-tree-sha1`. When RGV fetches the repository, it checks that the selected directory contained that tree in the available history. It installs only the package directory.
+
 Once you have restored the project, you can reuse a verified source tree from the cache or a shared depot with `--offline`. Neither case requires Git or access to the original repository. If a tree fails verification, remove the damaged copy reported in the error and retry with a trusted source.
 
 ### Edit a local package in place

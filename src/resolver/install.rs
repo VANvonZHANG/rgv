@@ -1,4 +1,4 @@
-use super::environment::locked::{LockedEnvironment, Origin, Source};
+use super::environment::locked::{GitSource, LockedEnvironment, Origin, Source};
 use anyhow::{Context, Result, ensure};
 use artifacts::Download;
 pub(super) use artifacts::Target;
@@ -57,7 +57,7 @@ pub(super) fn restore(
                         server_url(server, &["package", &uuid.to_string(), &id.to_string()])?,
                         &[],
                     ),
-                    Origin::Git { repository } => Fetch::Git(repository),
+                    Origin::Git(source) => Fetch::Git(source),
                 };
                 store
                     .install(depots, &paths, id, fetch)
@@ -134,7 +134,7 @@ fn slug(uuid: Uuid, tree: ObjectId) -> String {
 
 enum Fetch<'a> {
     Archive(Url, &'a [Download]),
-    Git(&'a str),
+    Git(&'a GitSource),
 }
 
 struct TreeStore<'a> {
@@ -183,9 +183,9 @@ impl TreeStore<'_> {
 
         let stage = tempfile::tempdir_in(&trees)?;
         let tree = match source {
-            Fetch::Git(repository) => {
+            Fetch::Git(source) => {
                 ensure!(!self.offline, "Git tree {id} is unavailable offline");
-                git::materialize(repository, id, stage.path())?;
+                git::materialize(source, id, stage.path())?;
                 verify(stage.path(), id)?
             }
             Fetch::Archive(url, mirrors) => self.download(id, url, mirrors, stage.path())?,

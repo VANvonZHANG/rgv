@@ -1,17 +1,25 @@
+use super::GitSource;
 use anyhow::{Context, Result, ensure};
 use gix_hash::ObjectId;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::{Seek, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
 
-pub(super) fn materialize(repository: &str, tree: ObjectId, dest: &Path) -> Result<()> {
+pub(super) fn materialize(source: &GitSource, tree: ObjectId, dest: &Path) -> Result<()> {
+    let repository = &source.repository;
     let scratch = tempfile::tempdir().context("create temporary Git workspace")?;
     let protocol = if Path::new(repository).is_absolute() {
         "file"
     } else {
         "https"
     };
-    let git = |args: &[&str]| -> Result<Vec<u8>> {
+    let run = |args: &[&str], input: Stdio| -> Result<Vec<u8>> {
         let output = Command::new("git")
             .current_dir(scratch.path())
+            .stdin(input)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .envs(std::env::vars_os().filter(|(name, _)| {
@@ -34,6 +42,7 @@ pub(super) fn materialize(repository: &str, tree: ObjectId, dest: &Path) -> Resu
             .env("GIT_ALLOW_PROTOCOL", protocol)
             .args([
                 "--no-replace-objects",
+                "--literal-pathspecs",
                 "-c",
                 "http.followRedirects=false",
                 "-c",
@@ -52,6 +61,7 @@ pub(super) fn materialize(repository: &str, tree: ObjectId, dest: &Path) -> Resu
         );
         Ok(output.stdout)
     };
+    let git = |args: &[&str]| run(args, Stdio::null());
     git(&[
         "clone",
         "--template=",
@@ -63,12 +73,23 @@ pub(super) fn materialize(repository: &str, tree: ObjectId, dest: &Path) -> Resu
     ])?;
 
     let id = tree.to_string();
-    let roots = git(&["log", "--all", "--format=%T"])?;
+    let trees = if let Some(dir) = &source.subdir {
+        let roots = git(&["log", "--all", "--full-history", "--format=%T", "--", dir])?;
+        let mut queries = tempfile::tempfile()?;
+        for root in std::str::from_utf8(&roots)?.lines() {
+            writeln!(queries, "{root}:{dir}")?;
+        }
+        queries.rewind()?;
+        run(&["cat-file", "--batch-check=%(objectname)"], queries.into())?
+    } else {
+        git(&["log", "--all", "--format=%T"])?
+    };
     ensure!(
-        roots
+        trees
             .split(|&b| b == b'\n')
-            .any(|root| root == id.as_bytes()),
-        "locked Git tree {id} is absent from repository history"
+            .any(|entry| entry == id.as_bytes()),
+        "locked Git tree {id} is absent from repository history at {}",
+        source.subdir.as_deref().unwrap_or("the repository root")
     );
     ensure!(
         git(&["cat-file", "-t", &id])? == b"tree\n",

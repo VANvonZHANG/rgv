@@ -313,7 +313,7 @@ fn accepts_only_supported_git_sources_and_keeps_the_locked_tree() {
         let package =
             &lock.packages[&Uuid::parse_str("3161d3a3-bdf6-5164-811a-617609db77b4").unwrap()];
         let Source::Tree {
-            origin: Origin::Git { repository },
+            origin: Origin::Git(GitSource { repository, .. }),
             tree,
             ..
         } = &package.source

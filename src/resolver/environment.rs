@@ -106,7 +106,7 @@ struct ManifestEntry {
     #[serde(rename = "repo-rev")]
     rev: Option<String>,
     #[serde(rename = "repo-subdir")]
-    subdir: Option<serde::de::IgnoredAny>,
+    subdir: Option<String>,
     #[serde(default)]
     pinned: bool,
     #[serde(rename = "git-tree-sha1")]
@@ -214,6 +214,16 @@ fn validate_entries(entries: &Entries) -> io::Result<()> {
             if e.rev.is_some() && e.url.is_none() {
                 return Err(io::Error::other(format!(
                     "repo-rev without repo-url for {name}"
+                )));
+            }
+            if let Some(dir) = &e.subdir
+                && (e.url.is_none()
+                    || dir.chars().any(char::is_control)
+                    || dir.contains('\\')
+                    || dir.split('/').any(|c| matches!(c, "" | "." | "..")))
+            {
+                return Err(io::Error::other(format!(
+                    "invalid repo-subdir {dir:?} for {name}: expected a relative directory and repo-url"
                 )));
             }
             if e.url.is_some() && e.path.is_some() {

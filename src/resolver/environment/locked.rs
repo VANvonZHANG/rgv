@@ -43,7 +43,13 @@ pub(crate) enum Source {
 #[derive(Debug)]
 pub(crate) enum Origin {
     Registered,
-    Git { repository: String },
+    Git(GitSource),
+}
+
+#[derive(Debug)]
+pub(crate) struct GitSource {
+    pub repository: String,
+    pub subdir: Option<String>,
 }
 
 fn repository(raw: &str, manifest_dir: &Path) -> io::Result<String> {
@@ -158,10 +164,8 @@ impl LockedProject {
         if path.is_empty() || Path::new(path).is_absolute() {
             return Err(io::Error::other("expected a nonempty relative path"));
         }
-        if entry.tree.is_some() || entry.subdir.is_some() {
-            return Err(io::Error::other(
-                "path conflicts with git-tree-sha1 or repo-subdir",
-            ));
+        if entry.tree.is_some() {
+            return Err(io::Error::other("path conflicts with git-tree-sha1"));
         }
         let root = self.manifest.parent().unwrap().join(path);
         if !root.is_dir() {
@@ -321,12 +325,6 @@ impl ManifestEntry {
         spec: Option<&VersionSpec>,
         manifest_dir: &Path,
     ) -> io::Result<Source> {
-        if self.subdir.is_some() {
-            return Err(io::Error::other(format!(
-                "unsupported repo-subdir for {name} ({})",
-                self.uuid
-            )));
-        }
         let release = self
             .version
             .as_deref()
@@ -382,10 +380,11 @@ impl ManifestEntry {
                 if self.rev.as_deref().is_some_and(|rev| rev.trim().is_empty()) {
                     return Err(io::Error::other(format!("empty repo-rev for {name}")));
                 }
-                Origin::Git {
+                Origin::Git(GitSource {
+                    subdir: self.subdir,
                     repository: repository(&url, manifest_dir)
                         .map_err(|e| io::Error::other(format!("{name}: {e}")))?,
-                }
+                })
             }
             None => Origin::Registered,
         };

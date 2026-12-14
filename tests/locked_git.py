@@ -11,11 +11,17 @@ import tomllib
 from locked import COMMANDS, RGV, julia_binary, mirror_server, restore, restore_env
 
 
-def lock_package(root, julia):
+def lock_package(root, julia, subdir=""):
     repo, project, depot = root / "git source", root / "app", root / "pkg-depot"
     project.mkdir(parents=True)
-    (repo / "src").mkdir(parents=True)
-    (repo / "Project.toml").write_text(
+    package = repo / subdir
+    (package / "src").mkdir(parents=True)
+    if subdir:
+        (repo / "README").write_text("outside the package")
+        sibling = package.with_name("Sibling")
+        sibling.mkdir()
+        (sibling / "Project.toml").write_text('name = "Sibling"\n')
+    (package / "Project.toml").write_text(
         'name = "GitPkg"\nuuid = "95dabf7f-107e-4122-a3c0-105f21820199"\nversion = "0.1.0"\n'
     )
     registry = depot / "registries/Empty"
@@ -32,7 +38,7 @@ def lock_package(root, julia):
                         *args], cwd=repo, env=env, check=True, timeout=30)
 
     def commit(value):
-        (repo / "src/GitPkg.jl").write_text(f"module GitPkg\nvalue() = {value}\nend\n")
+        (package / "src/GitPkg.jl").write_text(f"module GitPkg\nvalue() = {value}\nend\n")
         git("add", ".")
         git("commit", "-qm", str(value))
 
@@ -40,10 +46,12 @@ def lock_package(root, julia):
     commit(42)
     subprocess.run([
         julia, "--startup-file=no", "--compiled-modules=existing", "--compile=min", "-O0",
-        f"--project={project}", "-e", 'using Pkg; Pkg.add(url=ARGS[1], rev="main")', repo,
+        f"--project={project}", "-e",
+        'using Pkg; Pkg.add(url=ARGS[1], rev="main", subdir=isempty(ARGS[2]) ? nothing : ARGS[2])',
+        repo, subdir,
     ], env=env, check=True, timeout=120)
     entry, = tomllib.loads((project / "Manifest.toml").read_text())["deps"]["GitPkg"]
-    assert entry["repo-rev"] == "main", entry
+    assert entry["repo-rev"] == "main" and entry.get("repo-subdir", "") == subdir, entry
     commit(99)
     (project / "main.jl").write_text("using GitPkg\nprintln(GitPkg.value())\n")
     return project, repo, entry["git-tree-sha1"]
@@ -118,6 +126,23 @@ def check_cold(root, project, env, julia):
         check_value(project, depot, env, julia)
 
 
+def check_subdir(root, url, julia):
+    env = restore_env(root, url, julia)
+    subdir = "packages/GitPkg"
+    project, _, tree = lock_package(root, julia, subdir)
+    manifest = project / "Manifest.toml"
+    original = manifest.read_text()
+    depot = root / "invalid"
+    for path in ("../GitPkg", "/GitPkg", "packages/../GitPkg", "packages/Sibling", "packages/Missing"):
+        manifest.write_text(original.replace(subdir, path))
+        error = restore("sync", project, depot, env, succeeds=False)
+        assert "GitPkg" in error and ("subdir" in error or path in error), error
+        assert not list(depot.glob("packages/GitPkg/*/Project.toml"))
+        assert not (root / "cache/trees" / tree).exists()
+    manifest.write_text(original)
+    check_cold(root, project, env, julia)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirror", type=Path)
@@ -130,4 +155,5 @@ if __name__ == "__main__":
         check_cold(root, project, env, julia)
         check_recovery(root, project, env, julia, tree)
         check_reuse(root, project, repo, env, julia, tree)
+        check_subdir(root / "nested", url, julia)
         assert not requests, requests
