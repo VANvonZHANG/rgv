@@ -165,6 +165,9 @@ fn rejects_bad_entries_before_installation() {
         (tree, "", "git-tree-sha1"),
         (tree, "git-tree-sha1 = \"bad\"", "git-tree-sha1"),
         (tree, "path = \"../local\"", "Zstd_jll"),
+        (tree, "path = \"/absolute\"", "relative path"),
+        (tree, "path = \"\"", "relative path"),
+        (tree, &format!("{tree}\npath = \"../local\""), "conflicts"),
         (tree, "repo-url = \"https://example.invalid\"", "Zstd_jll"),
         (tree, "repo-subdir = \"src\"", "repo-subdir"),
         ("project_hash =", "# project_hash =", "project_hash"),
@@ -226,5 +229,67 @@ fn accepts_pkg_1_12_7_project_hashes() {
         let project = format!("{PROJECT}\n[compat]\nZstd_jll = \"{compat}\"\n");
         let manifest = MANIFEST.replace("d57cf672796e44e4713e262068ced4d0bc48b5b4", hash);
         check(&project, &manifest).unwrap();
+    }
+}
+
+#[test]
+fn checks_transitive_local_paths_against_the_same_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let app = dir.join("App");
+    let package = dir.join("LocalPkg");
+    let child = dir.join("Child");
+    for root in [&app, &package, &child] {
+        fs::create_dir(root).unwrap();
+    }
+    let parent_id = "4e79f4d0-96c0-4bde-82f3-84268f4b9369";
+    let child_id = "3161d3a3-bdf6-5164-811a-617609db77b4";
+    fs::write(
+        app.join("Project.toml"),
+        format!("[deps]\nLocalPkg = \"{parent_id}\""),
+    )
+    .unwrap();
+    fs::write(
+        package.join("Project.toml"),
+        format!("name = \"LocalPkg\"\nuuid = \"{parent_id}\"\n[deps]\nChild = \"{child_id}\""),
+    )
+    .unwrap();
+    fs::write(
+        child.join("Project.toml"),
+        format!("name = \"Child\"\nuuid = \"{child_id}\""),
+    )
+    .unwrap();
+    let lock = format!(
+        r#"
+julia_version = "1.12.7"
+manifest_format = "2.0"
+project_hash = "a96cf8ced79dcb011487dcbc99e8d4d9bc5bdd37"
+
+[[deps.LocalPkg]]
+uuid = "{parent_id}"
+path = "../LocalPkg"
+deps = ["Child"]
+
+[[deps.Child]]
+uuid = "{child_id}"
+path = "../Child"
+"#
+    );
+    let manifest = app.join(PLAIN);
+    fs::write(&manifest, &lock).unwrap();
+    let environment = read(&app)
+        .unwrap()
+        .validate(&Release::parse("1.12.7").unwrap(), &stdlibs())
+        .unwrap();
+    let Source::Local { root } = &environment.packages[&Uuid::parse_str(child_id).unwrap()].source
+    else {
+        panic!("expected a local child package");
+    };
+    assert_eq!(root.canonicalize().unwrap(), child.canonicalize().unwrap());
+
+    fs::write(&manifest, lock.replace("[[deps.Child]]", "[[deps.Other]]")).unwrap();
+    let message = read(&app).err().unwrap().to_string();
+    for detail in ["LocalPkg", "../LocalPkg", "Child"] {
+        assert!(message.contains(detail), "{message}");
     }
 }

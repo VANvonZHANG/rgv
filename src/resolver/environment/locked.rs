@@ -1,6 +1,6 @@
 use super::{
-    Builtin, Entries, ManifestEntry, ProjectFile, Release, manifest_file, read_project, read_toml,
-    validate_entries,
+    Builtin, Entries, Links, ManifestEntry, ProjectFile, Release, manifest_file, read_project,
+    read_toml, validate_entries,
 };
 use compat::VersionSpec;
 use gix_hash::ObjectId;
@@ -30,6 +30,7 @@ pub(crate) struct LockedPackage {
 #[derive(Debug)]
 pub(crate) enum Source {
     Stdlib,
+    Local { root: PathBuf },
     Registered { version: Release, tree: ObjectId },
 }
 
@@ -75,13 +76,13 @@ pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
         lock,
     };
     inputs
-        .check()
+        .check(&series)
         .map_err(|e| io::Error::other(format!("{}: {e}", inputs.manifest.display())))?;
     Ok(inputs)
 }
 
 impl LockedProject {
-    fn check(&self) -> io::Result<()> {
+    fn check(&self, series: &Release) -> io::Result<()> {
         if self.lock.manifest_format != "2.0" {
             return Err(io::Error::other(
                 "locked installs require manifest_format 2.0",
@@ -97,6 +98,90 @@ impl LockedProject {
             return Err(io::Error::other(
                 "stale project_hash, check the project's dependencies and [compat]",
             ));
+        }
+        for (name, group) in &self.lock.deps {
+            for entry in group {
+                if let Some(path) = &entry.path {
+                    self.check_local(name, entry, path, series).map_err(|e| {
+                        io::Error::other(format!("{name} ({}) at path {path:?}: {e}", entry.uuid))
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_local(
+        &self,
+        name: &str,
+        entry: &ManifestEntry,
+        path: &str,
+        series: &Release,
+    ) -> io::Result<()> {
+        if path.is_empty() || Path::new(path).is_absolute() {
+            return Err(io::Error::other("expected a nonempty relative path"));
+        }
+        if entry.tree.is_some() || entry.subdir.is_some() {
+            return Err(io::Error::other(
+                "path conflicts with git-tree-sha1 or repo-subdir",
+            ));
+        }
+        let root = self.manifest.parent().unwrap().join(path);
+        if !root.is_dir() {
+            return Err(io::Error::other("missing local package directory"));
+        }
+        let local = read_project(&root.canonicalize()?, series)?;
+        if local.name.as_deref() != Some(name) {
+            return Err(io::Error::other(format!(
+                "package name mismatch: found {}",
+                local.name.as_deref().unwrap_or("<missing>")
+            )));
+        }
+        if local.uuid != Some(entry.uuid) {
+            return Err(io::Error::other(format!(
+                "package UUID mismatch: found {}",
+                local
+                    .uuid
+                    .map_or_else(|| "<missing>".into(), |id| id.to_string())
+            )));
+        }
+        self.check_local_deps("deps", local.deps, entry.deps.as_ref())?;
+        self.check_local_deps("weakdeps", local.weakdeps, entry.weakdeps.as_ref())
+    }
+
+    fn check_local_deps(
+        &self,
+        table: &str,
+        mut declared: BTreeMap<String, Uuid>,
+        links: Option<&Links>,
+    ) -> io::Result<()> {
+        let mut check = |name: &str, locked: Uuid| match declared.remove(name) {
+            Some(id) if id == locked => Ok(()),
+            Some(id) => Err(io::Error::other(format!(
+                "[{table}] {name} UUID mismatch: project has {id}, Manifest has {locked}"
+            ))),
+            None => Err(io::Error::other(format!(
+                "locked dependency {name} is missing from the local project's [{table}]"
+            ))),
+        };
+        match links {
+            Some(Links::Ids(ids)) => {
+                for (name, id) in ids {
+                    check(name, *id)?;
+                }
+            }
+            Some(Links::Names(names)) => {
+                // validate_entries has already checked that each name resolves uniquely.
+                for name in names {
+                    check(name, self.lock.deps[name][0].uuid)?;
+                }
+            }
+            None => {}
+        }
+        if let Some((name, id)) = declared.first_key_value() {
+            return Err(io::Error::other(format!(
+                "[{table}] {name}={id} is missing from the locked dependencies"
+            )));
         }
         Ok(())
     }
@@ -123,7 +208,13 @@ impl LockedProject {
     ) -> io::Result<LockedEnvironment> {
         let packages = self
             .lock
-            .validate(&self.project, &self.specs, version, stdlibs)
+            .validate(
+                &self.project,
+                &self.specs,
+                version,
+                stdlibs,
+                self.manifest.parent().unwrap(),
+            )
             .map_err(|e| io::Error::other(format!("{}: {e}", self.manifest.display())))?;
         Ok(LockedEnvironment {
             manifest: self.manifest,
@@ -139,6 +230,7 @@ impl Manifest {
         specs: &BTreeMap<String, VersionSpec>,
         version: &Release,
         stdlibs: &HashMap<String, Builtin>,
+        manifest_dir: &Path,
     ) -> io::Result<BTreeMap<Uuid, LockedPackage>> {
         if !matches!(version.core, [1, 12, _])
             || Release::parse(&self.julia_version)?.core[..2] != version.core[..2]
@@ -162,7 +254,8 @@ impl Manifest {
                 } else {
                     None
                 };
-                let source = entry.into_source(&name, stdlibs.get(&uuid.to_string()), spec)?;
+                let source =
+                    entry.into_source(&name, stdlibs.get(&uuid.to_string()), spec, manifest_dir)?;
                 packages.insert(
                     uuid,
                     LockedPackage {
@@ -189,6 +282,7 @@ impl ManifestEntry {
         name: &str,
         builtin: Option<&Builtin>,
         spec: Option<&VersionSpec>,
+        manifest_dir: &Path,
     ) -> io::Result<Source> {
         if self.subdir.is_some() {
             return Err(io::Error::other(format!(
@@ -202,6 +296,24 @@ impl ManifestEntry {
             .map(Release::parse)
             .transpose()
             .map_err(|e| io::Error::other(format!("{name}: {e}")))?;
+        if let Some(path) = self.path {
+            if builtin.is_some() {
+                return Err(io::Error::other(format!(
+                    "{name}: path {path:?} conflicts with bundled standard library"
+                )));
+            }
+            if let Some(spec) = spec {
+                spec.check(
+                    name,
+                    release
+                        .as_ref()
+                        .ok_or_else(|| io::Error::other(format!("missing version for {name}")))?,
+                )?;
+            }
+            return Ok(Source::Local {
+                root: manifest_dir.join(path),
+            });
+        }
         if let Some(stdlib) = builtin {
             if stdlib.name != name
                 || self.tree.is_some()

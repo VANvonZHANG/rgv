@@ -38,20 +38,28 @@ pub(super) fn restore(
     let mut roots = BTreeMap::new();
     let mut bindings = Vec::new();
     for (&uuid, package) in &lock.packages {
-        let Source::Registered { version, tree } = &package.source else {
-            continue;
+        let root = match &package.source {
+            Source::Stdlib => continue,
+            Source::Local { root } => root.clone(),
+            Source::Registered { version, tree } => {
+                let id = *tree;
+                let parent = Path::new("packages").join(&package.name);
+                let slug = slug(uuid, id);
+                // Julia searches every depot for the current slug before trying the legacy four-character form.
+                let paths = [parent.join(&slug), parent.join(&slug[..4])];
+                let url = server_url(server, &["package", &uuid.to_string(), &id.to_string()])?;
+                store
+                    .install(depots, &paths, id, url, &[])
+                    .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?
+            }
         };
-        let id = *tree;
-        let parent = Path::new("packages").join(&package.name);
-        let slug = slug(uuid, id);
-        // Julia searches every depot for the current slug before trying the legacy four-character form.
-        let paths = [parent.join(&slug), parent.join(&slug[..4])];
-        let url = server_url(server, &["package", &uuid.to_string(), &id.to_string()])?;
-        let root = store
-            .install(depots, &paths, id, url, &[])
-            .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?;
-        let selected = artifacts::read(&root, target)
-            .with_context(|| format!("read Artifacts for {} {version} ({uuid})", package.name))?;
+        let selected = artifacts::read(&root, target).with_context(|| {
+            format!(
+                "read Artifacts for {} ({uuid}) at {}",
+                package.name,
+                root.display()
+            )
+        })?;
         for artifact in selected {
             bindings.push((&package.name, uuid, artifact));
         }

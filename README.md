@@ -57,9 +57,20 @@ Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV ch
   --reuse-depot /path/to/prepared-depot run "$project/example.jl"
 ```
 
-The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.12.7 on Linux x86-64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as Git or path dependencies, build scripts, and Artifact overrides. A native error stops the command.
+The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.12.7 on Linux x86-64 with glibc. RGV installs registered source trees and static, non-lazy Artifacts. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as Git dependencies, absolute package paths, build scripts, and Artifact overrides. A native error stops the command.
 
 To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
+
+### Edit a local package in place
+
+If a Manifest entry points to a sibling package with `path = "../LocalPkg"`, move the two directories together. Relative paths start at the directory containing the selected Manifest. Both locked commands check the local package name and UUID, then Julia loads the checkout directly. RGV skips downloads, depot copies and source caching for that package.
+
+```bash
+"$rgv" --project "$project" sync --locked --offline
+"$rgv" --project "$project" run "$project/main.jl"
+```
+
+After editing the package source, repeat the run command. RGV restores registered dependencies and supported Artifacts as usual. If the local package changes its required or weak dependency names or UUIDs, refresh the Manifest with Julia Pkg before restoring again. Both locked commands report a mismatch before downloading or installing packages. Dependency previews still reject path entries.
 
 ### Restore without network access
 
