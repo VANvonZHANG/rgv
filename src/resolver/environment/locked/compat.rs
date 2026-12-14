@@ -54,7 +54,27 @@ pub(super) struct VersionSpec(Vec<Range>);
 
 impl VersionSpec {
     pub(super) fn parse(spec: &str) -> io::Result<Self> {
-        let mut ranges: Vec<_> = clauses(spec)?.into_iter().map(Range::new).collect();
+        Ok(Self::normalize(
+            clauses(spec)?.into_iter().map(Range::new).collect(),
+        ))
+    }
+
+    pub(super) fn intersect(&mut self, other: &Self) {
+        let mut ranges = Vec::new();
+        for a in &self.0 {
+            for b in &other.0 {
+                let lo = (&a.lo).max(&b.lo);
+                let hi = [&a.hi, &b.hi]
+                    .into_iter()
+                    .min_by_key(|bound| padded(bound, u32::MAX))
+                    .unwrap();
+                ranges.push(Range::new(Clause::Range(lo.clone(), hi.clone())));
+            }
+        }
+        *self = Self::normalize(ranges);
+    }
+
+    fn normalize(mut ranges: Vec<Range>) -> Self {
         ranges.sort_by(|a, b| a.lo.cmp(&b.lo));
         let mut merged: Vec<Range> = Vec::new();
         for range in ranges {
@@ -69,7 +89,7 @@ impl VersionSpec {
                 merged.push(range);
             }
         }
-        Ok(Self(merged))
+        Self(merged)
     }
 
     pub(super) fn check(&self, name: &str, version: &Release) -> io::Result<()> {

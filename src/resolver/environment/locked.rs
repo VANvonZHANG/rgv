@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod compat;
+mod workspace;
+use workspace::{Projects, Requirements};
 #[cfg(test)]
 mod tests;
 
@@ -91,20 +93,20 @@ struct Manifest {
 
 pub(crate) struct LockedProject {
     manifest: PathBuf,
-    project: ProjectFile,
-    specs: BTreeMap<String, VersionSpec>,
+    requirements: Requirements,
     lock: Manifest,
 }
 
 pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
     let series = Release::parse("1.12")?;
-    let project = read_project(dir, &series)?;
-    let mut specs = BTreeMap::new();
-    for (name, raw) in &project.compat {
-        let spec = VersionSpec::parse(raw)
-            .map_err(|e| io::Error::other(format!("{}: [compat] {name}: {e}", dir.display())))?;
-        specs.insert(name.clone(), spec);
+    if super::in_workspace(dir)? {
+        return Err(io::Error::other(
+            "select the workspace root for locked restore",
+        ));
     }
+    let projects = workspace::collect(dir)?;
+    let project = &projects[dir];
+    let requirements = Requirements::from_projects(&projects)?;
     let manifest = manifest_file(dir, &series, project.manifest.as_deref()).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -117,18 +119,17 @@ pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
     let lock: Manifest = read_toml(&manifest)?;
     let inputs = LockedProject {
         manifest,
-        project,
-        specs,
+        requirements,
         lock,
     };
     inputs
-        .check(&series)
+        .check(&series, &projects, project)
         .map_err(|e| io::Error::other(format!("{}: {e}", inputs.manifest.display())))?;
     Ok(inputs)
 }
 
 impl LockedProject {
-    fn check(&self, series: &Release) -> io::Result<()> {
+    fn check(&self, series: &Release, projects: &Projects, root: &ProjectFile) -> io::Result<()> {
         if self.lock.manifest_format != "2.0" {
             return Err(io::Error::other(
                 "locked installs require manifest_format 2.0",
@@ -140,17 +141,22 @@ impl LockedProject {
             }
         }
         validate_entries(&self.lock.deps)?;
-        if self.lock.project_hash != project_hash(&self.project, &self.specs) {
+        if self.lock.project_hash != project_hash(root, &self.requirements) {
             return Err(io::Error::other(
                 "stale project_hash, check the project's dependencies and [compat]",
             ));
         }
+        workspace::check_members(projects, &self.lock, self.manifest.parent().unwrap())?;
         for (name, group) in &self.lock.deps {
             for entry in group {
                 if let Some(path) = &entry.path {
-                    self.check_local(name, entry, path, series).map_err(|e| {
-                        io::Error::other(format!("{name} ({}) at path {path:?}: {e}", entry.uuid))
-                    })?;
+                    self.check_local(name, entry, path, series, projects)
+                        .map_err(|e| {
+                            io::Error::other(format!(
+                                "{name} ({}) at path {path:?}: {e}",
+                                entry.uuid
+                            ))
+                        })?;
                 }
             }
         }
@@ -163,6 +169,7 @@ impl LockedProject {
         entry: &ManifestEntry,
         path: &str,
         series: &Release,
+        projects: &Projects,
     ) -> io::Result<()> {
         if path.is_empty() || Path::new(path).is_absolute() {
             return Err(io::Error::other("expected a nonempty relative path"));
@@ -174,7 +181,15 @@ impl LockedProject {
         if !root.is_dir() {
             return Err(io::Error::other("missing local package directory"));
         }
-        let local = read_project(&root.canonicalize()?, series)?;
+        let root = root.canonicalize()?;
+        let external;
+        let local = match projects.get(&root) {
+            Some(member) => member,
+            None => {
+                external = read_project(&root, series)?;
+                &external
+            }
+        };
         if local.name.as_deref() != Some(name) {
             return Err(io::Error::other(format!(
                 "package name mismatch: found {}",
@@ -189,8 +204,8 @@ impl LockedProject {
                     .map_or_else(|| "<missing>".into(), |id| id.to_string())
             )));
         }
-        self.check_local_deps("deps", local.deps, entry.deps.as_ref())?;
-        self.check_local_deps("weakdeps", local.weakdeps, entry.weakdeps.as_ref())
+        self.check_local_deps("deps", local.deps.clone(), entry.deps.as_ref())?;
+        self.check_local_deps("weakdeps", local.weakdeps.clone(), entry.weakdeps.as_ref())
     }
 
     fn check_local_deps(
@@ -239,7 +254,7 @@ impl LockedProject {
                 self.manifest.display()
             )));
         }
-        if let Some(spec) = self.specs.get("julia") {
+        if let Some(spec) = self.requirements.specs.get("julia") {
             spec.check("julia", &version)?;
         }
         Ok(version)
@@ -253,8 +268,7 @@ impl LockedProject {
         let packages = self
             .lock
             .validate(
-                &self.project,
-                &self.specs,
+                &self.requirements,
                 version,
                 stdlibs,
                 self.manifest.parent().unwrap(),
@@ -270,8 +284,7 @@ impl LockedProject {
 impl Manifest {
     fn validate(
         self,
-        project: &ProjectFile,
-        specs: &BTreeMap<String, VersionSpec>,
+        project: &Requirements,
         version: &Release,
         stdlibs: &HashMap<String, Builtin>,
         manifest_dir: &Path,
@@ -284,7 +297,7 @@ impl Manifest {
                 self.julia_version
             )));
         }
-        if let Some(spec) = specs.get("julia") {
+        if let Some(spec) = project.specs.get("julia") {
             spec.check("julia", version)?;
         }
         let mut packages = BTreeMap::new();
@@ -294,7 +307,7 @@ impl Manifest {
                 let direct = project.deps.get(&name) == Some(&uuid)
                     || project.weakdeps.get(&name) == Some(&uuid);
                 let spec = if direct {
-                    specs.get(name.as_str())
+                    project.specs.get(name.as_str())
                 } else {
                     None
                 };
@@ -401,9 +414,9 @@ impl ManifestEntry {
 
 // Julia 1.12 Pkg.Types.workspace_resolve_hash separates the sorted dependency
 // and weak dependency lists with blank lines, then prints their VersionSpecs.
-fn project_hash(project: &ProjectFile, specs: &BTreeMap<String, VersionSpec>) -> String {
+fn project_hash(root: &ProjectFile, project: &Requirements) -> String {
     let mut deps = project.deps.clone();
-    if let (Some(name), Some(uuid)) = (&project.name, project.uuid) {
+    if let (Some(name), Some(uuid)) = (&root.name, root.uuid) {
         deps.insert(name.clone(), uuid);
     }
     let mut hash = Sha1::new();
@@ -415,7 +428,7 @@ fn project_hash(project: &ProjectFile, specs: &BTreeMap<String, VersionSpec>) ->
     }
     let names: BTreeSet<_> = deps.keys().chain(project.weakdeps.keys()).collect();
     for name in names {
-        let spec = match specs.get(name.as_str()) {
+        let spec = match project.specs.get(name.as_str()) {
             Some(spec) => spec.canonical(),
             None => "*".to_string(),
         };

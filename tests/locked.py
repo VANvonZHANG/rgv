@@ -68,7 +68,8 @@ def restore_env(root, url, julia):
 
 
 def inputs(project):
-    return {path.name: path.read_bytes() for path in project.iterdir()}
+    return {path.relative_to(project): path.read_bytes()
+            for path in project.rglob("*") if path.is_file()}
 
 
 def restore(command, project, depot, env, *extra, succeeds=True, global_args=()):

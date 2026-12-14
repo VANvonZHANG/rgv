@@ -61,6 +61,12 @@ The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses Julia 1.1
 
 To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
 
+### Restore a Julia workspace
+
+If the root project lists `projects = ["LocalPkg", "App", "Analysis"]` under `[workspace]`, run `rgv sync --locked` or `rgv instantiate --locked` at the root. Both commands restore every member from the shared Julia 1.12 Manifest. Each member still declares its own dependencies. RGV checks their combined version requirements and loads local packages in place.
+
+A member can use a `[sources]` path to another workspace package if the name, UUID and directory match the lock. Use Julia Pkg to resolve changes to workspace dependencies before the next locked restore.
+
 ### Restore a package from Git
 
 If your Manifest records a Git repository, both locked commands restore the exact package tree identified by `git-tree-sha1`. A later commit on the recorded branch does not change the package you run. If the locked tree is unavailable, the command reports the package and tree hash.
