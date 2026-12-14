@@ -6,9 +6,9 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from locked import COMMANDS, FIXTURE, OBJECTS, julia_binary, mirror_server, restore, restore_env
+from locked import COMMANDS, FIXTURE, OBJECTS, inputs, julia_binary, mirror_server, restore, restore_env
 from locked_git import check_value, lock_package
-from locked_paths import PACKAGE, UUID
+from locked_paths import PACKAGE, UUID, run_local
 
 
 def lock_workspace(root, julia, url):
@@ -57,6 +57,35 @@ def check_invalid(root, project, env, requests):
     metadata.write_text(original)
 
 
+def check_members(root, project, env, julia, requests):
+    project = project.rename(root / "moved")
+    app = project / "App"
+    source = project / "LocalPkg/src/LocalPkg.jl"
+    (app / "main.jl").write_text(
+        'using LocalPkg\n@assert dirname(Base.active_project()) == @__DIR__\n'
+        '@assert realpath(pathof(LocalPkg)) == realpath(ARGS[1])\nprintln(LocalPkg.value())\n'
+    )
+    (app / "Manifest.toml").write_text("invalid = [")
+    (project / "Manifest.toml").rename(project / "Manifest-v1.12.toml")
+    for command in COMMANDS:
+        depot = root / f"member-{command}"
+        before = inputs(project)
+        restore(command, app, depot, env, "--offline", "--cache-dir", root / f"{command}-cache")
+        assert inputs(project) == before
+        assert (depot / "packages/Zstd_jll").is_dir()
+        assert run_local(app, source, depot, julia, env) == "42"
+        original = source.read_text()
+        source.write_text(original.replace("42", "123"))
+        assert run_local(app, source, depot, julia, env) == "123"
+        source.write_text(original)
+    other = project / "Independent"
+    other.mkdir()
+    (other / "Project.toml").write_text("")
+    error = restore("sync", other, root / "other", env, "--offline", succeeds=False)
+    assert str(other) in error and "missing Manifest" in error, error
+    assert not requests, requests
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirror", type=Path)
@@ -80,3 +109,4 @@ if __name__ == "__main__":
             assert (depot / "packages/Zstd_jll").is_dir()
             assert not (depot / "packages/LocalPkg").exists()
             assert not requests, requests
+        check_members(root, project, env, julia, requests)

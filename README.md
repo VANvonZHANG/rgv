@@ -67,6 +67,13 @@ If the root project lists `projects = ["LocalPkg", "App", "Analysis"]` under `[w
 
 A member can use a `[sources]` path to another workspace package if the name, UUID and directory match the lock. Use Julia Pkg to resolve changes to workspace dependencies before the next locked restore.
 
+You can also select a member. RGV follows the parent that lists the member and restores the entire shared lock. Julia runs with the selected member active. Unlisted subdirectories keep their own environments.
+
+```bash
+rgv --project App sync --locked --offline
+rgv --project App run App/main.jl
+```
+
 ### Restore a package from Git
 
 If your Manifest records a Git repository, both locked commands restore the exact package tree identified by `git-tree-sha1`. A later commit on the recorded branch does not change the package you run. If the locked tree is unavailable, the command reports the package and tree hash.

@@ -1,4 +1,4 @@
-use super::environment::{project_file, read_toml};
+use super::environment::{project_file, read_toml, workspace_root};
 use super::registry::Builtin;
 use super::versions::Release;
 use serde::Deserialize;
@@ -171,7 +171,7 @@ fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf
             .map(|r| r.channel.as_str())
     });
     let auto = if channel.is_none() && config.settings.manifest_version_detect {
-        manifest_runtime(project)?
+        manifest_runtime(workspace_root(project)?)?
     } else {
         None
     };
