@@ -155,5 +155,10 @@ def check_refresh(root, julia, binary, artifacts):
         ]:
             reject(edit, original, diagnostic)
 
+        for bad in [b'42', b'{Ext = 42}', b'{Ext = "Undeclared"}']:
+            invalid = good.replace(b'[[deps.Reader]]', b'[[deps.Reader]]\nextensions = ' + bad)
+            for edit in (project(reader="2"), project()):
+                reject(edit, invalid, "extension")
+
         (registry / "Reader/Versions.toml").write_text('["2.0.0"]\ngit-tree-sha1 = [')
         reject(project(), good, "versions.toml")

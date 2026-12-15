@@ -1,4 +1,4 @@
-use super::environment::{self, locked};
+use super::environment::{self, Triggers, locked};
 use super::registry::Registry;
 use super::versions::Release;
 use super::{LockKind, SolveGraph, Source};
@@ -70,13 +70,6 @@ struct Metadata {
     extensions: BTreeMap<String, Triggers>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Triggers {
-    One(String),
-    Many(Vec<String>),
-}
-
 impl Metadata {
     fn validate(&self, package: &super::SelectedPackage, registry: &Registry) -> Result<()> {
         let name = &package.name;
@@ -94,24 +87,14 @@ impl Metadata {
                 );
             }
         }
-        for (ext, triggers) in &self.extensions {
-            let names = match triggers {
-                Triggers::One(dep) => std::slice::from_ref(dep),
-                Triggers::Many(deps) => deps.as_slice(),
-            };
-            ensure!(!names.is_empty(), "{name}: extension {ext} has no triggers");
-            for dep in names {
-                ensure!(
-                    self.weakdeps.contains_key(dep)
-                        || package
-                            .dependencies
-                            .required
-                            .iter()
-                            .any(|id| registry.package_name(id) == Some(dep.as_str())),
-                    "{name}: extension {ext} requires undeclared dependency {dep}"
-                );
-            }
-        }
+        environment::validate_extensions(name, &self.extensions, |dep| {
+            self.weakdeps.contains_key(dep)
+                || package
+                    .dependencies
+                    .required
+                    .iter()
+                    .any(|id| registry.package_name(id) == Some(dep))
+        })?;
         Ok(())
     }
 }

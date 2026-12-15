@@ -119,6 +119,39 @@ enum RegistryRefs {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Triggers {
+    One(String),
+    Many(Vec<String>),
+}
+
+pub(super) fn validate_extensions(
+    name: &str,
+    extensions: &BTreeMap<String, Triggers>,
+    declared: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    for (ext, triggers) in extensions {
+        let names = match triggers {
+            Triggers::One(dep) => std::slice::from_ref(dep),
+            Triggers::Many(deps) => deps.as_slice(),
+        };
+        if names.is_empty() {
+            return Err(io::Error::other(format!(
+                "{name}: extension {ext} has no triggers"
+            )));
+        }
+        for dep in names {
+            if !declared(dep) {
+                return Err(io::Error::other(format!(
+                    "{name}: extension {ext} requires undeclared dependency {dep}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
 struct ManifestEntry {
     uuid: Uuid,
     version: Option<String>,
@@ -136,6 +169,8 @@ struct ManifestEntry {
     registries: Option<RegistryRefs>,
     deps: Option<Links>,
     weakdeps: Option<Links>,
+    #[serde(default)]
+    extensions: BTreeMap<String, Triggers>,
 }
 type Entries = BTreeMap<String, Vec<ManifestEntry>>;
 
@@ -278,6 +313,12 @@ fn validate_entries(
                     "invalid git-tree-sha1 for {name} in manifest"
                 )));
             }
+            validate_extensions(name, &e.extensions, |dep| {
+                e.deps.iter().chain(&e.weakdeps).any(|links| match links {
+                    Links::Names(names) => names.iter().any(|name| name == dep),
+                    Links::Ids(ids) => ids.contains_key(dep),
+                })
+            })?;
             for (links, weak) in [(&e.deps, false), (&e.weakdeps, true)] {
                 if let Some(links) = links {
                     check_links(links, weak, entries).map_err(|err| match &e.path {

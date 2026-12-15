@@ -18,7 +18,6 @@ pub(in crate::resolver) fn is_current(
         lock.project_hash.len() == 40 && lock.project_hash.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid project_hash"
     );
-    // A previous solution must still be internally valid when the new roots no longer fit.
     let current = lock.project_hash == hash;
     let requirements = if current {
         Requirements::from_projects(&workspace::collect(dir)?)?
