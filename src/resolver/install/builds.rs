@@ -11,21 +11,39 @@ use uuid::Uuid;
 
 pub(in crate::resolver) fn run(
     runtime: &Runtime,
-    project: &Path,
     lock: &LockedEnvironment,
     roots: &BTreeMap<Uuid, PathBuf>,
     offline: bool,
 ) -> Result<()> {
+    let mut scripts = std::collections::BTreeSet::new();
     for (&uuid, root) in roots {
-        let script = root.join("deps/build.jl");
-        if !script.try_exists()? {
-            continue;
+        if root.join("deps/build.jl").try_exists()? {
+            scripts.insert(uuid);
         }
+    }
+    for uuid in lock.build_order(&scripts)? {
+        let root = &roots[&uuid];
+        let script = root.join("deps/build.jl");
         let name = &lock.packages[&uuid].name;
-        build(runtime, project, root, &script, offline)
+        let project = tempfile::tempdir()?;
+        let inputs = BuildProject {
+            manifest: &lock.manifest,
+            deps: &lock.packages[&uuid].deps,
+        };
+        std::fs::write(
+            project.path().join("Project.toml"),
+            toml::to_string(&inputs)?,
+        )?;
+        build(runtime, project.path(), root, &script, offline)
             .with_context(|| format!("build {name} ({uuid}) at {}", script.display()))?;
     }
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct BuildProject<'a> {
+    manifest: &'a Path,
+    deps: &'a BTreeMap<String, Uuid>,
 }
 
 fn build(

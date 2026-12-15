@@ -118,6 +118,7 @@ fn demo_lock() -> LockedEnvironment {
 
 fn lock_for_tree(tree: gix_hash::ObjectId) -> LockedEnvironment {
     let demo = LockedPackage {
+        deps: Default::default(),
         name: "Demo".into(),
         source: Source::Tree {
             origin: Origin::Registered,
