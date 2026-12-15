@@ -13,6 +13,8 @@ use pubgrub::{
     PubGrubError, Ranges, Reporter,
 };
 
+#[cfg(test)]
+mod comparison;
 mod compat;
 mod environment;
 mod fetch;

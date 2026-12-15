@@ -1,0 +1,53 @@
+use super::*;
+use std::io::Write;
+
+#[test]
+#[ignore = "run through tests/solvers.py with a local Julia runtime and registry"]
+fn export_graph() -> anyhow::Result<()> {
+    let project = Path::new("project");
+    let runtime = runtime::Runtime::read(project, OsStr::new("runtime/bin/julia"), None, None)?;
+    assert_eq!(runtime.version.to_string(), "1.13.2");
+    let snapshot = PathBuf::from(env::var("RGV_TEST_REGISTRY")?);
+    let registry = Registry::open(
+        RegistrySource::Snapshot(&snapshot),
+        false,
+        false,
+        runtime.stdlibs,
+        runtime.version.to_string(),
+        &mut Default::default(),
+    )?;
+    let task = environment::load(project, &runtime.version, registry, None, None)?;
+    let graph = match env::var("RGV_TEST_SOLVER")?.as_str() {
+        "pubgrub" => task.solve_pubgrub(false, &mut Profile::default()),
+        "resolvo" => task.solve_resolvo().map_err(|error| error.to_string()),
+        other => anyhow::bail!("unknown solver {other}"),
+    }
+    .map_err(anyhow::Error::msg)?;
+
+    let mut out = std::fs::File::create("graph.tsv")?;
+    for (uuid, package) in &graph.packages {
+        let source = match &package.source {
+            Source::Registered { tree } => tree.as_str(),
+            Source::Stdlib => "stdlib",
+        };
+        // Pkg reports weak links only when their targets were selected.
+        let mut links = package.dependencies.required.clone();
+        links.extend(
+            package
+                .dependencies
+                .weak
+                .iter()
+                .filter(|id| graph.packages.contains_key(*id))
+                .cloned(),
+        );
+        links.sort();
+        writeln!(
+            out,
+            "{uuid}\t{}\t{}\t{}\t{source}",
+            package.name,
+            package.version,
+            links.join(",")
+        )?;
+    }
+    Ok(())
+}
