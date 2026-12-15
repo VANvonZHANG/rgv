@@ -69,3 +69,12 @@ that the writer only fetches selected packages. In fresh Julia processes
 it loads the triggers one at a time, calls the new methods and checks their
 defining modules. A separate project exercises the bundled Pkg extension.
 A weak compatibility conflict must leave the original lock untouched.
+
+The refresh test starts both writers from identical locks and project edits.
+It checks that reuse skips resolution, downloads and writes, even with custom
+comments and spacing. For compatible edits, the reference runs `Pkg.resolve`.
+When the project requires a new major version of Reader, Julia 1.13.5's
+`resolve` would hold the old version fixed. The reference then runs a targeted
+`Pkg.update("Reader"; preserve=Pkg.PRESERVE_DIRECT)`. Only Reader and its
+required dependency should move. A separate pinned package keeps its build
+suffix, tree hash and pin through every edit.

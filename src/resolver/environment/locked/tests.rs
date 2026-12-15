@@ -222,6 +222,24 @@ fn rejects_package_names_that_could_change_the_install_path() {
 }
 
 #[test]
+fn restores_registered_pins_with_their_build_and_tree() -> io::Result<()> {
+    let pinned = MANIFEST.replace("[[deps.Zstd_jll]]", "[[deps.Zstd_jll]]\npinned = true");
+    let lock = check(PROJECT, &pinned)?;
+    let id = Uuid::parse_str("3161d3a3-bdf6-5164-811a-617609db77b4").unwrap();
+    let Source::Tree {
+        version,
+        tree,
+        origin: Origin::Registered,
+    } = &lock.packages[&id].source
+    else {
+        panic!("expected a registered pin");
+    };
+    assert_eq!(version.to_string(), "1.5.7+1");
+    assert_eq!(tree.to_string(), "446b23e73536f84e8037f5dce465e92275f6a308");
+    Ok(())
+}
+
+#[test]
 fn rejects_bad_entries_before_installation() {
     let tree = "git-tree-sha1 = \"446b23e73536f84e8037f5dce465e92275f6a308\"";
     for (from, to, detail) in [

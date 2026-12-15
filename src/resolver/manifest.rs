@@ -1,7 +1,7 @@
 use super::environment::{self, locked};
 use super::registry::Registry;
 use super::versions::Release;
-use super::{SolveGraph, Source};
+use super::{LockKind, SolveGraph, Source};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +61,8 @@ struct PackageProject {
 
 #[derive(Default, Deserialize)]
 struct Metadata {
+    #[serde(skip)]
+    pinned: bool,
     entryfile: Option<String>,
     #[serde(default)]
     weakdeps: BTreeMap<String, Uuid>,
@@ -157,25 +159,40 @@ fn package_metadata(
 fn generate(
     dir: &Path,
     version: &Release,
-    registry: Registry,
+    mut registry: Registry,
     source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
-) -> Result<Candidate> {
+) -> Result<Option<Candidate>> {
     ensure!(
         matches!(version.core, [1, 13, _]),
         "Manifest 2.1 generation requires Julia 1.13"
     );
     let inputs = Inputs::read(dir, version)?;
-    ensure!(inputs.original.is_none(), "expected an unlocked project");
+    let hash = locked::hash_for(dir)?;
+    if let Some(bytes) = &inputs.original
+        && locked::is_current(dir, version, &mut registry, bytes, &hash)?
+    {
+        return Ok(None);
+    }
+    ensure!(
+        std::env::var_os("RGV_TEST_REUSE_ONLY").is_none(),
+        "unexpected solve"
+    );
     let task = environment::load(dir, version, registry, None, None)?;
     let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
     let registry = task.registry.borrow();
-    let hash = locked::hash_for(dir)?;
-    let entries = package_metadata(&graph, &registry, source)?;
+    let mut entries = package_metadata(&graph, &registry, source)?;
+    for prior in &task.locked {
+        if matches!(prior.kind, LockKind::Pinned { .. })
+            && let Some(entry) = entries.get_mut(&prior.package.uuid)
+        {
+            entry.pinned = true;
+        }
+    }
     let bytes = render::render(&graph, &task.julia, &hash, &registry.header()?, &entries)?;
     locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
     ensure!(
         Inputs::read(dir, version)? == inputs,
         "project or Manifest changed during resolution"
     );
-    Ok(Candidate { inputs, bytes })
+    Ok(Some(Candidate { inputs, bytes }))
 }

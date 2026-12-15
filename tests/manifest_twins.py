@@ -18,7 +18,7 @@ def archive(source, target):
     git("add", ".")
     tree = git("write-tree")
     target = target / tree
-    target.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     git("archive", "--format=tar.gz", "-o", target, tree)
     return tree
 
