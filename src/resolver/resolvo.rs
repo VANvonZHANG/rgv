@@ -1,0 +1,307 @@
+use std::any::Any;
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::{HashMap, hash_map::Entry};
+use std::fmt::{self, Display};
+use std::io;
+
+use ::resolvo::{
+    Candidates, Condition, ConditionId, Dependencies, DependencyProvider, Interner,
+    KnownDependencies, NameId, Problem, SolvableId, Solver, SolverCache, StringId,
+    UnsolvableOrCancelled, VersionSetId, VersionSetUnionId,
+    utils::{Pool, VersionSet},
+};
+
+use super::{Links, Requirements, SolveGraph, SolveTask, Version};
+
+#[derive(Debug)]
+pub(super) enum SolveError {
+    Conflict(String),
+    Metadata(io::Error),
+}
+
+impl Display for SolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict(message) => f.write_str(message),
+            Self::Metadata(error) => error.fmt(f),
+        }
+    }
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Allowed {
+    ranges: Vec<[usize; 2]>,
+    compat: String,
+}
+
+impl VersionSet for Allowed {
+    type V = Version;
+}
+
+struct Domain {
+    name: String,
+    candidates: Vec<SolvableId>,
+}
+
+struct JuliaProvider<'a> {
+    task: &'a SolveTask,
+    pool: Pool<Allowed>,
+    domains: RefCell<HashMap<NameId, Domain>>,
+    failure: RefCell<Option<io::Error>>,
+}
+
+impl<'a> JuliaProvider<'a> {
+    fn new(task: &'a SolveTask) -> Self {
+        Self {
+            task,
+            pool: Pool::new(),
+            domains: RefCell::default(),
+            failure: RefCell::default(),
+        }
+    }
+
+    fn requirements(&self, input: &Requirements) -> io::Result<KnownDependencies> {
+        if !input.links.weak.is_empty() {
+            return Err(io::Error::other(
+                "weak dependencies are unsupported in this preview",
+            ));
+        }
+        let mut result = KnownDependencies::default();
+        for edge in &input.edges {
+            let uuid = &edge.package.uuid;
+            let name = self.pool.intern_package_name(uuid);
+            if let Entry::Vacant(entry) = self.domains.borrow_mut().entry(name) {
+                let releases = self.task.registry.borrow_mut().versions(uuid)?;
+                let candidates = releases
+                    .versions
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, label)| {
+                        self.pool.intern_solvable(
+                            name,
+                            Version {
+                                ordinal: i + 1,
+                                label,
+                            },
+                        )
+                    })
+                    .collect();
+                entry.insert(Domain {
+                    name: edge.package.name.clone(),
+                    candidates,
+                });
+            }
+            let allowed = Allowed {
+                ranges: edge.ranges.clone(),
+                compat: edge.compat.clone(),
+            };
+            result
+                .requirements
+                .push(self.pool.intern_version_set(name, allowed).into());
+        }
+        Ok(result)
+    }
+
+    fn dependencies(&self, id: SolvableId) -> io::Result<KnownDependencies> {
+        let candidate = self.pool.resolve_solvable(id);
+        let uuid = self.pool.resolve_package_name(candidate.name);
+        let input = self
+            .task
+            .registry
+            .borrow_mut()
+            .dependencies(uuid, candidate.record.ordinal)?;
+        if input.links != Links::default() {
+            return Err(io::Error::other(format!(
+                "transitive dependencies of {} are unsupported in this preview",
+                self.display_solvable(id)
+            )));
+        }
+        self.requirements(&input)
+    }
+
+    fn ordinal(&self, id: SolvableId) -> usize {
+        self.pool.resolve_solvable(id).record.ordinal
+    }
+}
+
+impl Interner for JuliaProvider<'_> {
+    type NameId = NameId;
+    type SolvableId = SolvableId;
+
+    fn display_solvable(&self, id: SolvableId) -> impl Display + '_ {
+        let candidate = self.pool.resolve_solvable(id);
+        format!("{} {}", self.display_name(candidate.name), candidate.record)
+    }
+
+    fn display_name(&self, name: NameId) -> impl Display + '_ {
+        self.domains.borrow()[&name].name.clone()
+    }
+
+    fn display_version_set(&self, id: VersionSetId) -> impl Display + '_ {
+        &self.pool.resolve_version_set(id).compat
+    }
+
+    fn display_string(&self, id: StringId) -> impl Display + '_ {
+        self.pool.resolve_string(id)
+    }
+
+    fn version_set_name(&self, id: VersionSetId) -> NameId {
+        self.pool.resolve_version_set_package_name(id)
+    }
+
+    fn solvable_name(&self, id: SolvableId) -> NameId {
+        self.pool.resolve_solvable(id).name
+    }
+
+    fn version_sets_in_union(&self, id: VersionSetUnionId) -> impl Iterator<Item = VersionSetId> {
+        self.pool.resolve_version_set_union(id)
+    }
+
+    fn resolve_condition(&self, id: ConditionId) -> Condition {
+        self.pool.resolve_condition(id).clone()
+    }
+}
+
+impl DependencyProvider for JuliaProvider<'_> {
+    async fn get_candidates(&self, name: NameId) -> Option<Candidates> {
+        Some(Candidates {
+            candidates: self.domains.borrow().get(&name)?.candidates.clone(),
+            ..Default::default()
+        })
+    }
+
+    async fn filter_candidates(
+        &self,
+        candidates: &[SolvableId],
+        set: VersionSetId,
+        inverse: bool,
+    ) -> Vec<SolvableId> {
+        let allowed = self.pool.resolve_version_set(set);
+        candidates
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let ordinal = self.ordinal(id);
+                let matches = allowed
+                    .ranges
+                    .iter()
+                    .any(|&[first, last]| (first..=last).contains(&ordinal));
+                matches != inverse
+            })
+            .collect()
+    }
+
+    async fn sort_candidates(&self, _: &SolverCache<Self>, ids: &mut [SolvableId]) {
+        ids.sort_by_key(|&id| Reverse(self.ordinal(id)));
+    }
+
+    async fn get_dependencies(&self, id: SolvableId) -> Dependencies {
+        match self.dependencies(id) {
+            Ok(dependencies) => Dependencies::Known(dependencies),
+            Err(error) => {
+                let reason = self.pool.intern_string(error.to_string());
+                self.failure.borrow_mut().get_or_insert(error);
+                Dependencies::Unknown(reason)
+            }
+        }
+    }
+
+    fn should_cancel_with_value(&self) -> Option<Box<dyn Any>> {
+        self.failure
+            .borrow()
+            .as_ref()
+            .map(|_| Box::new(()) as Box<dyn Any>)
+    }
+}
+
+impl SolveTask {
+    pub(super) fn solve_resolvo(&self) -> Result<SolveGraph, SolveError> {
+        let provider = JuliaProvider::new(self);
+        let roots = provider
+            .requirements(&self.dependencies)
+            .map_err(SolveError::Metadata)?;
+        let problem = Problem::new().requirements(roots.requirements);
+        let mut solver = Solver::new(provider);
+        let result = solver.solve(problem);
+        let provider = solver.provider();
+        // A failing callback can end the search before the next cancellation check.
+        if let Some(error) = provider.failure.take() {
+            return Err(SolveError::Metadata(error));
+        }
+        let ids = match result {
+            Ok(ids) => ids,
+            Err(UnsolvableOrCancelled::Unsolvable(conflict)) => {
+                return Err(SolveError::Conflict(
+                    conflict.display_user_friendly(&solver).to_string(),
+                ));
+            }
+            Err(UnsolvableOrCancelled::Cancelled(_)) => {
+                unreachable!("only metadata failures cancel")
+            }
+        };
+        let selected = ids
+            .into_iter()
+            .map(|id| {
+                let uuid = provider
+                    .pool
+                    .resolve_package_name(provider.solvable_name(id));
+                (uuid.clone(), provider.ordinal(id))
+            })
+            .collect();
+        self.graph(selected).map_err(SolveError::Metadata)
+    }
+}
+
+#[test]
+fn stable_candidates_partition_by_julia_compat() -> io::Result<()> {
+    use super::{
+        environment,
+        tests::{CORE, fixture},
+        versions::Release,
+    };
+    use ::resolvo::{
+        Requirement,
+        runtime::{AsyncRuntime, NowOrNeverRuntime},
+    };
+    let dir = tempfile::tempdir()?;
+    let registry = fixture(dir.path())?;
+    std::fs::write(dir.path().join("Project.toml"), "[deps]\n")?;
+    let task = environment::load(
+        dir.path(),
+        &Release::parse("1.13.2")?,
+        registry,
+        Some("CoreLib@1"),
+        None,
+    )?;
+    let provider = JuliaProvider::new(&task);
+    let roots = provider.requirements(&task.dependencies)?;
+    let name = provider.pool.intern_package_name(CORE);
+    let set = roots
+        .requirements
+        .iter()
+        .find_map(|root| match root.requirement {
+            Requirement::Single(set) if provider.version_set_name(set) == name => Some(set),
+            _ => None,
+        })
+        .unwrap();
+    let candidates = || {
+        NowOrNeverRuntime
+            .block_on(provider.get_candidates(name))
+            .unwrap()
+            .candidates
+    };
+    let ids = candidates();
+    provider.requirements(&task.dependencies)?;
+    assert_eq!(candidates(), ids);
+    let filtered = |inverse| {
+        NowOrNeverRuntime
+            .block_on(provider.filter_candidates(&ids, set, inverse))
+            .into_iter()
+            .map(|id| provider.display_solvable(id).to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(filtered(false), ["CoreLib 1.0.0", "CoreLib 1.1.0"]);
+    assert_eq!(filtered(true), ["CoreLib 2.0.0"]);
+    Ok(())
+}

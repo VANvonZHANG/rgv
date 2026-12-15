@@ -1,14 +1,14 @@
 use super::*;
 use std::fs;
 
-const CORE: &str = "00000000-0000-0000-0000-000000000001";
+pub(super) const CORE: &str = "00000000-0000-0000-0000-000000000001";
 const READER: &str = "00000000-0000-0000-0000-000000000002";
 const WRITER: &str = "00000000-0000-0000-0000-000000000003";
 const ADAPTER: &str = "00000000-0000-0000-0000-000000000005";
 const STDLIB: &str = "00000000-0000-0000-0000-000000000077";
 const REGISTRY: &str = "00000000-0000-0000-0000-000000000010";
 
-fn fixture(root: &Path) -> io::Result<Registry> {
+pub(super) fn fixture(root: &Path) -> io::Result<Registry> {
     let mut index = format!("name = 'ResolverFixture'\nuuid = '{REGISTRY}'\n[packages]\n");
     for (name, uuid) in [
         ("CoreLib", CORE),
@@ -130,5 +130,49 @@ fn preview_returns_shared_dependencies_and_renders_manifest_changes() -> io::Res
     );
     assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
     assert_eq!(fs::read_to_string(root.join("Manifest.toml"))?, manifest);
+    Ok(())
+}
+
+#[test]
+fn resolvo_previews_a_registered_release_without_writes() -> io::Result<()> {
+    for (compat, expected) in [
+        ("1", Some(("1.1.0", "b"))),
+        ("=1.0.0", Some(("1.0.0", "a"))),
+        ("3", None),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let registry = fixture(root)?;
+        let project = format!("[deps]\nCoreLib = '{CORE}'\n[compat]\nCoreLib = '{compat}'\n");
+        let manifest = "manifest_format = '2.0'\n";
+        fs::write(root.join("Project.toml"), &project)?;
+        fs::write(root.join("Manifest.toml"), manifest)?;
+        let task = environment::load(
+            root,
+            &versions::Release::parse("1.13.2")?,
+            registry,
+            None,
+            None,
+        )?;
+        let result = task.solve_resolvo();
+        if let Some((version, tree)) = expected {
+            let graph = result.unwrap();
+            assert_eq!(graph.registry_uuid, REGISTRY);
+            assert_eq!(graph.roots.required, [CORE]);
+            assert_eq!(graph.packages.len(), 1);
+            assert_eq!(graph.packages[CORE].version, version);
+            assert_eq!(
+                graph.packages[CORE].source,
+                Source::Registered {
+                    tree: tree.repeat(40)
+                }
+            );
+        } else {
+            assert!(matches!(result, Err(resolvo::SolveError::Conflict(_))));
+        }
+        assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
+        assert_eq!(fs::read_to_string(root.join("Manifest.toml"))?, manifest);
+        assert!(!root.join("packages").exists());
+    }
     Ok(())
 }
