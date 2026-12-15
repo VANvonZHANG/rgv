@@ -1,7 +1,7 @@
 use super::compat::project_ranges;
 use super::registry::{Builtin, JULIA, Registry, Requirement};
 use super::versions::Release;
-use super::{LockedVersion, Package, Project};
+use super::{LockedVersion, Package, SolveTask};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -332,10 +332,10 @@ fn validate_project(p: &mut ProjectFile) -> io::Result<()> {
 pub(super) fn load(
     dir: &Path,
     version: &Release,
-    registry: &mut Registry,
+    mut registry: Registry,
     add: Option<&str>,
     update: Option<&str>,
-) -> io::Result<Project> {
+) -> io::Result<SolveTask> {
     let p = read_project(dir, version)?;
     let mut specs = HashMap::new();
     for (name, raw) in &p.compat {
@@ -381,18 +381,17 @@ pub(super) fn load(
                 .map(ToString::to_string)
                 .ok_or_else(|| io::Error::other(format!("{name} is not a direct dependency")))
         })
-        .transpose()?
-        .unwrap_or_default();
+        .transpose()?;
     let locked = manifest_file(dir, version, p.manifest.as_deref())
         .map(|path| manifest(&path, registry.builtins()))
         .transpose()?
         .unwrap_or_default();
-    Ok(Project {
+    Ok(SolveTask {
         project: p.name.unwrap_or_else(|| "project".into()),
         julia: version.to_string(),
-        registry: registry.name().into(),
         locked,
         update,
         dependencies: registry.encode(reqs)?,
+        registry: registry.into(),
     })
 }
