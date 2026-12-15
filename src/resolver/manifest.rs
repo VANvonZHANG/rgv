@@ -3,46 +3,15 @@ use super::registry::Registry;
 use super::versions::Release;
 use super::{LockKind, SolveGraph, Source};
 use anyhow::{Context, Result, ensure};
+use publish::Inputs;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod publish;
 mod render;
 mod tests;
-
-#[derive(Debug, PartialEq)]
-struct Inputs {
-    project: PathBuf,
-    project_bytes: Vec<u8>,
-    destination: PathBuf,
-    original: Option<Vec<u8>>,
-}
-
-impl Inputs {
-    fn read(dir: &Path, version: &Release) -> Result<Self> {
-        let project = environment::project_file(dir).context("missing Julia project")?;
-        let project_bytes = fs::read(&project)?;
-        let destination = environment::write_destination(dir, version)?;
-        ensure!(
-            destination != project,
-            "Manifest would overwrite the project"
-        );
-        let original = match fs::read(&destination) {
-            Ok(bytes) => Some(bytes),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-            Err(err) => return Err(err).with_context(|| destination.display().to_string()),
-        };
-        Ok(Self {
-            project,
-            project_bytes,
-            destination,
-            original,
-        })
-    }
-}
 
 struct Candidate {
     inputs: Inputs,
@@ -151,9 +120,10 @@ fn generate(
     );
     let inputs = Inputs::read(dir, version)?;
     let hash = locked::hash_for(dir)?;
-    if let Some(bytes) = &inputs.original
+    if let Some(bytes) = inputs.original_bytes()
         && locked::is_current(dir, version, &mut registry, bytes, &hash)?
     {
+        inputs.recheck(dir, version)?;
         return Ok(None);
     }
     ensure!(
@@ -173,9 +143,6 @@ fn generate(
     }
     let bytes = render::render(&graph, &task.julia, &hash, &registry.header()?, &entries)?;
     locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
-    ensure!(
-        Inputs::read(dir, version)? == inputs,
-        "project or Manifest changed during resolution"
-    );
+    inputs.recheck(dir, version)?;
     Ok(Some(Candidate { inputs, bytes }))
 }

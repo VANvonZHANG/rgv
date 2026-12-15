@@ -138,6 +138,7 @@ def general(root, mirror):
 
 
 def main():
+    from manifest_publish import check_publish
     from manifest_refresh import check_refresh
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -166,6 +167,7 @@ def main():
                    "using JLLWrappers\n" + ZSTD, artifacts)
         check_extensions(root, julia, binary, artifacts)
         check_refresh(root / "refresh", julia, binary, artifacts)
+        check_publish(root / "publish", julia, binary, artifacts)
         twins = root / "twins"
         twins.mkdir()
         check_case(twins, julia, binary, *manifest_twins.fixtures(twins), artifacts)

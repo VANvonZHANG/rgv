@@ -1,6 +1,7 @@
 use super::*;
 use crate::resolver::{RegistrySource, runtime::Runtime, tests::fixture};
-use std::env;
+use std::io::Write;
+use std::{env, fs, io};
 
 #[test]
 #[ignore = "run through tests/manifest.py with a local Julia runtime and registry"]
@@ -24,11 +25,22 @@ fn generate() -> Result<()> {
     let sources =
         crate::resolver::install::package_sources(&cache, env::var("JULIA_PKG_SERVER")?.parse()?);
     if let Some(candidate) = super::generate(&dir, &runtime.version, registry, sources)? {
-        use std::io::Write;
-        let target = candidate.inputs.destination;
-        let mut file = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
-        file.write_all(&candidate.bytes)?;
-        file.persist(target)?;
+        candidate.publish(&dir, &runtime.version, checkpoint)?;
+    }
+    Ok(())
+}
+
+fn checkpoint(point: &str) -> Result<()> {
+    if env::var("RGV_TEST_PAUSE").as_deref() == Ok(point) {
+        println!("paused {point}");
+        io::stdout().flush()?;
+        ensure!(
+            io::stdin().read_line(&mut String::new())? > 0,
+            "test pipe closed"
+        );
+    }
+    if env::var("RGV_TEST_FAIL").as_deref() == Ok(point) {
+        anyhow::bail!("injected {point} failure");
     }
     Ok(())
 }
@@ -61,7 +73,7 @@ fn chooses_the_target_without_changing_other_locks() -> Result<()> {
         let candidate = super::generate(dir, &version, registry, |_, _| Ok(source.clone()))?
             .context("expected new lock")?;
         assert_eq!(candidate.inputs.destination, dir.join(target));
-        assert_eq!(candidate.inputs.original, None);
+        assert_eq!(candidate.inputs.original_bytes(), None);
         assert!(!dir.join(target).exists());
         assert_eq!(fs::read_to_string(dir.join(project))?, input);
         assert_eq!(
@@ -74,10 +86,10 @@ fn chooses_the_target_without_changing_other_locks() -> Result<()> {
         let selected = Inputs::read(dir, &version)?;
         if setting.is_empty() {
             assert_eq!(selected.destination, specific);
-            assert_eq!(selected.original, Some(candidate.bytes));
+            assert_eq!(selected.original_bytes(), Some(candidate.bytes.as_slice()));
         } else {
             assert_eq!(selected.destination, dir.join(target));
-            assert_eq!(selected.original.as_deref(), Some(b"other".as_slice()));
+            assert_eq!(selected.original_bytes(), Some(b"other".as_slice()));
         }
     }
     Ok(())
@@ -177,5 +189,46 @@ fn rejects_inconsistent_weak_dependencies_and_extensions() -> Result<()> {
         assert!(err.to_string().contains(message), "{err:#}");
         assert!(!dir.join("Manifest.toml").exists());
     }
+    Ok(())
+}
+
+#[test]
+fn rejects_aliases_before_publication() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let version = Release::parse("1.13.5")?;
+    let project = dir.join("Project.toml");
+    let target = dir.join("Manifest.toml");
+    fs::write(&project, "[deps]\n")?;
+    for link in [&project, &dir.join("missing")] {
+        symlink(link, &target)?;
+        assert!(Inputs::read(dir, &version).is_err());
+        assert_eq!(fs::read_link(&target)?, *link);
+        fs::remove_file(&target)?;
+    }
+    fs::hard_link(&project, &target)?;
+    assert!(Inputs::read(dir, &version).is_err());
+    assert_eq!(fs::read_to_string(&project)?, "[deps]\n");
+    fs::remove_file(&target)?;
+    fs::write(&project, "manifest = 'JuliaProject.toml'\n")?;
+    assert!(Inputs::read(dir, &version).is_err());
+    assert!(!dir.join("JuliaProject.toml").exists());
+    Ok(())
+}
+
+#[test]
+fn detects_replacement_of_a_custom_manifest_directory() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let version = Release::parse("1.13.5")?;
+    fs::write(dir.join("Project.toml"), "manifest = 'locks/custom.toml'\n")?;
+    let locks = dir.join("locks");
+    fs::create_dir(&locks)?;
+    let inputs = Inputs::read(dir, &version)?;
+    fs::rename(&locks, dir.join("moved"))?;
+    fs::create_dir(&locks)?;
+    assert!(inputs.recheck(dir, &version).is_err());
     Ok(())
 }
