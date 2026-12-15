@@ -173,7 +173,16 @@ impl Interner for JuliaProvider<'_> {
     }
 
     fn display_name(&self, name: NameId) -> impl Display + '_ {
-        self.domains.borrow()[&name].name.clone()
+        let domains = self.domains.borrow();
+        let label = &domains[&name].name;
+        if domains
+            .iter()
+            .any(|(&other, domain)| other != name && domain.name == *label)
+        {
+            format!("{label} [{}]", self.pool.resolve_package_name(name))
+        } else {
+            label.clone()
+        }
     }
 
     fn display_version_set(&self, id: VersionSetId) -> impl Display + '_ {
@@ -235,6 +244,8 @@ impl DependencyProvider for JuliaProvider<'_> {
         match self.dependencies(id) {
             Ok(dependencies) => Dependencies::Known(dependencies),
             Err(error) => {
+                let package = self.display_merged_solvables(&[id]);
+                let error = io::Error::new(error.kind(), format!("{package}: {error}"));
                 let reason = self.pool.intern_string(error.to_string());
                 self.failure.borrow_mut().get_or_insert(error);
                 Dependencies::Unknown(reason)
@@ -283,9 +294,11 @@ impl SolveTask {
         let ids = match result {
             Ok(ids) => ids,
             Err(UnsolvableOrCancelled::Unsolvable(conflict)) => {
-                return Err(SolveError::Conflict(
-                    conflict.display_user_friendly(&solver).to_string(),
-                ));
+                return Err(SolveError::Conflict(format!(
+                    "no compatible dependency resolution for Julia {}\n{}",
+                    self.julia,
+                    conflict.display_user_friendly(&solver)
+                )));
             }
             Err(UnsolvableOrCancelled::Cancelled(_)) => {
                 unreachable!("only metadata failures cancel")

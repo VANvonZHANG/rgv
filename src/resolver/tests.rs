@@ -238,12 +238,21 @@ fn resolvo_previews_a_registered_release_without_writes() -> io::Result<()> {
 
 #[test]
 fn resolvo_backtracks_to_share_one_core_release() -> io::Result<()> {
+    const MISSING: &str = "00000000-0000-0000-0000-000000000099";
     enum Case {
         Backtrack,
         Conflict,
         ReadError,
+        MissingUuid,
+        MissingVersions,
     }
-    for case in [Case::Backtrack, Case::Conflict, Case::ReadError] {
+    for case in [
+        Case::Backtrack,
+        Case::Conflict,
+        Case::ReadError,
+        Case::MissingUuid,
+        Case::MissingVersions,
+    ] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let registry = fixture(root)?;
@@ -263,14 +272,40 @@ fn resolvo_backtracks_to_share_one_core_release() -> io::Result<()> {
             root.join("Writer/Compat.toml"),
             "['1']\nCoreLib = '1.1'\n['2']\nCoreLib = '2'\n",
         )?;
-        if matches!(case, Case::ReadError) {
-            fs::create_dir(root.join("CoreLib/Compat.toml"))?;
-        }
         let mut project = format!("[deps]\nReader = '{READER}'\nWriter = '{WRITER}'\n");
-        if matches!(case, Case::Conflict) {
-            project.push_str("[compat]\nWriter = '2'\n");
-        }
+        let expected = match case {
+            Case::ReadError => {
+                fs::create_dir(root.join("CoreLib/Compat.toml"))?;
+                Some((
+                    io::ErrorKind::IsADirectory,
+                    "CoreLib/Compat.toml",
+                    "CoreLib 1.1.0",
+                ))
+            }
+            Case::MissingUuid => {
+                fs::write(
+                    root.join("Reader/Deps.toml"),
+                    format!("['1']\nCoreLib = '{MISSING}'\n"),
+                )?;
+                Some((io::ErrorKind::NotFound, "Registry.toml", MISSING))
+            }
+            Case::MissingVersions => {
+                fs::remove_file(root.join("CoreLib/Versions.toml"))?;
+                Some((
+                    io::ErrorKind::NotFound,
+                    "CoreLib/Versions.toml",
+                    "Reader 1.0.0",
+                ))
+            }
+            Case::Conflict => {
+                project.push_str("[compat]\nWriter = '2'\n");
+                None
+            }
+            Case::Backtrack => None,
+        };
+        let manifest = "manifest_format = '2.0'\n";
         fs::write(root.join("Project.toml"), &project)?;
+        fs::write(root.join("Manifest.toml"), manifest)?;
         let task = environment::load(
             root,
             &versions::Release::parse("1.13.2")?,
@@ -279,12 +314,46 @@ fn resolvo_backtracks_to_share_one_core_release() -> io::Result<()> {
             None,
         )?;
         let result = task.solve_resolvo();
-        assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
-        assert!(!root.join("Manifest.toml").exists());
+        if let Err(error) = &result {
+            assert_eq!(
+                task.solve_resolvo().unwrap_err().to_string(),
+                error.to_string()
+            );
+        }
+        assert_eq!(fs::read(root.join("Project.toml"))?, project.as_bytes());
+        assert_eq!(fs::read(root.join("Manifest.toml"))?, manifest.as_bytes());
         assert!(!root.join("packages").exists());
         match case {
-            Case::Conflict => assert!(matches!(result, Err(resolvo::SolveError::Conflict(_)))),
-            Case::ReadError => assert!(matches!(result, Err(resolvo::SolveError::Metadata(_)))),
+            Case::Conflict => {
+                let resolvo::SolveError::Conflict(message) = result.unwrap_err() else {
+                    panic!("expected a dependency conflict");
+                };
+                for (parent, range) in [
+                    ("Reader 1.0.0", "CoreLib 1,"),
+                    ("Writer 2.0.0", "CoreLib 2,"),
+                ] {
+                    assert!(
+                        message
+                            .lines()
+                            .zip(message.lines().skip(1))
+                            .any(|(package, dep)| package.contains(parent) && dep.contains(range)),
+                        "{message}"
+                    );
+                }
+                for id in ["NameId", "SolvableId", "VersionSetId"] {
+                    assert!(!message.contains(id), "{message}");
+                }
+            }
+            Case::MissingUuid | Case::MissingVersions | Case::ReadError => {
+                let resolvo::SolveError::Metadata(error) = result.unwrap_err() else {
+                    panic!("expected a metadata error");
+                };
+                let (kind, file, detail) = expected.unwrap();
+                assert_eq!(error.kind(), kind, "{error}");
+                for part in [file, detail] {
+                    assert!(error.to_string().contains(part), "{error}");
+                }
+            }
             Case::Backtrack => {
                 let graph = result.unwrap();
                 assert_eq!(graph.roots.required, [READER, WRITER]);
@@ -343,10 +412,9 @@ fn name_only_add_rejects_two_registered_core_libs() -> io::Result<()> {
     .err()
     .expect("name-only add chose a UUID")
     .to_string();
-    assert!(
-        error.contains("CoreLib") && error.contains("ambiguous"),
-        "{error}"
-    );
+    for part in ["CoreLib", "ambiguous", CORE, WRITER] {
+        assert!(error.contains(part), "{error}");
+    }
     Ok(())
 }
 
@@ -384,10 +452,10 @@ fn no_candidate_when_releases_are_yanked_or_incompatible_with_the_runtime() -> i
         "{error}"
     );
     let error = task.solve_resolvo().unwrap_err();
-    assert!(
-        matches!(&error, resolvo::SolveError::Conflict(message) if message.contains("CoreLib")),
-        "{error}"
-    );
+    assert!(matches!(error, resolvo::SolveError::Conflict(_)));
+    for part in ["CoreLib", "Julia 2", "Julia 1.13.2"] {
+        assert!(error.to_string().contains(part), "{error}");
+    }
     assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
     assert!(!root.join("Manifest.toml").exists());
     Ok(())
@@ -495,10 +563,13 @@ fn resolvo_propagates_manifest_attempt_metadata_errors() -> io::Result<()> {
         Some("Adapter"),
         None,
     )?;
-    assert!(matches!(
-        task.solve_resolvo(),
-        Err(resolvo::SolveError::Metadata(_))
-    ));
+    let resolvo::SolveError::Metadata(error) = task.solve_resolvo().unwrap_err() else {
+        panic!("expected malformed registry metadata");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    for part in ["Reader 1.0.0", "Reader/Compat.toml", "TOML parse error"] {
+        assert!(error.to_string().contains(part), "{error}");
+    }
     assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
     assert_eq!(fs::read_to_string(root.join("Manifest.toml"))?, manifest);
     Ok(())
