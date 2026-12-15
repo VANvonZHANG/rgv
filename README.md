@@ -76,6 +76,8 @@ Use this option only for trusted packages. Selectors run with your permissions. 
 
 To run trusted package builds, use `rgv sync --locked --allow-build-scripts` or `rgv instantiate --locked --allow-build-scripts`. A build runs in the package's `deps` directory after RGV installs the required Artifacts. RGV builds dependencies first. Each build uses a temporary project with the package's direct dependencies and your original Manifest. Path packages build in place. For registered and Git packages, RGV copies the verified source into a private depot under the first writable depot. After all builds succeed, `rgv run` and `rgv precompile` search that copy first for the same Manifest. Launching Julia directly with the original depot path bypasses the copy. Review the scripts before you grant permission. The Artifact selector flag grants no build permission. RGV rejects separate build projects and extra build targets that need dependency resolution.
 
+Each build saves its output under `logs/rgv/builds` in the first writable depot. If a script fails, RGV reports the package, exit status, log path, and last 8 KiB of output. Fix the cause and repeat the same command. The previous log remains available.
+
 ### Use a local Artifact or a replacement tree
 
 Both locked commands read `artifacts/Overrides.toml` from Julia's depots after selecting the platform. To use a local Zstd installation, add this entry to the file in your first depot. Use the same depot order for restore and `rgv run`.
