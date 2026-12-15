@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 
 
@@ -42,7 +43,7 @@ def read_graph(path):
     return packages
 
 
-def solve(solver, base, project, registry, julia, binary, *, conflict=False):
+def solve(solver, base, project, registry, julia, binary, *, conflict=False, samples=None):
     run = base / solver
     directory = run / "project"
     directory.mkdir(parents=True)
@@ -64,7 +65,31 @@ def solve(solver, base, project, registry, julia, binary, *, conflict=False):
         env.update(RGV_TEST_SOLVER=solver, RGV_TEST_REGISTRY=str(registry),
                    PATH=str(runtime / "bin"))
         command = [binary, "--ignored", "--exact", "resolver::comparison::export_graph"]
+    env.pop("RGV_TEST_BENCHMARK", None)
+    if samples is not None:
+        env["RGV_TEST_BENCHMARK"] = "1"
+    before = os.times()
+    start = time.monotonic()
     subprocess.run(command, cwd=run, env=env, check=True)
+    process_ms = 1000 * (time.monotonic() - start)
+    after = os.times()
+    if samples is not None:
+        cpu_ms = 1000 * (after.children_user + after.children_system
+                         - before.children_user - before.children_system)
+        lines = (run / "timing.tsv").read_text().splitlines()
+        for phase, line in zip(("cold", "warm"), lines, strict=True):
+            setup, elapsed, peak, reads = line.split("\t")
+            samples.append(dict(phase=phase, setup_ms=round(float(setup), 3),
+                                solve_ms=round(float(elapsed), 3), peak_kib=int(peak),
+                                registry_reads=int(reads), process_ms=round(process_ms, 3),
+                                cpu_ms=round(cpu_ms, 3)))
+        if conflict:
+            if not (run / "warm-conflict.txt").read_text().strip() or (run / "warm-graph.tsv").exists():
+                raise AssertionError(f"{solver} did not repeat the conflict")
+        else:
+            errors = list(differences(solver, read_graph(run / "graph.tsv"), read_graph(run / "warm-graph.tsv")))
+            if errors:
+                raise AssertionError("\n".join(errors))
     if list(directory.iterdir()) != [project_file] or project_file.read_bytes() != project:
         raise AssertionError(f"{solver} changed the project")
     if (depot / "packages").exists():
