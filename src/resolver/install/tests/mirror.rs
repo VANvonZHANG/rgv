@@ -35,7 +35,7 @@ fn restore_zstd_project() -> Result<()> {
         arch: env::consts::ARCH,
         ..TARGET
     };
-    let roots = restore(
+    let installed = restore(
         &lock,
         std::slice::from_ref(&shared),
         &cache,
@@ -56,7 +56,7 @@ fn restore_zstd_project() -> Result<()> {
     let mut requests = server.requests();
     requests.sort();
     assert_eq!(requests, expected);
-    assert_eq!(roots.len(), 3);
+    assert_eq!(installed.roots.len(), 3);
     let wrapper = shared.join("packages/Zstd_jll/YX1LN");
     let glibc = artifacts::read(&wrapper, target, Default::default())?;
     assert_eq!(glibc.len(), 1);
@@ -94,7 +94,7 @@ fn restore_zstd_project() -> Result<()> {
     assert!(chmod("a-w")?.success());
     let reused = restore(&second, &depots, &unused, &server.url, false, target, &[]);
     assert!(chmod("u+w")?.success());
-    assert_eq!(reused?, roots);
+    assert_eq!(reused?, installed);
     assert!(!fresh.exists() && !unused.exists());
 
     fs::remove_dir_all(cache.join("downloads"))?;
@@ -107,7 +107,7 @@ fn restore_zstd_project() -> Result<()> {
         target,
         &[],
     )?;
-    assert_eq!(offline.len(), 3);
+    assert_eq!(offline.roots.len(), 3);
     assert_eq!(server.requests().len(), expected.len());
     fs::remove_dir_all(cache)?;
 

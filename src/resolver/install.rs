@@ -26,6 +26,12 @@ mod overrides;
 mod tests;
 mod tree;
 
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Installation {
+    roots: BTreeMap<Uuid, PathBuf>,
+    artifacts: Vec<(Uuid, String, ObjectId)>,
+}
+
 pub(super) fn restore(
     lock: &LockedEnvironment,
     depots: &[PathBuf],
@@ -34,7 +40,7 @@ pub(super) fn restore(
     offline: bool,
     target: Target<'_>,
     prefetch: &[crate::ArtifactRequest],
-) -> Result<BTreeMap<Uuid, PathBuf>> {
+) -> Result<Installation> {
     let mut requests: BTreeMap<Uuid, BTreeSet<&str>> = BTreeMap::new();
     for crate::ArtifactRequest { package, name } in prefetch {
         let mut matches = lock.packages.iter().filter(|(_, pkg)| pkg.name == *package);
@@ -56,7 +62,7 @@ pub(super) fn restore(
         offline,
         downloads: None,
     };
-    let mut roots = BTreeMap::new();
+    let mut installed = Installation::default();
     let mut bindings = Vec::new();
     for (&uuid, package) in &lock.packages {
         let root = match &package.source {
@@ -100,13 +106,16 @@ pub(super) fn restore(
             )
         })?;
         for artifact in selected {
+            installed
+                .artifacts
+                .push((uuid, artifact.name.clone(), artifact.tree));
             bindings.push((&package.name, uuid, artifact));
         }
-        roots.insert(uuid, root);
+        installed.roots.insert(uuid, root);
     }
 
     let Some((package, uuid, artifact)) = bindings.first() else {
-        return Ok(roots);
+        return Ok(installed);
     };
     let mut overrides = Overrides::load(depots).with_context(|| {
         format!(
@@ -149,7 +158,7 @@ pub(super) fn restore(
                 message
             })?;
     }
-    Ok(roots)
+    Ok(installed)
 }
 
 fn server_url(server: &Url, segments: &[&str]) -> Result<Url> {

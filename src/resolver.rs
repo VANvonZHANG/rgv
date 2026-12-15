@@ -466,7 +466,7 @@ pub fn restore(
             None
         },
     };
-    let roots = install::restore(
+    let installed = install::restore(
         &lock,
         &runtime.depots,
         &cache,
@@ -476,7 +476,7 @@ pub fn restore(
         &options.prefetch_artifact,
     )?;
     if options.allow_build_scripts {
-        install::builds::run(&runtime, &lock, &roots, offline)?;
+        install::builds::run(&runtime, &lock, &installed, offline)?;
     }
     Ok(())
 }
