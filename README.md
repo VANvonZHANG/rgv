@@ -74,7 +74,7 @@ Some packages run `.pkg/select_artifacts.jl` to choose a build. The selector can
 
 Use this option only for trusted packages. Selectors run with your permissions. RGV passes the selected Julia runtime's platform triplet and verifies the trees the selector requests. Empty or malformed output stops the restore. The offline option restricts RGV downloads and sets `JULIA_PKG_OFFLINE=true`. It cannot prevent a script from accessing the network.
 
-To run trusted local package builds, use `rgv sync --locked --allow-build-scripts` or `rgv instantiate --locked --allow-build-scripts`. A build runs in the package's `deps` directory after RGV installs the required Artifacts. It can change your working tree. Review the scripts before you grant permission. The Artifact selector flag grants no build permission. RGV rejects separate build projects and extra build targets that need dependency resolution.
+To run trusted local package builds, use `rgv sync --locked --allow-build-scripts` or `rgv instantiate --locked --allow-build-scripts`. A build runs in the package's `deps` directory after RGV installs the required Artifacts. RGV builds dependencies first. Each build uses a temporary project with the package's direct dependencies and your original Manifest. The script can change your working tree. Review the scripts before you grant permission. The Artifact selector flag grants no build permission. RGV rejects separate build projects and extra build targets that need dependency resolution.
 
 ### Use a local Artifact or a replacement tree
 

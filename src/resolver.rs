@@ -476,7 +476,7 @@ pub fn restore(
         &options.prefetch_artifact,
     )?;
     if options.allow_build_scripts {
-        install::builds::run(&runtime, directory, &lock, &roots, offline)?;
+        install::builds::run(&runtime, &lock, &roots, offline)?;
     }
     Ok(())
 }

@@ -413,3 +413,21 @@ fn accepts_only_supported_git_sources_and_keeps_the_locked_tree() {
         );
     }
 }
+
+#[test]
+fn only_cycles_between_builds_block_the_order() {
+    let cycle = MANIFEST.replace(r#"["Unicode"]"#, r#"["Dates", "Unicode"]"#);
+    let wrapper = uuid::uuid!("3161d3a3-bdf6-5164-811a-617609db77b4");
+    let unicode = uuid::uuid!("4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5");
+    let scripts = BTreeSet::from([wrapper, unicode]);
+    let lock = check(PROJECT, &cycle).unwrap();
+    assert_eq!(lock.build_order(&scripts).unwrap(), [unicode, wrapper]);
+
+    let blocked = cycle.replace(
+        "[[deps.Unicode]]",
+        "[[deps.Unicode]]\ndeps = [\"Zstd_jll\"]",
+    );
+    let lock = check(PROJECT, &blocked).unwrap();
+    let err = lock.build_order(&scripts).unwrap_err();
+    assert!(err.to_string().contains("cycle"));
+}

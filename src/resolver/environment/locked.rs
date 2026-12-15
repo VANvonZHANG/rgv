@@ -23,10 +23,45 @@ pub(crate) struct LockedEnvironment {
     pub packages: BTreeMap<Uuid, LockedPackage>,
 }
 
+impl LockedEnvironment {
+    pub(crate) fn build_order(&self, scripts: &BTreeSet<Uuid>) -> io::Result<Vec<Uuid>> {
+        let mut pending = BTreeMap::new();
+        for &id in scripts {
+            let mut required = BTreeSet::new();
+            let mut seen = BTreeSet::new();
+            let mut stack: Vec<_> = self.packages[&id].deps.values().copied().collect();
+            while let Some(dep) = stack.pop() {
+                if scripts.contains(&dep) {
+                    required.insert(dep);
+                } else if seen.insert(dep) {
+                    stack.extend(self.packages[&dep].deps.values().copied());
+                }
+            }
+            pending.insert(id, required);
+        }
+        let mut order = Vec::with_capacity(scripts.len());
+        while let Some((&id, _)) = pending.iter().find(|(_, deps)| deps.is_empty()) {
+            order.push(id);
+            pending.remove(&id);
+            for deps in pending.values_mut() {
+                deps.remove(&id);
+            }
+        }
+        if let Some((&id, _)) = pending.first_key_value() {
+            return Err(io::Error::other(format!(
+                "dependency cycle blocks build of {} ({id})",
+                self.packages[&id].name
+            )));
+        }
+        Ok(order)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct LockedPackage {
     pub name: String,
     pub source: Source,
+    pub deps: BTreeMap<String, Uuid>,
 }
 
 #[derive(Debug)]
@@ -219,19 +254,8 @@ impl LockedProject {
                 "locked dependency {name} is missing from the local project's [{table}]"
             ))),
         };
-        match links {
-            Some(Links::Ids(ids)) => {
-                for (name, id) in ids {
-                    check(name, *id)?;
-                }
-            }
-            Some(Links::Names(names)) => {
-                // validate_entries has already checked that each name resolves uniquely.
-                for name in names {
-                    check(name, self.lock.deps[name][0].uuid)?;
-                }
-            }
-            None => {}
+        for (name, id) in self.lock.dependencies(links) {
+            check(&name, id)?;
         }
         if let Some((name, id)) = declared.first_key_value() {
             return Err(io::Error::other(format!(
@@ -278,8 +302,20 @@ impl LockedProject {
 }
 
 impl Manifest {
+    fn dependencies(&self, links: Option<&Links>) -> BTreeMap<String, Uuid> {
+        match links {
+            Some(Links::Ids(ids)) => ids.clone(),
+            // validate_entries has already checked that each name resolves uniquely.
+            Some(Links::Names(names)) => names
+                .iter()
+                .map(|name| (name.clone(), self.deps[name][0].uuid))
+                .collect(),
+            None => BTreeMap::new(),
+        }
+    }
+
     fn validate(
-        self,
+        &self,
         project: &Requirements,
         version: &Release,
         stdlibs: &HashMap<String, Builtin>,
@@ -297,23 +333,24 @@ impl Manifest {
             spec.check("julia", version)?;
         }
         let mut packages = BTreeMap::new();
-        for (name, group) in self.deps {
+        for (name, group) in &self.deps {
             for entry in group {
                 let uuid = entry.uuid;
-                let direct = project.deps.get(&name) == Some(&uuid)
-                    || project.weakdeps.get(&name) == Some(&uuid);
+                let direct = project.deps.get(name) == Some(&uuid)
+                    || project.weakdeps.get(name) == Some(&uuid);
                 let spec = if direct {
                     project.specs.get(name.as_str())
                 } else {
                     None
                 };
                 let source =
-                    entry.into_source(&name, stdlibs.get(&uuid.to_string()), spec, manifest_dir)?;
+                    entry.source(name, stdlibs.get(&uuid.to_string()), spec, manifest_dir)?;
                 packages.insert(
                     uuid,
                     LockedPackage {
                         name: name.clone(),
                         source,
+                        deps: self.dependencies(entry.deps.as_ref()),
                     },
                 );
             }
@@ -330,8 +367,8 @@ impl Manifest {
 }
 
 impl ManifestEntry {
-    fn into_source(
-        self,
+    fn source(
+        &self,
         name: &str,
         builtin: Option<&Builtin>,
         spec: Option<&VersionSpec>,
@@ -343,7 +380,7 @@ impl ManifestEntry {
             .map(Release::parse)
             .transpose()
             .map_err(|e| io::Error::other(format!("{name}: {e}")))?;
-        if let Some(path) = self.path {
+        if let Some(path) = &self.path {
             if builtin.is_some() {
                 return Err(io::Error::other(format!(
                     "{name}: path {path:?} conflicts with bundled standard library"
@@ -386,15 +423,16 @@ impl ManifestEntry {
         }
         let tree = self
             .tree
+            .as_deref()
             .ok_or_else(|| io::Error::other(format!("missing git-tree-sha1 for {name}")))?;
-        let origin = match self.url {
+        let origin = match &self.url {
             Some(url) => {
                 if self.rev.as_deref().is_some_and(|rev| rev.trim().is_empty()) {
                     return Err(io::Error::other(format!("empty repo-rev for {name}")));
                 }
                 Origin::Git(GitSource {
-                    subdir: self.subdir,
-                    repository: repository(&url, manifest_dir)
+                    subdir: self.subdir.clone(),
+                    repository: repository(url, manifest_dir)
                         .map_err(|e| io::Error::other(format!("{name}: {e}")))?,
                 })
             }
