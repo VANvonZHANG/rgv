@@ -1,4 +1,4 @@
-"""Replay StochParticles and the eight-to-seven conflict with all three solvers."""
+"""Replay StochParticles and the eight-to-seven conflict with Julia Pkg and the native solver."""
 
 import argparse
 import csv
@@ -8,14 +8,13 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from solvers import GENERAL_SHA256, ROOT, build_tests, differences, solve
+from solvers import GENERAL_SHA256, ROOT, build_tests, comparison_solvers, differences, solve
 
 
 REPLAY = ROOT / "profiles/2026-12-09/replay.tar.gz"
 REPLAY_SHA256 = "233a886bdf414de3917061ab5098c99fc9a9fcda498e31807d9177c7e4f14eef"
 SELECTION_SHA256 = "37b352cc64aee476ab9086b5ae6365772150624b32eb169aaec5c156365ff5b6"
 GRAPH_SHA256 = "2269416c94f088da30d68e695fd5b9b92986a94bb0c1d93e41154291f3e3983d"
-SOLVERS = ("pkg", "pubgrub", "resolvo")
 FIELDS = ("trial", "case", "solver", "phase", "setup_ms", "solve_ms", "peak_kib",
           "registry_reads", "process_ms", "cpu_ms")
 
@@ -39,7 +38,7 @@ def main():
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="raw samples CSV")
     parser.add_argument("--trials", type=int, default=5, help="fresh processes per case and solver")
-    args = parser.parse_args()
+    args, solvers = comparison_solvers(parser)
     if args.trials < 1:
         parser.error("--trials must be positive")
     for path, expected in ((args.archive, GENERAL_SHA256), (REPLAY, REPLAY_SHA256)):
@@ -65,8 +64,8 @@ def main():
             print(f"{case} Project.toml SHA-256 {sha256(project).hexdigest()}", flush=True)
             reference = None
             for trial in range(1, args.trials + 1):
-                start = (trial - 1) % len(SOLVERS)
-                for solver in SOLVERS[start:] + SOLVERS[:start]:
+                start = (trial - 1) % len(solvers)
+                for solver in solvers[start:] + solvers[:start]:
                     print(f"{case} {trial}/{args.trials} {solver}", flush=True)
                     samples = []
                     graph = solve(solver, base / case / str(trial), project, registry, julia,

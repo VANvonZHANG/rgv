@@ -117,7 +117,7 @@ fn preview_returns_shared_dependencies_and_renders_manifest_changes() -> io::Res
         ]
     );
     let mut output = Vec::new();
-    task.write_changes(&graph, &mut output)?;
+    task.write_changes(&graph, &mut output, false)?;
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!(
@@ -511,20 +511,20 @@ fn resolvo_preserves_the_manifest_before_relaxing() -> io::Result<()> {
             Some(add),
             None,
         )?;
-        let graph = task.solve_resolvo().unwrap();
+        let Preview { graph, report } = task.preview_resolvo().unwrap();
         assert_eq!(
             graph.packages[ADAPTER].version, adapter,
             "{add} {core} {writer}"
         );
         assert_eq!(graph.packages[CORE].version, selected);
         assert!(!graph.packages.contains_key(READER));
-        let mut output = Vec::new();
-        task.write_changes(&graph, &mut output)?;
-        let output = String::from_utf8(output).unwrap();
+        let output = String::from_utf8(report).unwrap();
         assert!(output.contains(&format!("+ Adapter [{ADAPTER}] {adapter}\n")));
         assert!(output.contains(&format!("- Reader [{READER}] 1.0.0\n")));
         if core != selected {
             assert!(output.contains(&format!("~ CoreLib [{CORE}] {core} -> {selected}\n")));
+        } else {
+            assert!(output.contains(&format!("= CoreLib [{CORE}] {selected}\n")));
         }
         if writer == "1.0.0" {
             assert_eq!(graph.packages[WRITER].version, writer);

@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use std::io::Write;
 
 #[test]
@@ -17,19 +18,45 @@ fn export_graph() -> anyhow::Result<()> {
         runtime.version.to_string(),
         &mut Default::default(),
     )?;
-    let task = environment::load(project, &runtime.version, registry, None, None)?;
+    let add = env::var("RGV_TEST_ADD").ok();
+    let update = env::var("RGV_TEST_UPDATE").ok();
+    let task = environment::load(
+        project,
+        &runtime.version,
+        registry,
+        add.as_deref(),
+        update.as_deref(),
+    );
+    let benchmark = env::var_os("RGV_TEST_BENCHMARK").is_some();
+    if !benchmark && env::var("RGV_TEST_SOLVER")? == "resolvo" {
+        let preview = task
+            .map_err(resolvo::SolveError::Metadata)
+            .and_then(|task| task.preview_resolvo());
+        match preview {
+            Ok(Preview { graph, report }) => {
+                fs::write("preview.txt", report)?;
+                write_graph(&graph, "")?;
+            }
+            Err(resolvo::SolveError::Conflict(message)) => fs::write("conflict.txt", message)?,
+            Err(resolvo::SolveError::Metadata(error)) => {
+                fs::write("metadata.txt", error.to_string())?
+            }
+        }
+        return Ok(());
+    }
+    let task = task?;
     let setup = ms(start.elapsed());
-    if env::var_os("RGV_TEST_BENCHMARK").is_none() {
+    if !benchmark {
         return solve(&task, "");
     }
-    let mut timing = std::fs::File::create("timing.tsv")?;
+    let mut timing = fs::File::create("timing.tsv")?;
     let mut previous = 0;
     for (prefix, setup) in [("", setup), ("warm-", 0.0)] {
         let start = Instant::now();
         solve(&task, prefix)?;
         let elapsed = ms(start.elapsed());
         let loaded = task.registry.borrow().loaded_packages();
-        let status = std::fs::read_to_string("/proc/self/status")?;
+        let status = fs::read_to_string("/proc/self/status")?;
         let peak = status
             .lines()
             .find(|line| line.starts_with("VmHWM:"))
@@ -59,12 +86,16 @@ fn solve(task: &SolveTask, prefix: &str) -> anyhow::Result<()> {
     let graph = match graph {
         Ok(graph) => graph,
         Err(message) => {
-            std::fs::write(format!("{prefix}conflict.txt"), message)?;
+            fs::write(format!("{prefix}conflict.txt"), message)?;
             return Ok(());
         }
     };
 
-    let mut out = std::fs::File::create(format!("{prefix}graph.tsv"))?;
+    write_graph(&graph, prefix)
+}
+
+fn write_graph(graph: &SolveGraph, prefix: &str) -> anyhow::Result<()> {
+    let mut out = fs::File::create(format!("{prefix}graph.tsv"))?;
     for (uuid, package) in &graph.packages {
         let source = match &package.source {
             Source::Registered { tree } => tree.as_str(),

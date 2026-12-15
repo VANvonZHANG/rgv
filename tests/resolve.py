@@ -1,5 +1,6 @@
-"""Exercise the public preview command against a local registry without package downloads."""
+"""Exercise the internal resolvo and public PubGrub previews against a local registry."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 import json
@@ -8,6 +9,8 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 from uuid import UUID
+
+from solvers import build_tests, check_native, native_command
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,76 +52,7 @@ def registry_at(registry):
         (package / "Versions.toml").write_text(versions)
 
 
-def run_checks(base):
-    registry = base / "registry"
-    project = base / "project"
-    registry.mkdir()
-    project.mkdir()
-    registry_at(registry)
-    project_file = project / "Project.toml"
-    manifest = project / "Manifest.toml"
-
-    def project_with(*names, compat=""):
-        deps = "".join(f'{name} = "{IDS[name]}"\n' for name in names)
-        project_file.write_text(f"[deps]\n{deps}{compat}")
-
-    def preview(*args, succeeds=True, snapshot=registry, julia=JULIA, env=None, flags=()):
-        files = (project_file, manifest)
-        before = [f.read_bytes() if f.exists() else None for f in files]
-        result = subprocess.run(
-            [RGV, "--julia", julia, *flags, "--project", project, "--depot", base / "depot",
-             "resolve", "--registry", snapshot, *args],
-            capture_output=True, text=True, timeout=90, env=env,
-        )
-        after = [f.read_bytes() if f.exists() else None for f in files]
-        assert before == after, "preview changed a project file"
-        assert result.returncode == (0 if succeeds else 1), result.stderr or result.stdout
-        return result.stdout if succeeds else result.stderr
-
-    project_with("Reader")
-    assert f'+ CoreLib [{IDS["CoreLib"]}] 1.1.0' in preview()
-    error = preview("--add", "Writer", succeeds=False)
-    for detail in ("Reader", "Writer", "CoreLib", "no compatible dependency resolution"):
-        assert detail in error, error
-
-    project_with("WeakClient")
-    assert "+ CoreLib" not in preview()
-    assert "+ CoreLib" in preview("--add", "CoreLib@2")
-    error = preview("--add", "CoreLib@1", succeeds=False)
-    assert "WeakClient" in error and "CoreLib" in error, error
-
-    project_with("CoreLib")
-    manifest.write_text(f'manifest_format = "2.0"\n[[deps.CoreLib]]\nuuid = "{IDS["CoreLib"]}"\nversion = "1.0.0"\n')
-    assert "0 package changes; 1 kept" in preview()
-    addition = preview("--add", "Adapter")
-    assert f'+ Adapter [{IDS["Adapter"]}] 1.0.0' in addition and "1 package changes; 1 kept" in addition, addition
-    update = preview("--update", "CoreLib")
-    assert f'~ CoreLib [{IDS["CoreLib"]}] 1.0.0 -> 2.0.0' in update, update
-
-    original = manifest.read_text()
-    manifest.write_text(original + 'path = "../CoreLib"\n')
-    assert "unsupported path" in preview(succeeds=False)
-    manifest.write_text(original + 'repo-url = "https://example.invalid/CoreLib.git"\n')
-    assert "unsupported Git" in preview(succeeds=False)
-    manifest.write_text(original)
-
-    project_with("Writer")
-    changed = preview()
-    assert f'~ CoreLib [{IDS["CoreLib"]}] 1.0.0 -> 2.0.0' in changed, changed
-
-    project_with("CoreLib", compat='[compat]\njulia = "999"\n')
-    assert "requires Julia 999" in preview(succeeds=False)
-
-    # A JLL build number participates in Julia's release ordering.
-    versions_file = registry / "CoreLib" / "Versions.toml"
-    with versions_file.open("a") as f:
-        for build in (2, 10):
-            f.write(f'["1.1.0+{build}"]\ngit-tree-sha1 = "{"0" * 40}"\n')
-    manifest.unlink()
-    project_with("Reader")
-    expected = preview()
-    assert f'+ CoreLib [{IDS["CoreLib"]}] 1.1.0+10' in expected
-
+def check_cache(base, registry, versions_file, preview, expected):
     archive = base / "registry.tar.gz"
     with tarfile.open(archive, "w:gz") as f:
         f.add(registry, arcname=".")
@@ -126,7 +60,6 @@ def run_checks(base):
     descriptor.write_text(f'uuid = "{UUID(int=10)}"\npath = "{archive.name}"\ngit-tree-sha1 = "{"0" * 40}"\n')
     cache = base / "cache"
     cache_env = dict(os.environ, RGV_CACHE_DIR=str(cache))
-    # Two processes can prepare the same immutable snapshot simultaneously.
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(preview, snapshot=descriptor, env=cache_env) for _ in range(2)]
         assert all(job.result() == expected for job in jobs)
@@ -151,7 +84,6 @@ def run_checks(base):
     assert preview(snapshot=descriptor, env=dict(default_env, JV_CACHE_DIR=str(legacy_override))) == expected
     assert list(legacy_override.glob("registry-snapshot-v1/*.sqlite3"))
 
-    # A stale descriptor hash cannot make changed archive bytes reuse old metadata.
     with versions_file.open("a") as f:
         f.write(f'["1.1.1"]\ngit-tree-sha1 = "{"0" * 40}"\n')
     with tarfile.open(archive, "w:gz") as f:
@@ -160,13 +92,35 @@ def run_checks(base):
     assert f'+ CoreLib [{IDS["CoreLib"]}] 1.1.1' in changed
     current, = set(cache.glob("registry-snapshot-v1/*.sqlite3")) - set(entries)
 
-    # An unreadable cache is rebuilt from the original archive.
     current.write_bytes(b"invalid cache")
     assert preview(snapshot=descriptor, env=cache_env) == changed
     assert current.read_bytes().startswith(b"SQLite format 3")
     assert preview("--no-registry-cache", snapshot=archive, env=cache_env) == changed
 
-    # Model an installed distribution whose executable cannot be run.
+
+def inputs(project):
+    return {path.name: path.read_bytes() for path in project.iterdir()}
+
+
+def internal_preview(binary, project, registry, julia, expected, **options):
+    before = inputs(project)
+    with TemporaryDirectory() as work:
+        run = Path(work).resolve()
+        (run / "project").symlink_to(project)
+        (run / "depot").mkdir()
+        env = dict(os.environ)
+        command = native_command(run, env, "resolvo", registry, julia, binary, **options)
+        result = subprocess.run(command, cwd=run, env=env, capture_output=True, text=True, timeout=90)
+        check_native(run)
+        assert before == inputs(project), "preview changed a project file"
+        assert result.returncode == 0, result.stdout + result.stderr
+        reports = {path.stem: path.read_text() for path in run.glob("*.txt")}
+        assert reports.keys() == {expected}, reports
+        assert (run / "graph.tsv").exists() == (expected == "preview"), reports
+        return reports[expected]
+
+
+def run_checks(base, binary):
     distribution = base / "distribution"
     executable = distribution / "bin/julia"
     executable.parent.mkdir(parents=True)
@@ -178,6 +132,105 @@ def run_checks(base):
     builtin.mkdir(parents=True)
     builtin_id = UUID(int=77)
     (builtin / "Project.toml").write_text(f'name = "ExampleStdlib"\nuuid = "{builtin_id}"\nversion = "2.3.0"\n')
+    registry = base / "registry"
+    project = base / "project"
+    registry.mkdir()
+    project.mkdir()
+    registry_at(registry)
+    project_file = project / "Project.toml"
+    manifest = project / "Manifest.toml"
+
+    def project_with(*names, compat=""):
+        deps = "".join(f'{name} = "{IDS[name]}"\n' for name in names)
+        project_file.write_text(f"[deps]\n{deps}{compat}")
+
+    def preview(*args, expected="preview", snapshot=registry, julia=JULIA, env=None, flags=()):
+        if binary is not None:
+            options = {args[0].removeprefix("--"): args[1]} if args else {}
+            return internal_preview(binary, project, registry, executable, expected, **options)
+        before = inputs(project)
+        result = subprocess.run(
+            [RGV, "--julia", julia, *flags, "--project", project, "--depot", base / "depot",
+             "resolve", "--registry", snapshot, *args],
+            capture_output=True, text=True, timeout=90, env=env,
+        )
+        assert result.returncode == (0 if expected == "preview" else 1), result.stderr or result.stdout
+        output = result.stdout if expected == "preview" else result.stderr
+        assert before == inputs(project), "preview changed a project file"
+        assert not (base / "depot/packages").exists(), "preview installed packages"
+        return output
+
+    project_with("Reader")
+    assert f'+ CoreLib [{IDS["CoreLib"]}] 1.1.0' in preview()
+    error = preview("--add", "Writer", expected="conflict")
+    for detail in ("Reader", "Writer", "CoreLib", "no compatible dependency resolution"):
+        assert detail in error, error
+
+    project_with("WeakClient")
+    assert "+ CoreLib" not in preview()
+    assert "+ CoreLib" in preview("--add", "CoreLib@2")
+    error = preview("--add", "CoreLib@1", expected="conflict")
+    assert "WeakClient" in error and "CoreLib" in error, error
+
+    project_with("CoreLib")
+    manifest.write_text(f'manifest_format = "2.0"\n[[deps.CoreLib]]\nuuid = "{IDS["CoreLib"]}"\nversion = "1.0.0"\n')
+    assert "0 package changes; 1 kept" in preview()
+    addition = preview("--add", "Adapter")
+    assert f'+ Adapter [{IDS["Adapter"]}] 1.0.0' in addition and "1 package changes; 1 kept" in addition, addition
+    if binary is not None:
+        assert f'= CoreLib [{IDS["CoreLib"]}] 1.0.0' in addition, addition
+    update = preview("--update", "CoreLib")
+    assert f'~ CoreLib [{IDS["CoreLib"]}] 1.0.0 -> 2.0.0' in update, update
+
+    original = manifest.read_text()
+    manifest.write_text(original + 'path = "../CoreLib"\n')
+    assert "unsupported path" in preview(expected="metadata")
+    manifest.write_text(original + 'repo-url = "https://example.invalid/CoreLib.git"\n')
+    assert "unsupported Git" in preview(expected="metadata")
+    manifest.write_text(original)
+
+    project_with("Writer")
+    changed = preview()
+    assert f'~ CoreLib [{IDS["CoreLib"]}] 1.0.0 -> 2.0.0' in changed, changed
+
+    if binary is not None:
+        project_with("Reader")
+        manifest.write_text(
+            f'[[CoreLib]]\nuuid = "{IDS["CoreLib"]}"\nversion = "2.0.0"\n'
+            f'[[Writer]]\nuuid = "{IDS["Writer"]}"\nversion = "1.0.0"\n'
+        )
+        report = preview().splitlines()
+        assert report[1:] == [
+            f'~ CoreLib [{IDS["CoreLib"]}] 2.0.0 -> 1.1.0',
+            f'+ Reader [{IDS["Reader"]}] 1.0.0',
+            f'- Writer [{IDS["Writer"]}] 1.0.0',
+            "3 package changes; 0 kept at their Manifest versions",
+        ], report
+        compat = registry / "Reader/Compat.toml"
+        original = compat.read_bytes()
+        compat.write_text("invalid = [")
+        error = preview(expected="metadata")
+        for detail in ("Reader 1.0.0", "Reader/Compat.toml", "TOML parse error"):
+            assert detail in error, error
+        assert "no compatible dependency resolution" not in error
+        compat.write_bytes(original)
+
+    project_with("CoreLib", compat='[compat]\njulia = "999"\n')
+    error = preview(expected="conflict")
+    assert ("requires Julia 999" if binary is None else "Julia 999") in error, error
+
+    # A JLL build number participates in Julia's release ordering.
+    versions_file = registry / "CoreLib" / "Versions.toml"
+    with versions_file.open("a") as f:
+        for build in (2, 10):
+            f.write(f'["1.1.0+{build}"]\ngit-tree-sha1 = "{"0" * 40}"\n')
+    manifest.unlink()
+    project_with("Reader")
+    expected = preview()
+    assert f'+ CoreLib [{IDS["CoreLib"]}] 1.1.0+10' in expected
+
+    if binary is None:
+        check_cache(base, registry, versions_file, preview, expected)
 
     def native(*args, **kwargs):
         return preview(*args, julia=executable, **kwargs)
@@ -193,7 +246,13 @@ def run_checks(base):
     assert "0 package changes; 1 kept" in native()
     prefixed = project / "JuliaManifest-v1.13.toml"
     prefixed.write_text(f'[[CoreLib]]\nuuid = "{IDS["CoreLib"]}"\nversion = "1.0.0"\npinned = true\n')
-    assert "pin" in native(succeeds=False)
+    if binary is None:
+        assert "unsupported pin" in native(expected="metadata")
+    else:
+        assert f'= CoreLib [{IDS["CoreLib"]}] 1.0.0' in native("--update", "CoreLib")
+        error = native("--add", "Writer", expected="conflict")
+        for detail in ("Writer", "CoreLib", IDS["CoreLib"], "pinned to 1.0.0"):
+            assert detail in error, error
 
     with alternate_project.open("r+") as f:
         content = f.read()
@@ -201,7 +260,10 @@ def run_checks(base):
         f.write('manifest = "custom.toml"\n' + content)
     (project / "custom.toml").write_text(f'[[CoreLib]]\nuuid = "{IDS["CoreLib"]}"\nversion = "2.0.0"\n')
     assert "0 package changes; 1 kept" in native()
-    assert "no compatible dependency resolution" in native("--add","CoreLib@~1.1",succeeds=False)
+    assert "no compatible dependency resolution" in native("--add", "CoreLib@~1.1", expected="conflict")
+
+    if binary is not None:
+        return
 
     launcher = base / "julialauncher"
     launcher.touch()
@@ -214,6 +276,11 @@ def run_checks(base):
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory(prefix="rgv-resolver-") as work:
-        run_checks(Path(work))
-    print("PubGrub preview checks passed")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--solver", choices=("pubgrub", "resolvo", "both"), default="both")
+    args = parser.parse_args()
+    for solver in ("pubgrub", "resolvo"):
+        if args.solver in ("both", solver):
+            with TemporaryDirectory(prefix="rgv-resolver-") as work:
+                run_checks(Path(work).resolve(), build_tests(release=False) if solver == "resolvo" else None)
+            print(f"{solver} preview checks passed")

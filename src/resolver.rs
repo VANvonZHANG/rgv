@@ -193,6 +193,12 @@ struct SolveGraph {
     packages: BTreeMap<String, SelectedPackage>,
 }
 
+#[cfg(test)]
+struct Preview {
+    graph: SolveGraph,
+    report: Vec<u8>,
+}
+
 struct PackageVersions {
     versions: Vec<String>,
     builtin: bool,
@@ -401,7 +407,21 @@ impl SolveTask {
         result
     }
 
-    fn write_changes(&self, graph: &SolveGraph, mut out: impl io::Write) -> io::Result<()> {
+    #[cfg(test)]
+    fn preview_resolvo(&self) -> Result<Preview, resolvo::SolveError> {
+        let graph = self.solve_resolvo()?;
+        let mut report = Vec::new();
+        self.write_changes(&graph, &mut report, true)
+            .expect("writing to a Vec cannot fail");
+        Ok(Preview { graph, report })
+    }
+
+    fn write_changes(
+        &self,
+        graph: &SolveGraph,
+        mut out: impl io::Write,
+        show_kept: bool,
+    ) -> io::Result<()> {
         let mut previous: HashMap<_, _> = self
             .locked
             .iter()
@@ -436,6 +456,9 @@ impl SolveTask {
         for ((name, uuid), (before, after)) in changes {
             match (before, after) {
                 (Some(old), Some(new)) if old == new => {
+                    if show_kept {
+                        writeln!(out, "= {name} [{uuid}] {new}")?;
+                    }
                     unchanged += 1;
                     continue;
                 }
@@ -688,7 +711,7 @@ pub fn run(
         .and_then(|graph| {
             let start = Instant::now();
             let sources = options.fetch.then(|| graph.selected_sources());
-            task.write_changes(&graph, io::stdout().lock())
+            task.write_changes(&graph, io::stdout().lock(), false)
                 .map_err(|error| error.to_string())?;
             profile.output_ms += ms(start.elapsed());
             if let Some(sources) = sources {
