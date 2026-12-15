@@ -48,6 +48,10 @@ struct Restore {
     #[arg(long, requires = "locked")]
     allow_artifact_hooks: bool,
 
+    /// Run trusted Julia package build scripts. Requires --locked.
+    #[arg(long, requires = "locked")]
+    allow_build_scripts: bool,
+
     /// Restore from local depots and cache only. Requires --locked.
     #[arg(long, requires = "locked")]
     offline: bool,

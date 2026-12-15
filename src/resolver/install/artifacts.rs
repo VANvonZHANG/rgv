@@ -20,6 +20,7 @@ pub(crate) struct Target<'a> {
     pub(crate) os: &'a str,
     pub(crate) libc: &'a str,
     pub(crate) tags: &'a dyn Fn() -> Result<&'a Tags>,
+    pub(crate) allow_build_scripts: bool,
     pub(crate) selector: Option<&'a Selector<'a>>,
 }
 
@@ -211,10 +212,6 @@ pub(super) fn read(
     target: Target<'_>,
     mut requested: BTreeSet<&str>,
 ) -> Result<Vec<Artifact>> {
-    ensure!(
-        !root.join("deps/build.jl").try_exists()?,
-        "unsupported hook deps/build.jl"
-    );
     let hook = root.join(".pkg/select_artifacts.jl");
     let dynamic = hook.try_exists()?;
     ensure!(
@@ -319,6 +316,7 @@ mod tests {
         os: "linux",
         libc: "glibc",
         tags: &|| unreachable!("a basic match does not require a Julia probe"),
+        allow_build_scripts: false,
         selector: None,
     };
 

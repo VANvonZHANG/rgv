@@ -57,7 +57,7 @@ Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV ch
   --reuse-depot /path/to/prepared-depot run "$project/example.jl"
 ```
 
-The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, eager Artifacts by default. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths and build scripts. A native error stops the command.
+The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, eager Artifacts by default. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths. A native error stops the command.
 
 For static Artifacts, RGV first checks the CPU architecture, operating system, and libc. If a candidate also specifies ABI or extended tags, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
 
@@ -72,7 +72,9 @@ Some packages run `.pkg/select_artifacts.jl` to choose a build. The selector can
 "$rgv" --project "$project" instantiate --locked --allow-artifact-hooks --offline
 ```
 
-Use this option only for trusted packages. Selectors run with your permissions. RGV passes the selected Julia runtime's platform triplet and verifies the trees the selector requests. Empty or malformed output stops the restore. The offline option restricts RGV downloads and sets `JULIA_PKG_OFFLINE=true`. It cannot prevent a script from accessing the network. Build scripts remain unsupported.
+Use this option only for trusted packages. Selectors run with your permissions. RGV passes the selected Julia runtime's platform triplet and verifies the trees the selector requests. Empty or malformed output stops the restore. The offline option restricts RGV downloads and sets `JULIA_PKG_OFFLINE=true`. It cannot prevent a script from accessing the network.
+
+To run trusted local package builds, use `rgv sync --locked --allow-build-scripts` or `rgv instantiate --locked --allow-build-scripts`. A build runs in the package's `deps` directory after RGV installs the required Artifacts. It can change your working tree. Review the scripts before you grant permission. The Artifact selector flag grants no build permission. RGV rejects separate build projects and extra build targets that need dependency resolution.
 
 ### Use a local Artifact or a replacement tree
 
