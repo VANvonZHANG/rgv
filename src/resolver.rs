@@ -459,13 +459,14 @@ pub fn restore(
         os: env::consts::OS,
         libc: "glibc",
         tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
+        allow_build_scripts: options.allow_build_scripts,
         selector: if options.allow_artifact_hooks {
             Some(&select)
         } else {
             None
         },
     };
-    install::restore(
+    let roots = install::restore(
         &lock,
         &runtime.depots,
         &cache,
@@ -474,6 +475,9 @@ pub fn restore(
         target,
         &options.prefetch_artifact,
     )?;
+    if options.allow_build_scripts {
+        install::builds::run(&runtime, directory, &lock, &roots, offline)?;
+    }
     Ok(())
 }
 

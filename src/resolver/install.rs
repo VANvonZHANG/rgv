@@ -19,6 +19,7 @@ use tree::{VerifiedTree, verify};
 use uuid::Uuid;
 
 mod artifacts;
+pub(super) mod builds;
 mod git;
 mod overrides;
 #[cfg(test)]
@@ -83,6 +84,18 @@ pub(super) fn restore(
                     .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?
             }
         };
+        if root.join("deps/build.jl").try_exists()? {
+            ensure!(
+                target.allow_build_scripts,
+                "{} ({uuid}) requires --allow-build-scripts for deps/build.jl",
+                package.name
+            );
+            ensure!(
+                matches!(package.source, Source::Local { .. }),
+                "{} ({uuid}) only local builds are supported",
+                package.name
+            );
+        }
         let requested = requests.remove(&uuid).unwrap_or_default();
         let selected = artifacts::read(&root, target, requested).with_context(|| {
             format!(
