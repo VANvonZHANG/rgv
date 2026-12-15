@@ -19,7 +19,12 @@ const GENERAL: &str = "23338594-aafe-5451-b93e-139f81909106";
 pub(super) const JULIA: &str = "1222c4b2-2114-5bfd-aeef-88e4692bbb3e";
 
 fn parse<T: DeserializeOwned>(data: &[u8], path: &Path) -> io::Result<T> {
-    toml::from_slice(data).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
+    toml::from_slice(data).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {e}", path.display()),
+        )
+    })
 }
 
 fn relative(path: &Path) -> io::Result<&Path> {
@@ -180,7 +185,7 @@ impl Files {
     }
 
     fn read<T: DeserializeOwned>(&self, path: &Path) -> io::Result<T> {
-        parse(&self.bytes(path)?, path)
+        table(self.bytes(path), path)
     }
 
     fn bytes(&self, path: &Path) -> io::Result<Cow<'_, [u8]>> {
@@ -202,12 +207,7 @@ impl Files {
             Self::Archive(files) => files
                 .get(path)
                 .map(|bytes| Cow::Borrowed(bytes.as_slice()))
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("missing {}", path.display()),
-                    )
-                }),
+                .ok_or_else(|| io::ErrorKind::NotFound.into()),
         }
     }
 
@@ -251,22 +251,19 @@ impl Specs {
 }
 
 type Blocks<T> = Vec<(Interval, BTreeMap<String, T>)>;
-fn optional_table<T: DeserializeOwned + Default>(
-    bytes: io::Result<Cow<'_, [u8]>>,
-    path: &Path,
-) -> io::Result<T> {
-    match bytes {
-        Ok(bytes) => parse(&bytes, path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) => Err(error),
-    }
+fn table<T: DeserializeOwned>(bytes: io::Result<Cow<'_, [u8]>>, path: &Path) -> io::Result<T> {
+    let bytes = bytes.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    parse(&bytes, path)
 }
 
 fn blocks<T: DeserializeOwned>(
     bytes: io::Result<Cow<'_, [u8]>>,
     path: &Path,
 ) -> io::Result<Blocks<T>> {
-    let data: BTreeMap<String, BTreeMap<String, T>> = optional_table(bytes, path)?;
+    let data: BTreeMap<String, BTreeMap<String, T>> = match table(bytes, path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result?,
+    };
     data.into_iter()
         .map(|(key, values)| Ok((Interval::parse(&key)?, values)))
         .collect()
@@ -481,17 +478,25 @@ impl Registry {
     }
 
     pub fn find_name(&self, name: &str) -> io::Result<String> {
-        let mut ids = self.index.packages.iter().filter(|(_, e)| e.name == name);
-        let (id, _) = ids.next().ok_or_else(|| {
-            io::Error::other(format!("package {name} is missing from {}", self.name()))
-        })?;
-        if ids.next().is_some() {
-            return Err(io::Error::other(format!(
-                "package name {name} is ambiguous in {}",
+        let ids: Vec<_> = self
+            .index
+            .packages
+            .iter()
+            .filter(|(_, e)| e.name == name)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        match ids.as_slice() {
+            [] => Err(io::Error::other(format!(
+                "package {name} is missing from {}",
                 self.name()
-            )));
+            ))),
+            [id] => Ok((*id).to_owned()),
+            _ => Err(io::Error::other(format!(
+                "package name {name} is ambiguous in {}: {}",
+                self.name(),
+                ids.join(", ")
+            ))),
         }
-        Ok(id.clone())
     }
 
     fn package_name(&self, uuid: &str) -> Option<&str> {
@@ -535,14 +540,14 @@ impl Registry {
                 }
                 let paths = ["Package.toml", "Versions.toml"].map(|name| entry.path.join(name));
                 let [header, versions] = self.files.tables(&paths);
-                let package: PackageHeader = parse(&header?, &paths[0])?;
+                let package: PackageHeader = table(header, &paths[0])?;
                 if package.name != entry.name {
                     return Err(io::Error::other(format!(
                         "package name mismatch at {}",
                         entry.path.display()
                     )));
                 }
-                let data: BTreeMap<String, Info> = optional_table(versions, &paths[1])?;
+                let data: BTreeMap<String, Info> = table(versions, &paths[1])?;
                 let mut releases = Vec::with_capacity(data.len());
                 for (s, info) in data {
                     if info.tree.len() != 40 || !info.tree.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -675,10 +680,13 @@ impl Registry {
                 if optional {
                     continue;
                 }
-                return Err(io::Error::other(format!(
-                    "dependency {uuid} is outside the selected registry {}",
-                    self.name()
-                )));
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "dependency {uuid} is missing from Registry.toml in {}",
+                        self.name()
+                    ),
+                ));
             };
             let specs = group
                 .iter()
