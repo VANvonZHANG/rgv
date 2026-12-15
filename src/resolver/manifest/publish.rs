@@ -167,12 +167,13 @@ impl Candidate {
         };
         let mut commit = || -> Result<()> {
             checkpoint("staged")?;
+            file.sync_all()?;
+            checkpoint("replace")?;
+            self.inputs.recheck(dir, version)?;
             file.rewind()?;
             let mut stored = Vec::new();
             file.read_to_end(&mut stored)?;
             ensure!(stored == self.bytes, "staged Manifest changed");
-            checkpoint("replace")?;
-            self.inputs.recheck(dir, version)?;
             if let Some(path) = &stage {
                 ensure!(owned_stage(path, name)?, "staged Manifest changed identity");
                 fs::rename(path, parent.join(name))?;
@@ -207,7 +208,6 @@ impl Candidate {
         file.write_all(first)?;
         checkpoint("write")?;
         file.write_all(rest)?;
-        file.sync_all()?;
         Ok(file)
     }
 }

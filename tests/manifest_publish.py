@@ -116,11 +116,12 @@ def check_publish(root, julia, binary, artifacts):
             resume(proc, stale=True)
         assert lock.stat().st_ino == replacement and inputs(native) == before
 
-        with writer("staged") as proc:
-            stage, = native.glob(".rgv-manifest-*.tmp")
-            stage.write_bytes(b"incomplete")
-            resume(proc, stale=True)
-        assert inputs(native) == before
+        for point in ("staged", "replace"):
+            with writer(point) as proc:
+                stage, = native.glob(".rgv-manifest-*.tmp")
+                stage.write_bytes(b"incomplete")
+                resume(proc, stale=True)
+            assert inputs(native) == before
 
         with writer("staged") as proc:
             stage, = native.glob(".rgv-manifest-*.tmp")
