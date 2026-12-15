@@ -752,3 +752,27 @@ impl Registry {
         Ok(Requirements { edges, links })
     }
 }
+
+#[cfg(test)]
+#[derive(Deserialize)]
+pub(super) struct RegistryHeader {
+    pub name: String,
+    pub uuid: String,
+    pub repo: Option<String>,
+}
+
+#[cfg(test)]
+impl Registry {
+    pub(super) fn header(&self) -> io::Result<RegistryHeader> {
+        let mut header: RegistryHeader = self.files.read(Path::new("Registry.toml"))?;
+        header.uuid = uuid::Uuid::parse_str(&header.uuid)
+            .map_err(io::Error::other)?
+            .to_string();
+        if !header.uuid.eq_ignore_ascii_case(self.uuid()) || header.name != self.name() {
+            return Err(io::Error::other(
+                "registry identity changed during resolution",
+            ));
+        }
+        Ok(header)
+    }
+}

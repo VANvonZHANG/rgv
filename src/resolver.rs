@@ -24,6 +24,8 @@ mod fetch;
     target_env = "gnu"
 ))]
 pub(crate) mod install;
+#[cfg(test)]
+mod manifest;
 mod provision;
 mod registry;
 #[cfg(test)]
@@ -561,8 +563,8 @@ pub fn restore(
 
     let runtime =
         runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), depot_path)?;
-    let lock =
-        environment::locked::read(directory)?.validate(&runtime.version, &runtime.stdlibs)?;
+    let lock = environment::locked::read_for(directory, &runtime.version)?
+        .validate(&runtime.version, &runtime.stdlibs)?;
     let cache = options
         .cache_dir
         .clone()

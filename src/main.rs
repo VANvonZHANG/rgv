@@ -95,7 +95,7 @@ enum Action {
 
     /// Install with Pkg or use --locked for a native restore without precompilation.
     Sync {
-        /// Restore a matching Julia 1.12 Manifest in Rust on Linux x86-64 or ARM64 with glibc.
+        /// Restore a matching Julia 1.12 or 1.13 Manifest in Rust on Linux x86-64 or ARM64 with glibc.
         #[arg(long)]
         locked: bool,
 
@@ -105,7 +105,7 @@ enum Action {
 
     /// Restore the project in Rust, equivalent to sync --locked.
     Instantiate {
-        /// Require a matching Julia 1.12 Manifest on Linux x86-64 or ARM64 with glibc.
+        /// Require a matching Julia 1.12 or 1.13 Manifest on Linux x86-64 or ARM64 with glibc.
         #[arg(long, required = true)]
         locked: bool,
 
@@ -227,8 +227,13 @@ impl Cli {
             target_env = "gnu"
         ))]
         if matches!(self.action, Action::Run { .. } | Action::Precompile { .. }) {
-            resolver::install::builds::activate(&mut julia, &project, depots.as_deref())
-                .map_err(|e| format!("load Julia builds: {e:#}"))?;
+            resolver::install::builds::activate(
+                &mut julia,
+                &project,
+                depots.as_deref(),
+                self.channel.as_deref(),
+            )
+            .map_err(|e| format!("load Julia builds: {e:#}"))?;
         }
 
         let phase = match &self.action {

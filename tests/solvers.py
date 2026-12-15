@@ -16,9 +16,10 @@ GENERAL_SHA256 = "58b525753525f78a25e5867f5f51530c28e81c7b85a2cd5583a721036c416e
 Package = namedtuple("Package", "name version links source")
 
 
-def build_tests():
+def build_tests(*, release=True):
+    profile = ["--release"] if release else []
     result = subprocess.run(
-        ["cargo", "test", "--release", "--locked", "--bin", "rgv", "--no-run",
+        ["cargo", "test", *profile, "--locked", "--bin", "rgv", "--no-run",
          "--message-format=json"], cwd=ROOT, stdout=subprocess.PIPE, text=True,
     )
     binaries = []

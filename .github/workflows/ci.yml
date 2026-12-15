@@ -23,6 +23,23 @@ jobs:
         run: cargo +1.92.0 build --release --locked
       - name: Exercise dependency previews
         run: python3 tests/resolve.py
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+        with:
+          version: '1.13.5'
+      - name: Compare native Manifest bytes with Julia Pkg
+        env:
+          RUSTUP_TOOLCHAIN: '1.92.0'
+        run: |
+          bash zstd-smoke/prepare.sh "$RUNNER_TEMP/manifest-mirror"
+          cargo build --locked
+          python3 tests/manifest.py "$RUNNER_TEMP/manifest-mirror"
+      - name: Save differing Manifests
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifest-diffs
+          path: target/manifest-diffs
+          if-no-files-found: ignore
 
   zstd-reference:
     strategy:

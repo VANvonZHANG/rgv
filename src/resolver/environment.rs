@@ -75,9 +75,9 @@ pub(super) fn workspace_root(dir: &Path) -> io::Result<&Path> {
     Ok(root)
 }
 
-fn manifest_file(dir: &Path, version: &Release, explicit: Option<&Path>) -> Option<PathBuf> {
+fn manifest_destination(dir: &Path, version: &Release, explicit: Option<&Path>) -> PathBuf {
     if let Some(file) = explicit {
-        return Some(dir.join(file));
+        return dir.join(file);
     }
     let [major, minor, _] = version.core;
     let mut names = Vec::new();
@@ -95,6 +95,13 @@ fn manifest_file(dir: &Path, version: &Release, explicit: Option<&Path>) -> Opti
         .iter()
         .map(|name| dir.join(name))
         .find(|p| p.is_file())
+        .unwrap_or_else(|| {
+            if dir.join("JuliaProject.toml").is_file() {
+                dir.join("JuliaManifest.toml")
+            } else {
+                dir.join("Manifest.toml")
+            }
+        })
 }
 
 #[derive(Deserialize)]
@@ -103,6 +110,14 @@ enum Links {
     Names(Vec<String>),
     Ids(BTreeMap<String, Uuid>),
 }
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RegistryRefs {
+    One(String),
+    Many(Vec<String>),
+}
+
 #[derive(Deserialize)]
 struct ManifestEntry {
     uuid: Uuid,
@@ -118,6 +133,7 @@ struct ManifestEntry {
     pinned: bool,
     #[serde(rename = "git-tree-sha1")]
     tree: Option<String>,
+    registries: Option<RegistryRefs>,
     deps: Option<Links>,
     weakdeps: Option<Links>,
 }
@@ -290,6 +306,21 @@ fn project_metadata(dir: &Path) -> io::Result<ProjectFile> {
     Ok(p)
 }
 
+#[cfg(test)]
+pub(super) fn write_destination(dir: &Path, version: &Release) -> io::Result<PathBuf> {
+    let project = read_project(dir, version)?;
+    if project.name.is_some() && project.uuid.is_some() {
+        return Err(io::Error::other(
+            "writing a package project's local root entry is unsupported",
+        ));
+    }
+    Ok(manifest_destination(
+        dir,
+        version,
+        project.manifest.as_deref(),
+    ))
+}
+
 fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
     let p = project_metadata(dir)?;
     if !p.workspace.projects.is_empty()
@@ -392,10 +423,8 @@ pub(super) fn load(
                 .ok_or_else(|| io::Error::other(format!("{name} is not a direct dependency")))
         })
         .transpose()?;
-    let locked = manifest_file(dir, version, p.manifest.as_deref())
-        .map(|path| manifest(&path, registry.builtins()))
-        .transpose()?
-        .unwrap_or_default();
+    let destination = manifest_destination(dir, version, p.manifest.as_deref());
+    let locked = manifest(&destination, registry.builtins())?;
     Ok(SolveTask {
         project: p.name.unwrap_or_else(|| "project".into()),
         julia: version.to_string(),
