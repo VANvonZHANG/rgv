@@ -137,3 +137,40 @@ fn requires_the_selected_package_project_before_writing() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rejects_inconsistent_weak_dependencies_and_extensions() -> Result<()> {
+    use crate::resolver::tests::CORE;
+    let version = Release::parse("1.13.5")?;
+    for (declaration, message) in [
+        (
+            "[weakdeps]\nAbsent = '00000000-0000-0000-0000-000000000088'",
+            "weak dependency UUIDs",
+        ),
+        (
+            "[extensions]\nUnknownExt = 'Unknown'",
+            "undeclared dependency Unknown",
+        ),
+        ("[extensions]\nEmptyExt = []", "has no triggers"),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let registry = fixture(dir)?;
+        fs::write(
+            dir.join("Project.toml"),
+            format!("[deps]\nCoreLib = '{CORE}'\n"),
+        )?;
+        let source = dir.join("CoreLib");
+        fs::write(
+            source.join("Project.toml"),
+            format!("name = 'CoreLib'\nuuid = '{CORE}'\nversion = '2.0.0'\n{declaration}\n"),
+        )?;
+        let result = super::generate(dir, &version, registry, |_, _| Ok(source.clone()));
+        let err = result
+            .err()
+            .context("accepted inconsistent optional metadata")?;
+        assert!(err.to_string().contains(message), "{err:#}");
+        assert!(!dir.join("Manifest.toml").exists());
+    }
+    Ok(())
+}

@@ -1,4 +1,5 @@
 use super::super::{SolveGraph, Source, registry::RegistryHeader};
+use super::{Metadata, Triggers};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -9,7 +10,7 @@ pub(super) fn render(
     julia: &str,
     hash: &str,
     registry: &RegistryHeader,
-    entries: &BTreeMap<String, String>,
+    entries: &BTreeMap<String, Metadata>,
 ) -> Result<Vec<u8>> {
     let groups = group_packages(graph)?;
     let mut out = Vec::new();
@@ -30,6 +31,13 @@ pub(super) fn render(
         writeln!(out)?;
         for &(_, id) in ids {
             let pkg = &graph.packages[id];
+            let metadata = entries
+                .get(id)
+                .with_context(|| format!("missing project for {name}"))?;
+            let weak = &metadata.weakdeps;
+            let weak_table = weak
+                .keys()
+                .any(|dep| groups.get(dep.as_str()).is_none_or(|ids| ids.len() != 1));
             let mut deps = BTreeMap::new();
             for target in &pkg.dependencies.required {
                 let dep = graph
@@ -45,10 +53,9 @@ pub(super) fn render(
             let ambiguous = deps.keys().any(|name| groups[name].len() > 1);
             writeln!(out, "[[deps.{key}]]")?;
             if !ambiguous && !deps.is_empty() {
-                let names = deps.keys().map(|name| quoted(name)).collect::<Vec<_>>();
-                writeln!(out, "deps = [{}]", names.join(", "))?;
+                writeln!(out, "deps = {}", string_list(deps.keys().copied()))?;
             }
-            if let Some(entry) = entries.get(id) {
+            if let Some(entry) = &metadata.entryfile {
                 writeln!(out, "entryfile = {}", quoted(entry))?;
             }
             if let Source::Registered { tree } = &pkg.source {
@@ -58,10 +65,39 @@ pub(super) fn render(
             }
             writeln!(out, "uuid = {}", quoted(id))?;
             writeln!(out, "version = {}", quoted(&pkg.version))?;
+            if !weak_table && !weak.is_empty() {
+                for (dep, uuid) in weak {
+                    ensure!(
+                        groups[dep.as_str()][0].1 == uuid.to_string(),
+                        "{name}: writing weak dependency {dep} by name would lose UUID {uuid}"
+                    );
+                }
+                writeln!(
+                    out,
+                    "weakdeps = {}",
+                    string_list(weak.keys().map(String::as_str))
+                )?;
+            }
             if ambiguous {
                 writeln!(out, "\n    [deps.{key}.deps]")?;
                 for (dep, target) in deps {
                     writeln!(out, "    {} = {}", toml_key(dep), quoted(target))?;
+                }
+            }
+            if !metadata.extensions.is_empty() {
+                writeln!(out, "\n    [deps.{key}.extensions]")?;
+                for (ext, triggers) in &metadata.extensions {
+                    let value = match triggers {
+                        Triggers::One(name) => quoted(name),
+                        Triggers::Many(names) => string_list(names.iter().map(String::as_str)),
+                    };
+                    writeln!(out, "    {} = {value}", toml_key(ext))?;
+                }
+            }
+            if weak_table {
+                writeln!(out, "\n    [deps.{key}.weakdeps]")?;
+                for (dep, uuid) in weak {
+                    writeln!(out, "    {} = {}", toml_key(dep), quoted(&uuid.to_string()))?;
                 }
             }
         }
@@ -143,6 +179,10 @@ fn uuid_hash(id: Uuid) -> u64 {
     h
 }
 
+fn string_list<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    format!("[{}]", names.map(quoted).collect::<Vec<_>>().join(", "))
+}
+
 fn toml_key(s: &str) -> String {
     if !s.is_empty()
         && s.bytes()
@@ -213,7 +253,11 @@ mod tests {
             "1.13.5",
             &"f".repeat(40),
             &registry,
-            &BTreeMap::new(),
+            &graph
+                .packages
+                .keys()
+                .map(|id| (id.clone(), Metadata::default()))
+                .collect(),
         )?)?)
     }
 
