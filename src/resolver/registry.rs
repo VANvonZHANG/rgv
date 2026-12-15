@@ -18,13 +18,15 @@ use serde::{Deserialize, de::DeserializeOwned};
 const GENERAL: &str = "23338594-aafe-5451-b93e-139f81909106";
 pub(super) const JULIA: &str = "1222c4b2-2114-5bfd-aeef-88e4692bbb3e";
 
+fn invalid_data(path: &Path, error: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{}: {error}", path.display()),
+    )
+}
+
 fn parse<T: DeserializeOwned>(data: &[u8], path: &Path) -> io::Result<T> {
-    toml::from_slice(data).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: {e}", path.display()),
-        )
-    })
+    toml::from_slice(data).map_err(|error| invalid_data(path, error))
 }
 
 fn relative(path: &Path) -> io::Result<&Path> {
@@ -265,7 +267,12 @@ fn blocks<T: DeserializeOwned>(
         result => result?,
     };
     data.into_iter()
-        .map(|(key, values)| Ok((Interval::parse(&key)?, values)))
+        .map(|(key, values)| {
+            Ok((
+                Interval::parse(&key).map_err(|error| invalid_data(path, error))?,
+                values,
+            ))
+        })
         .collect()
 }
 
@@ -509,7 +516,7 @@ impl Registry {
         }
     }
 
-    fn releases(&mut self, id: &str) -> io::Result<&[RegisteredRelease]> {
+    fn releases(&mut self, id: &str, optional: bool) -> io::Result<&[RegisteredRelease]> {
         if !self.releases.contains_key(id) {
             let mut versions = if id == JULIA {
                 vec![RegisteredRelease {
@@ -547,7 +554,12 @@ impl Registry {
                         entry.path.display()
                     )));
                 }
-                let data: BTreeMap<String, Info> = table(versions, &paths[1])?;
+                let data: BTreeMap<String, Info> = match table(versions, &paths[1]) {
+                    Err(error) if optional && error.kind() == io::ErrorKind::NotFound => {
+                        return Ok(&[]);
+                    }
+                    result => result?,
+                };
                 let mut releases = Vec::with_capacity(data.len());
                 for (s, info) in data {
                     if info.tree.len() != 40 || !info.tree.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -556,7 +568,8 @@ impl Registry {
                             entry.name
                         )));
                     }
-                    let release = Release::parse(&s)?;
+                    let release =
+                        Release::parse(&s).map_err(|error| invalid_data(&paths[1], error))?;
                     if !info.yanked {
                         releases.push(RegisteredRelease {
                             version: release,
@@ -582,7 +595,7 @@ impl Registry {
         Ok(PackageVersions {
             builtin: id == JULIA || self.builtins.contains_key(id),
             versions: self
-                .releases(id)?
+                .releases(id, false)?
                 .iter()
                 .map(|release| release.version.to_string())
                 .collect(),
@@ -648,7 +661,7 @@ impl Registry {
                 })
                 .collect()
         } else {
-            let version = self.releases(id)?[ordinal - 1].version.clone();
+            let version = self.releases(id, false)?[ordinal - 1].version.clone();
             if !self.rules.contains_key(id) {
                 let rules = Rules::read(&self.files, &self.index.packages[id].path)?;
                 self.rules.insert(id.into(), rules);
@@ -703,7 +716,11 @@ impl Registry {
                 .collect::<Vec<_>>()
                 .join(" & ");
             let mut ranges: Vec<[usize; 2]> = Vec::new();
-            for (i, v) in self.releases(&uuid)?.iter().enumerate() {
+            let releases = self.releases(&uuid, optional)?;
+            if optional && releases.is_empty() {
+                continue;
+            }
+            for (i, v) in releases.iter().enumerate() {
                 if specs
                     .iter()
                     .all(|spec| spec.iter().any(|r| r.contains(&v.version)))

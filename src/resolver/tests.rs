@@ -636,3 +636,70 @@ fn resolvo_keeps_pins_when_other_locks_relax() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_missing_version_table_only_blocks_required_edges() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let registry = fixture(root)?;
+    fs::remove_file(root.join("CoreLib/Versions.toml"))?;
+    let project = format!("[weakdeps]\nCoreLib = '{CORE}'\n");
+    fs::write(root.join("Project.toml"), &project)?;
+    let task = environment::load(
+        root,
+        &versions::Release::parse("1.13.2")?,
+        registry,
+        None,
+        None,
+    )?;
+    for graph in [
+        task.solve_pubgrub(false, &mut Profile::default()).unwrap(),
+        task.solve_resolvo().unwrap(),
+    ] {
+        assert!(graph.packages.is_empty());
+        assert_eq!(graph.roots.weak, [CORE]);
+    }
+    let error = environment::load(
+        root,
+        &versions::Release::parse("1.13.2")?,
+        task.registry.into_inner(),
+        Some("Reader"),
+        None,
+    )?
+    .solve_resolvo()
+    .unwrap_err();
+    assert!(
+        matches!(&error, resolvo::SolveError::Metadata(e) if e.kind() == io::ErrorKind::NotFound)
+    );
+    assert!(error.to_string().contains("CoreLib/Versions.toml"));
+    assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
+    Ok(())
+}
+
+#[test]
+fn malformed_release_keys_identify_the_registry_table() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let registry = fixture(root)?;
+    fs::write(
+        root.join("CoreLib/Versions.toml"),
+        format!("['bad']\ngit-tree-sha1 = '{}'\n", "a".repeat(40)),
+    )?;
+    fs::write(
+        root.join("Project.toml"),
+        format!("[deps]\nCoreLib = '{CORE}'\n"),
+    )?;
+    let error = environment::load(
+        root,
+        &versions::Release::parse("1.13.2")?,
+        registry,
+        None,
+        None,
+    )
+    .err()
+    .expect("malformed release");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("CoreLib/Versions.toml"));
+    assert!(error.to_string().contains("bad"));
+    Ok(())
+}
