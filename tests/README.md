@@ -35,3 +35,30 @@ specific version and tree for each solver.
 The same command checks WeakClient alone, with a compatible CoreLib, and
 with an incompatible CoreLib. A solver must report a dependency conflict
 in the third case. A failed process or unreadable registry fails the check.
+
+## Compare Manifest 2.1 with Julia 1.13.5 Pkg
+
+Run these commands from the repository root on Linux. Use an empty directory
+for the [Zstd mirror](../zstd-smoke/README.md#replay). The local registry
+fixture also needs Git to create package archives.
+
+```bash
+mirror=$(mktemp -d)
+bash zstd-smoke/prepare.sh "$mirror"
+cargo build --locked
+python3 tests/manifest.py "$mirror" --julia /path/to/julia-1.13.5/bin/julia
+```
+
+The test starts with three copies of each project without a Manifest.
+The internal resolvo writer runs twice with a Julia executable that fails
+if invoked. Pkg generates the reference in the third copy. The test compares
+the raw bytes and saves both files and a unified diff under
+`target/manifest-diffs/` on any mismatch. CI uploads that directory.
+
+Each run checks bundled Zstd, Zstd with JLLWrappers and Preferences, and two
+parents that import different packages named Twin. One Twin uses a custom
+entry file. The writer reads project metadata from verified package trees
+and bundled standard libraries. In fresh depots,
+`rgv sync --locked` restores both locks and Pkg restores the native lock.
+Julia must round-trip all 256 byte values through Zstd or load the correct
+Twin through each parent.

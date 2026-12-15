@@ -195,6 +195,24 @@ struct TreeStore<'a> {
     downloads: Option<(tokio::runtime::Runtime, SourceCache)>,
 }
 
+#[cfg(test)]
+pub(super) fn package_sources(
+    cache: &Path,
+    server: Url,
+) -> impl FnMut(Uuid, &str) -> Result<PathBuf> {
+    let mut store = TreeStore {
+        cache,
+        offline: false,
+        downloads: None,
+    };
+    move |uuid, tree| {
+        let url = server_url(&server, &["package", &uuid.to_string(), tree])?;
+        Ok(store
+            .cached_tree(tree.parse()?, Fetch::Archive(url, &[]))?
+            .into_path())
+    }
+}
+
 impl TreeStore<'_> {
     fn install(
         &mut self,

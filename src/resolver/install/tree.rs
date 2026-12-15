@@ -106,6 +106,11 @@ pub(super) fn tree_id(root: &Path, directory: &Path) -> Result<ObjectId> {
 }
 
 impl VerifiedTree {
+    #[cfg(test)]
+    pub(super) fn into_path(self) -> PathBuf {
+        self.path
+    }
+
     pub(super) fn rename(mut self, destination: &Path) -> Result<Self> {
         fs::rename(&self.path, destination)?;
         self.path = destination.to_owned();

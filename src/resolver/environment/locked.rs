@@ -1,6 +1,6 @@
 use super::{
-    Builtin, Entries, Links, ManifestEntry, ProjectFile, Release, manifest_file, read_project,
-    read_toml, validate_entries,
+    Builtin, Entries, Links, ManifestEntry, ProjectFile, RegistryRefs, Release,
+    manifest_destination, read_project, read_toml, validate_entries,
 };
 use compat::VersionSpec;
 use gix_hash::ObjectId;
@@ -118,10 +118,19 @@ fn repository(raw: &str, manifest_dir: &Path) -> io::Result<String> {
 }
 
 #[derive(Deserialize)]
+struct RegistryEntry {
+    uuid: Uuid,
+    #[serde(rename = "url")]
+    _url: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Manifest {
     manifest_format: String,
     julia_version: String,
     project_hash: String,
+    #[serde(default)]
+    registries: BTreeMap<String, RegistryEntry>,
     #[serde(default)]
     deps: Entries,
 }
@@ -133,39 +142,73 @@ pub(crate) struct LockedProject {
 }
 
 pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
-    let series = Release::parse("1.12")?;
+    read_for(dir, &Release::parse("1.12")?)
+}
+
+pub(crate) fn read_for(dir: &Path, version: &Release) -> io::Result<LockedProject> {
+    read_with(dir, version, |path| {
+        read_toml(path).map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    err.kind(),
+                    format!("missing Manifest at {}", path.display()),
+                )
+            } else {
+                err
+            }
+        })
+    })
+}
+
+#[cfg(test)]
+pub(in crate::resolver) fn hash_for(dir: &Path) -> io::Result<String> {
+    let dir = super::workspace_root(dir)?;
+    let projects = workspace::collect(dir)?;
+    Ok(project_hash(
+        &projects[dir],
+        &Requirements::from_projects(&projects)?,
+    ))
+}
+
+#[cfg(test)]
+pub(in crate::resolver) fn validate_bytes(
+    dir: &Path,
+    version: &Release,
+    stdlibs: &HashMap<String, Builtin>,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let lock = read_with(dir, version, |_| {
+        toml::from_slice(bytes).map_err(io::Error::other)
+    })?;
+    lock.validate(version, stdlibs)?;
+    Ok(())
+}
+
+fn read_with(
+    dir: &Path,
+    version: &Release,
+    read_lock: impl FnOnce(&Path) -> io::Result<Manifest>,
+) -> io::Result<LockedProject> {
     let dir = super::workspace_root(dir)?;
     let projects = workspace::collect(dir)?;
     let project = &projects[dir];
     let requirements = Requirements::from_projects(&projects)?;
-    let manifest = manifest_file(dir, &series, project.manifest.as_deref()).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "{}: missing Manifest-v1.12.toml or Manifest.toml",
-                dir.display()
-            ),
-        )
-    })?;
-    let lock: Manifest = read_toml(&manifest)?;
+    let manifest = manifest_destination(dir, version, project.manifest.as_deref());
+    let lock = read_lock(&manifest)?;
     let inputs = LockedProject {
         manifest,
         requirements,
         lock,
     };
     inputs
-        .check(&series, &projects, project)
+        .check(version, &projects, project)
         .map_err(|e| io::Error::other(format!("{}: {e}", inputs.manifest.display())))?;
     Ok(inputs)
 }
 
 impl LockedProject {
     fn check(&self, series: &Release, projects: &Projects, root: &ProjectFile) -> io::Result<()> {
-        if self.lock.manifest_format != "2.0" {
-            return Err(io::Error::other(
-                "locked installs require manifest_format 2.0",
-            ));
-        }
+        self.lock.check_format(series)?;
         for name in self.lock.deps.keys() {
             if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\', '\0']) {
                 return Err(io::Error::other(format!("invalid package name {name:?}")));
@@ -302,6 +345,57 @@ impl LockedProject {
 }
 
 impl Manifest {
+    fn check_format(&self, version: &Release) -> io::Result<()> {
+        let format = match version.core {
+            [1, 12, _] => "2.0",
+            [1, 13, _] => "2.1",
+            _ => {
+                return Err(io::Error::other(format!(
+                    "locked installs require Julia 1.12 or 1.13, got {version}"
+                )));
+            }
+        };
+        if self.manifest_format != format {
+            return Err(io::Error::other(format!(
+                "Julia {version} locked installs require manifest_format {format}, got {}",
+                self.manifest_format
+            )));
+        }
+        let mut ids = BTreeSet::new();
+        for (name, registry) in &self.registries {
+            if format != "2.1" || name.trim().is_empty() || !ids.insert(registry.uuid) {
+                return Err(io::Error::other(format!(
+                    "invalid registry {name:?} ({})",
+                    registry.uuid
+                )));
+            }
+        }
+        for (name, group) in &self.deps {
+            for entry in group {
+                let refs = match &entry.registries {
+                    None => continue,
+                    Some(RegistryRefs::One(id)) => std::slice::from_ref(id),
+                    Some(RegistryRefs::Many(ids)) => ids.as_slice(),
+                };
+                if refs.is_empty()
+                    || entry.tree.is_none()
+                    || entry.url.is_some()
+                    || entry.path.is_some()
+                {
+                    return Err(io::Error::other(format!(
+                        "{name}: invalid registries field"
+                    )));
+                }
+                for id in refs {
+                    if !self.registries.contains_key(id) {
+                        return Err(io::Error::other(format!("{name}: unknown registry {id:?}")));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn dependencies(&self, links: Option<&Links>) -> BTreeMap<String, Uuid> {
         match links {
             Some(Links::Ids(ids)) => ids.clone(),
@@ -321,11 +415,9 @@ impl Manifest {
         stdlibs: &HashMap<String, Builtin>,
         manifest_dir: &Path,
     ) -> io::Result<BTreeMap<Uuid, LockedPackage>> {
-        if !matches!(version.core, [1, 12, _])
-            || Release::parse(&self.julia_version)?.core[..2] != version.core[..2]
-        {
+        if Release::parse(&self.julia_version)?.core[..2] != version.core[..2] {
             return Err(io::Error::other(format!(
-                "julia_version {} does not match Julia {version} or the supported 1.12 series",
+                "julia_version {} does not match Julia {version}",
                 self.julia_version
             )));
         }

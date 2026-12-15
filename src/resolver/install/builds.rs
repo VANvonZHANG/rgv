@@ -48,6 +48,7 @@ pub(crate) fn activate(
     command: &mut Command,
     project: &Path,
     depots: Option<&OsStr>,
+    channel: Option<&str>,
 ) -> Result<()> {
     let inherited = env::var_os("JULIA_DEPOT_PATH");
     let configured = depots.or(inherited.as_deref());
@@ -73,7 +74,10 @@ pub(crate) fn activate(
     if !paths[0].join("rgv/builds").is_dir() {
         return Ok(());
     }
-    let Ok(locked) = environment::locked::read(project) else {
+    let Ok(runtime) = Runtime::read(project, command.get_program(), channel, depots) else {
+        return Ok(());
+    };
+    let Ok(locked) = environment::locked::read_for(project, &runtime.version) else {
         return Ok(());
     };
     let directory = build_directory(&paths[0], &locked.manifest)?;

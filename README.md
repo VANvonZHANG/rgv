@@ -18,7 +18,7 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For dependency previews, use Julia 1.10 or later. Native locked restores require Julia 1.12 on Linux with glibc (x86-64 or ARM64). Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For dependency previews, use Julia 1.10 or later. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64). Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
 
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
@@ -48,7 +48,7 @@ general_commit=233a5b993488663ac4ff9917fb3d8d965875fab9
 
 ## Restore a locked project
 
-Use `sync --locked` or `instantiate --locked` with a current v2 Manifest. RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution and precompilation.
+Use `sync --locked` or `instantiate --locked` with a current Manifest (format 2.0 for Julia 1.12 or 2.1 for Julia 1.13). RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution and precompilation.
 
 ```bash
 "$rgv" --project "$project" --depot /path/to/prepared-depot sync --locked
@@ -201,7 +201,7 @@ Run `cargo test --release --locked --test provision -- --ignored` to install the
 
 ## Contributing and license
 
-For a bug report, include the command, Julia version, operating system, and a small Project or registry that reproduces the problem. For a code change, open a pull request with the checks above and the behavior you verified. Linux CI runs them on Ubuntu 24.04 with Rust 1.92.0 and Julia 1.13.2. [Issue tracker](https://github.com/VANvonZHANG/rgv/issues) · [CI workflow](.github/workflows/ci.yml)
+For a bug report, include the command, Julia version, operating system, and a small Project or registry that reproduces the problem. For a code change, open a pull request with the checks above and the behavior you verified. Linux CI runs them on Ubuntu 24.04 with Rust 1.92.0 and Julia 1.13.2. The [Manifest comparison](tests/README.md#compare-manifest-21-with-julia-1135-pkg) uses Julia 1.13.5. [Issue tracker](https://github.com/VANvonZHANG/rgv/issues) · [CI workflow](.github/workflows/ci.yml)
 
 The [MIT License](LICENSE) covers RGV, including its source at the `profile-2026-12-09` and `v0.1.0` tags. When redistributing one of those older snapshots, include the current LICENSE file with its source.
 

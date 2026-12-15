@@ -431,3 +431,106 @@ fn only_cycles_between_builds_block_the_order() {
     let err = lock.build_order(&scripts).unwrap_err();
     assert!(err.to_string().contains("cycle"));
 }
+
+const EXAMPLE: &str = r#"[deps]
+Example = "7876af07-990d-54b4-ab0e-23690620f79a"
+"#;
+
+const EXAMPLE_LOCK: &str = r#"julia_version = "1.13.5"
+manifest_format = "2.1"
+project_hash = "2ba095eea143434854ea510082d0697aa2bcd3f3"
+
+[[deps.Example]]
+git-tree-sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+registries = "General"
+uuid = "7876af07-990d-54b4-ab0e-23690620f79a"
+version = "0.5.5"
+
+[registries.General]
+url = "https://github.com/JuliaRegistries/General.git"
+uuid = "23338594-aafe-5451-b93e-139f81909106"
+"#;
+
+#[test]
+fn selects_the_target_runtime_and_explicit_destination() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let julia = Release::parse("1.13.5")?;
+    let project = dir.join("JuliaProject.toml");
+    assert_eq!(manifest_destination(dir, &julia, None), dir.join(PLAIN));
+    fs::write(&project, EXAMPLE)?;
+    assert_eq!(
+        manifest_destination(dir, &julia, None),
+        dir.join("JuliaManifest.toml")
+    );
+    let unselected = EXAMPLE_LOCK.replace(&"a".repeat(40), &"b".repeat(40));
+    fs::write(dir.join(PLAIN), &unselected)?;
+    fs::write(dir.join(VERSIONED), "bad = [")?;
+    let target = dir.join("Manifest-v1.13.toml");
+    fs::write(&target, EXAMPLE_LOCK)?;
+    let lock = read_for(dir, &julia)?.validate(&julia, &HashMap::new())?;
+    assert_eq!(lock.manifest, target);
+    let Source::Tree { tree, .. } = &lock.packages.values().next().unwrap().source else {
+        panic!("expected registered source");
+    };
+    assert_eq!(tree.to_string(), "a".repeat(40));
+    fs::write(dir.join("JuliaManifest-v1.13.toml"), "bad = [")?;
+    assert!(read_for(dir, &julia).is_err());
+
+    fs::write(&project, format!("manifest = \"custom.toml\"\n{EXAMPLE}"))?;
+    let err = read_for(dir, &julia).err().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    assert!(err.to_string().contains("custom.toml"));
+    fs::write(dir.join("custom.toml"), EXAMPLE_LOCK)?;
+    assert_eq!(read_for(dir, &julia)?.manifest, dir.join("custom.toml"));
+    assert_eq!(fs::read_to_string(dir.join(PLAIN))?, unselected);
+    assert_eq!(fs::read_to_string(target)?, EXAMPLE_LOCK);
+    Ok(())
+}
+
+#[test]
+fn validates_manifest_2_1_before_writing_or_installing() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    fs::write(dir.join("Project.toml"), EXAMPLE)?;
+    assert_eq!(hash_for(dir)?, "2ba095eea143434854ea510082d0697aa2bcd3f3");
+    let julia = Release::parse("1.13.5")?;
+    let check = |text: &str| validate_bytes(dir, &julia, &HashMap::new(), text.as_bytes());
+    check(EXAMPLE_LOCK)?;
+    let multiple = EXAMPLE_LOCK.replace("\"General\"", "[\"General\", \"Other\"]")
+        + "\n[registries.Other]\nuuid = \"16ad9094-00aa-472d-a74a-2a8b2994ac0d\"\n";
+    check(&multiple)?;
+    for (from, to) in [
+        ("1.13.5", "1.12.7"),
+        ("\"2.1\"", "\"2.0\""),
+        ("\"2.1\"", "\"2.2\""),
+        ("2ba095ee", "00000000"),
+        ("\"General\"", "\"Unknown\""),
+        ("\"General\"", "[\"General\", \"Unknown\"]"),
+        ("\"General\"", "[]"),
+        ("23338594", "invalid"),
+        (
+            "url = \"https://github.com/JuliaRegistries/General.git\"",
+            "url = 1",
+        ),
+    ] {
+        let bad = EXAMPLE_LOCK.replace(from, to);
+        assert!(check(&bad).is_err(), "accepted {from} replaced with {to}");
+        fs::write(dir.join(PLAIN), bad)?;
+        assert!(
+            read_for(dir, &julia)
+                .and_then(|p| p.validate(&julia, &HashMap::new()))
+                .is_err()
+        );
+    }
+    assert!(
+        validate_bytes(
+            dir,
+            &Release::parse("1.12.7")?,
+            &HashMap::new(),
+            EXAMPLE_LOCK.as_bytes()
+        )
+        .is_err()
+    );
+    Ok(())
+}
