@@ -31,3 +31,7 @@ The fixture exposes one intentional difference. Julia Pkg 1.13.2 selects
 Target 2.0.0 even though it asks for Dates 999. Both native previews enforce
 the bundled Dates version and select Target 1.0.0. The script checks the
 specific version and tree for each solver.
+
+The same command checks WeakClient alone, with a compatible CoreLib, and
+with an incompatible CoreLib. A solver must report a dependency conflict
+in the third case. A failed process or unreadable registry fails the check.

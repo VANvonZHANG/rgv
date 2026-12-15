@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
+import resolve
 from solvers import Package, build_tests, differences, solve
 
 
@@ -69,6 +70,27 @@ def expected(solver, early):
     }
 
 
+def weak_cases(base, julia, binary):
+    registry = base / "Weak"
+    registry.mkdir()
+    resolve.registry_at(registry)
+    core = resolve.IDS["CoreLib"]
+    client = resolve.IDS["WeakClient"]
+    for case, compat in (("alone", None), ("compatible", "2"), ("conflict", "1")):
+        project = f'[deps]\nWeakClient = "{client}"\n'
+        expected = {client: Package("WeakClient", "1.0.0", "", "0" * 40)}
+        if compat:
+            project += f'CoreLib = "{core}"\n[compat]\nCoreLib = "{compat}"\n'
+            expected[core] = Package("CoreLib", "2.0.0", "", "0" * 40)
+            expected[client] = expected[client]._replace(links=core)
+        for solver in ("pkg", "pubgrub", "resolvo"):
+            graph = solve(solver, base / case, project.encode(), registry, julia, binary,
+                          conflict=case == "conflict")
+            if graph is not None:
+                yield from differences(f"{solver} {case}", expected, graph)
+        print(f"WeakClient {case} checked across three solvers")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--julia", type=Path, required=True)
@@ -88,6 +110,7 @@ def main():
                 label = f"{solver} with Early {compat}"
                 errors.extend(differences(label, expected(solver, early), graph))
                 print(label, *(graph.get(IDS[key]) for key in ("Early", "Lib_jll", "Target")))
+        errors.extend(weak_cases(base, julia, binary))
     if errors:
         raise SystemExit("\n".join(errors))
 

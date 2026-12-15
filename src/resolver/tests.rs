@@ -134,6 +134,65 @@ fn preview_returns_shared_dependencies_and_renders_manifest_changes() -> io::Res
 }
 
 #[test]
+fn resolvo_enforces_weak_compat_only_when_another_package_requires_core() -> io::Result<()> {
+    const MISSING: &str = "00000000-0000-0000-0000-000000000099";
+    let weak = format!("CoreLib = '{CORE}'\nMissing = '{MISSING}'\n");
+    for project_weak in [true, false] {
+        for (add, compat) in [
+            (None, "3.0.0"),
+            (Some("Reader"), "1.0.0"),
+            (Some("Reader"), "2.0.0"),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            let registry = fixture(root)?;
+            let project = if project_weak {
+                format!(
+                    "[deps]\nCoreLib = '{CORE}'\n[weakdeps]\n{weak}[compat]\nCoreLib = '={compat}'\n"
+                )
+            } else {
+                fs::write(root.join("Adapter/WeakDeps.toml"), format!("['1']\n{weak}"))?;
+                fs::write(
+                    root.join("Adapter/WeakCompat.toml"),
+                    format!("['1']\nCoreLib = '{compat}'\n"),
+                )?;
+                format!("[deps]\nAdapter = '{ADAPTER}'\n")
+            };
+            fs::write(root.join("Project.toml"), project)?;
+            let task = environment::load(
+                root,
+                &versions::Release::parse("1.13.2")?,
+                registry,
+                add,
+                None,
+            )?;
+            let result = task.solve_resolvo();
+            assert!(!root.join("packages").exists());
+            if compat == "2.0.0" {
+                assert!(matches!(result, Err(resolvo::SolveError::Conflict(_))));
+                continue;
+            }
+            let graph = result.unwrap();
+            let links = if project_weak {
+                &graph.roots
+            } else {
+                &graph.packages[ADAPTER].dependencies
+            };
+            assert_eq!(links.weak, [CORE, MISSING]);
+            assert!(!links.required.iter().any(|id| id == CORE));
+            assert!(!graph.packages.contains_key(MISSING));
+            if add.is_some() {
+                assert_eq!(graph.packages[READER].dependencies.required, [CORE, STDLIB]);
+                assert_eq!(graph.packages[CORE].version, "1.0.0");
+            } else {
+                assert!(!graph.packages.contains_key(CORE));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn resolvo_previews_a_registered_release_without_writes() -> io::Result<()> {
     for (compat, expected) in [
         ("1", Some(("1.1.0", "b"))),
