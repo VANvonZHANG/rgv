@@ -25,6 +25,8 @@ pub(crate) mod install;
 mod provision;
 mod registry;
 mod runtime;
+#[cfg(test)]
+mod tests;
 mod versions;
 pub use provision::provision;
 use registry::{Registry, RegistrySource};
@@ -132,13 +134,45 @@ struct LockedVersion {
     version: String,
 }
 
-struct Project {
+struct SolveTask {
     project: String,
     julia: String,
-    registry: String,
-    update: String,
+    registry: RefCell<Registry>,
+    update: Option<String>,
     locked: Vec<LockedVersion>,
-    dependencies: Vec<Edge>,
+    dependencies: Requirements,
+}
+
+struct Requirements {
+    edges: Vec<Edge>,
+    links: Links,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Links {
+    required: Vec<String>,
+    weak: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Source {
+    Registered { tree: String },
+    Stdlib,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SelectedPackage {
+    name: String,
+    version: String,
+    source: Source,
+    dependencies: Links,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SolveGraph {
+    registry_uuid: String,
+    roots: Links,
+    packages: BTreeMap<String, SelectedPackage>,
 }
 
 struct PackageVersions {
@@ -154,33 +188,33 @@ struct Domain {
 type Restrictions = Ranges<Version>;
 type PackageDependencies = Dependencies<Package, Restrictions, String>;
 
-struct Resolver {
-    registry: RefCell<Registry>,
+struct Resolver<'a> {
+    task: &'a SolveTask,
     domains: RefCell<HashMap<String, Domain>>,
-    project: Project,
     preserve_manifest: Cell<bool>,
     metadata_time: Option<Cell<Duration>>,
 }
 
-impl Resolver {
+impl SolveTask {
     fn preferred_version(&self, package: &Package) -> Option<&str> {
-        if package.uuid == self.project.update {
+        if self.update.as_ref() == Some(&package.uuid) {
             return None;
         }
-        self.project
-            .locked
+        self.locked
             .iter()
             .find(|entry| entry.package.uuid == package.uuid)
             .map(|entry| entry.version.as_str())
     }
+}
 
+impl Resolver<'_> {
     fn dependencies(&self, edges: &[Edge]) -> io::Result<PackageDependencies> {
         let mut domains = self.domains.borrow_mut();
         let mut dependencies = Vec::with_capacity(edges.len());
         for edge in edges {
             let uuid = &edge.package.uuid;
             if !domains.contains_key(uuid) {
-                let release = self.registry.borrow_mut().versions(uuid)?;
+                let release = self.task.registry.borrow_mut().versions(uuid)?;
                 let versions = std::iter::once("absent".into())
                     .chain(release.versions)
                     .enumerate()
@@ -222,7 +256,7 @@ impl Resolver {
                 allowed = allowed.union(&span);
             }
             if self.preserve_manifest.get()
-                && let Some(current) = self.preferred_version(&edge.package)
+                && let Some(current) = self.task.preferred_version(&edge.package)
             {
                 let preserve: Restrictions = domain
                     .versions
@@ -243,82 +277,157 @@ impl Resolver {
         }
         Ok(Dependencies::Available(dependencies.into_iter().collect()))
     }
+}
 
-    fn registered(domains: &HashMap<String, Domain>, package: &Package, version: &Version) -> bool {
-        !package.uuid.is_empty() && version.ordinal != 0 && !domains[&package.uuid].builtin
-    }
-
-    fn selected_sources<'a>(
-        &self,
-        selected: impl IntoIterator<Item = (&'a Package, &'a Version)>,
-    ) -> io::Result<Vec<(String, String, String)>> {
-        let registry = self.registry.borrow();
-        let domains = self.domains.borrow();
-        let mut rows = selected
-            .into_iter()
-            .filter(|(package, version)| Self::registered(&domains, package, version))
-            .map(|(package, version)| {
-                let tree = registry.tree(&package.uuid, version.ordinal)?;
-                Ok((
-                    package.name.clone(),
-                    package.uuid.clone(),
-                    tree.to_ascii_lowercase(),
-                ))
+impl SolveGraph {
+    fn selected_sources(&self) -> Vec<(String, String, String)> {
+        let mut rows = self
+            .packages
+            .iter()
+            .filter_map(|(uuid, package)| match &package.source {
+                Source::Registered { tree, .. } => {
+                    Some((package.name.clone(), uuid.clone(), tree.clone()))
+                }
+                Source::Stdlib => None,
             })
-            .collect::<io::Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         rows.sort();
-        Ok(rows)
+        rows
+    }
+}
+
+impl SolveTask {
+    fn graph(&self, selected: BTreeMap<String, usize>) -> io::Result<SolveGraph> {
+        let mut registry = self.registry.borrow_mut();
+        let mut packages = BTreeMap::new();
+        for (uuid, ordinal) in selected {
+            if uuid != registry::JULIA {
+                let package = registry.selected(&uuid, ordinal)?;
+                packages.insert(uuid, package);
+            }
+        }
+        Ok(SolveGraph {
+            registry_uuid: registry.uuid().to_ascii_lowercase(),
+            roots: self.dependencies.links.clone(),
+            packages,
+        })
     }
 
-    fn print_changes(&self, selected: impl IntoIterator<Item = (Package, Version)>) {
-        let domains = self.domains.borrow();
+    fn solve_pubgrub(
+        &self,
+        profile_enabled: bool,
+        profile: &mut Profile,
+    ) -> Result<SolveGraph, String> {
+        let root = Package {
+            uuid: String::new(),
+            name: self.project.clone(),
+        };
+        let version = Version {
+            ordinal: 1,
+            label: "0.0.0".into(),
+        };
+        let root_domain = Domain {
+            versions: vec![version.clone()],
+            builtin: true,
+        };
+        let resolver = Resolver {
+            task: self,
+            domains: RefCell::new(HashMap::from([(root.uuid.clone(), root_domain)])),
+            preserve_manifest: Cell::new(!self.locked.is_empty()),
+            metadata_time: profile_enabled.then(Cell::default),
+        };
+        let start = Instant::now();
+        let first = pubgrub::resolve(&resolver, root.clone(), version.clone());
+        let solution = match first {
+            Err(PubGrubError::NoSolution(_)) if resolver.preserve_manifest.replace(false) => {
+                pubgrub::resolve(&resolver, root, version)
+            }
+            result => result,
+        };
+        let metadata = resolver
+            .metadata_time
+            .as_ref()
+            .map_or(Duration::ZERO, Cell::get);
+        profile.search_ms = ms(start.elapsed().saturating_sub(metadata));
+        profile.metadata_ms = ms(metadata);
+        (profile.metadata_requests, profile.metadata_response_bytes) =
+            self.registry.borrow().traffic();
+
+        let start = Instant::now();
+        let result = match solution {
+            Ok(solution) => {
+                let selected = solution
+                    .into_iter()
+                    .filter(|(package, version)| !package.uuid.is_empty() && version.ordinal != 0)
+                    .map(|(package, version)| (package.uuid, version.ordinal))
+                    .collect();
+                self.graph(selected).map_err(|error| error.to_string())
+            }
+            Err(PubGrubError::NoSolution(tree)) => {
+                let explanation = DefaultStringReporter::report(&tree);
+                Err(format!(
+                    "no compatible dependency resolution\n{explanation}"
+                ))
+            }
+            Err(error) => Err(format!("dependency resolution stopped: {error}")),
+        };
+        profile.output_ms = ms(start.elapsed());
+        result
+    }
+
+    fn write_changes(&self, graph: &SolveGraph, mut out: impl io::Write) -> io::Result<()> {
         let mut previous: HashMap<_, _> = self
-            .project
             .locked
             .iter()
             .map(|entry| (entry.package.uuid.as_str(), entry))
             .collect();
         let mut changes = BTreeMap::new();
-        for (package, version) in selected {
-            if !Self::registered(&domains, &package, &version) {
+        for (uuid, package) in &graph.packages {
+            if package.source == Source::Stdlib {
                 continue;
             }
             let before = previous
-                .remove(package.uuid.as_str())
+                .remove(uuid.as_str())
                 .map(|old| old.version.as_str());
-            changes.insert((package.name, package.uuid), (before, Some(version.label)));
+            changes.insert((&package.name, uuid), (before, Some(&package.version)));
         }
         for old in previous.into_values() {
             changes.insert(
-                (old.package.name.clone(), old.package.uuid.clone()),
+                (&old.package.name, &old.package.uuid),
                 (Some(old.version.as_str()), None),
             );
         }
 
-        println!(
+        writeln!(
+            out,
             "Preview for {} with Julia {} and registry {}",
-            self.project.project, self.project.julia, self.project.registry
-        );
+            self.project,
+            self.julia,
+            self.registry.borrow().name()
+        )?;
         let mut changed = 0;
         let mut unchanged = 0;
         for ((name, uuid), (before, after)) in changes {
-            match (before, after.as_deref()) {
+            match (before, after) {
                 (Some(old), Some(new)) if old == new => {
                     unchanged += 1;
                     continue;
                 }
-                (Some(old), Some(new)) => println!("~ {name} [{uuid}] {old} -> {new}"),
-                (None, Some(new)) => println!("+ {name} [{uuid}] {new}"),
-                (Some(old), None) => println!("- {name} [{uuid}] {old}"),
+                (Some(old), Some(new)) => writeln!(out, "~ {name} [{uuid}] {old} -> {new}")?,
+                (None, Some(new)) => writeln!(out, "+ {name} [{uuid}] {new}")?,
+                (Some(old), None) => writeln!(out, "- {name} [{uuid}] {old}")?,
                 (None, None) => unreachable!("change has neither an old nor a new version"),
             }
             changed += 1;
         }
-        println!("{changed} package changes; {unchanged} kept at their Manifest versions");
+        writeln!(
+            out,
+            "{changed} package changes; {unchanged} kept at their Manifest versions"
+        )
     }
 }
 
-impl DependencyProvider for Resolver {
+impl DependencyProvider for Resolver<'_> {
     type P = Package;
     type V = Version;
     type VS = Restrictions;
@@ -338,7 +447,10 @@ impl DependencyProvider for Resolver {
             .iter()
             .filter(|v| range.contains(v))
             .count();
-        (package.uuid == self.project.update, Reverse(compatible))
+        (
+            self.task.update.as_ref() == Some(&package.uuid),
+            Reverse(compatible),
+        )
     }
 
     fn choose_version(
@@ -353,6 +465,7 @@ impl DependencyProvider for Resolver {
         }
         let allowed = candidates[1..].iter().rev().filter(|v| range.contains(v));
         let preferred = self
+            .task
             .preferred_version(package)
             .and_then(|version| allowed.clone().find(|v| v.label == version));
         Ok(preferred.or_else(|| allowed.into_iter().next()).cloned())
@@ -368,16 +481,17 @@ impl DependencyProvider for Resolver {
             total,
         });
         if package.uuid.is_empty() {
-            return self.dependencies(&self.project.dependencies);
+            return self.dependencies(&self.task.dependencies.edges);
         }
         if version.ordinal == 0 {
             return Ok(Dependencies::Available(Default::default()));
         }
-        let edges = self
+        let requirements = self
+            .task
             .registry
             .borrow_mut()
             .dependencies(&package.uuid, version.ordinal)?;
-        self.dependencies(&edges)
+        self.dependencies(&requirements.edges)
     }
 }
 
@@ -521,7 +635,7 @@ pub fn run(
         }
     };
     let start = Instant::now();
-    let mut registry = Registry::open(
+    let registry = Registry::open(
         source,
         !options.no_registry_cache,
         runtime.version.core < [1, 13, 0],
@@ -534,79 +648,31 @@ pub fn run(
     profile.registry_storage = registry.storage();
 
     let start = Instant::now();
-    let project = environment::load(
+    let task = environment::load(
         directory,
         &runtime.version,
-        &mut registry,
+        registry,
         options.add.as_deref(),
         options.update.as_deref(),
     )
     .map_err(|error| error.to_string())?;
     profile.project_ms = ms(start.elapsed());
-    let root = Package {
-        uuid: String::new(),
-        name: project.project.clone(),
-    };
-    let version = Version {
-        ordinal: 1,
-        label: "0.0.0".into(),
-    };
-    let root_domain = Domain {
-        versions: vec![version.clone()],
-        builtin: true,
-    };
-    let resolver = Resolver {
-        registry: RefCell::new(registry),
-        domains: RefCell::new(HashMap::from([(root.uuid.clone(), root_domain)])),
-        preserve_manifest: Cell::new(!project.locked.is_empty()),
-        project,
-        metadata_time: options.profile.then(Cell::default),
-    };
-    let start = Instant::now();
-    let first = pubgrub::resolve(&resolver, root.clone(), version.clone());
-    let solution = match first {
-        Err(PubGrubError::NoSolution(_)) if resolver.preserve_manifest.replace(false) => {
-            pubgrub::resolve(&resolver, root, version)
-        }
-        result => result,
-    };
-    let metadata = resolver
-        .metadata_time
-        .as_ref()
-        .map_or(Duration::ZERO, Cell::get);
-    profile.search_ms = ms(start.elapsed().saturating_sub(metadata));
-    profile.metadata_ms = ms(metadata);
-    (profile.metadata_requests, profile.metadata_response_bytes) =
-        resolver.registry.borrow().traffic();
-
-    let start = Instant::now();
-    let result = match solution {
-        Ok(solution) => {
-            let sources = if options.fetch {
-                resolver
-                    .selected_sources(solution.iter())
-                    .map_err(|error| error.to_string())
-            } else {
-                Ok(Vec::new())
-            };
-            resolver.print_changes(solution);
-            profile.output_ms = ms(start.elapsed());
-            sources.and_then(|sources| {
+    let result = task
+        .solve_pubgrub(options.profile, &mut profile)
+        .and_then(|graph| {
+            let start = Instant::now();
+            let sources = options.fetch.then(|| graph.selected_sources());
+            task.write_changes(&graph, io::stdout().lock())
+                .map_err(|error| error.to_string())?;
+            profile.output_ms += ms(start.elapsed());
+            if let Some(sources) = sources {
                 let start = Instant::now();
                 let result = fetch::sources(&runtime.binary, depot_path, offline, &sources);
                 profile.fetch_ms = ms(start.elapsed());
-                result.map_err(|error| error.to_string())
-            })
-        }
-        Err(PubGrubError::NoSolution(tree)) => {
-            let explanation = DefaultStringReporter::report(&tree);
-            profile.output_ms = ms(start.elapsed());
-            Err(format!(
-                "no compatible dependency resolution\n{explanation}"
-            ))
-        }
-        Err(error) => Err(format!("dependency resolution stopped: {error}")),
-    };
+                result.map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        });
     if options.profile {
         eprintln!(
             "rgv-profile {}",

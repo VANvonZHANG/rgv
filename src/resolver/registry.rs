@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 mod cache;
@@ -11,7 +12,7 @@ mod github;
 pub(super) use github::revision as github_revision;
 
 use super::versions::{Interval, Release};
-use super::{Edge, Package, PackageVersions};
+use super::{Edge, Links, Package, PackageVersions, Requirements, SelectedPackage, Source};
 use serde::{Deserialize, de::DeserializeOwned};
 
 const GENERAL: &str = "23338594-aafe-5451-b93e-139f81909106";
@@ -368,6 +369,7 @@ pub(super) struct Registry {
     legacy_compat: bool,
     releases: HashMap<String, Vec<RegisteredRelease>>,
     rules: HashMap<String, Rules>,
+    dependencies: HashMap<(String, usize), Rc<Requirements>>,
 }
 
 impl Registry {
@@ -409,6 +411,7 @@ impl Registry {
             legacy_compat,
             releases: HashMap::new(),
             rules: HashMap::new(),
+            dependencies: HashMap::new(),
         })
     }
 
@@ -576,15 +579,35 @@ impl Registry {
         })
     }
 
-    pub fn tree(&self, id: &str, ordinal: usize) -> io::Result<&str> {
-        self.releases
-            .get(id)
-            .and_then(|entries| ordinal.checked_sub(1).and_then(|i| entries.get(i)))
-            .and_then(|release| release.tree.as_deref())
-            .ok_or_else(|| io::Error::other(format!("missing selected source tree for {id}")))
+    pub fn uuid(&self) -> &str {
+        &self.index.uuid
     }
 
-    pub fn dependencies(&mut self, id: &str, ordinal: usize) -> io::Result<Vec<Edge>> {
+    pub fn selected(&mut self, id: &str, ordinal: usize) -> io::Result<SelectedPackage> {
+        let release = ordinal
+            .checked_sub(1)
+            .and_then(|i| self.releases.get(id)?.get(i))
+            .ok_or_else(|| io::Error::other(format!("missing selected release for {id}")))?;
+        let version = release.version.to_string();
+        let source = match &release.tree {
+            Some(tree) => Source::Registered {
+                tree: tree.to_ascii_lowercase(),
+            },
+            None => Source::Stdlib,
+        };
+        Ok(SelectedPackage {
+            name: self.package_name(id).expect("known release").to_owned(),
+            version,
+            source,
+            dependencies: self.dependencies(id, ordinal)?.links.clone(),
+        })
+    }
+
+    pub fn dependencies(&mut self, id: &str, ordinal: usize) -> io::Result<Rc<Requirements>> {
+        let key = (id.to_owned(), ordinal);
+        if let Some(cached) = self.dependencies.get(&key) {
+            return Ok(Rc::clone(cached));
+        }
         let reqs = if id == JULIA {
             vec![]
         } else if let Some(b) = self.builtins.get(id) {
@@ -622,17 +645,27 @@ impl Registry {
             }
             self.rules[id].for_version(&version, self.legacy_compat)?
         };
-        self.encode(reqs)
+        let requirements = Rc::new(self.encode(reqs)?);
+        self.dependencies.insert(key, Rc::clone(&requirements));
+        Ok(requirements)
     }
 
-    pub fn encode(&mut self, reqs: Vec<Requirement>) -> io::Result<Vec<Edge>> {
+    pub fn encode(&mut self, reqs: Vec<Requirement>) -> io::Result<Requirements> {
         let mut groups: BTreeMap<String, Vec<Requirement>> = BTreeMap::new();
         for req in reqs {
             groups.entry(req.uuid.clone()).or_default().push(req);
         }
-        let mut result = Vec::new();
+        let mut edges = Vec::new();
+        let mut links = Links::default();
         for (uuid, group) in groups {
             let optional = group.iter().all(|r| r.optional);
+            if uuid != JULIA {
+                if optional {
+                    links.weak.push(uuid.clone());
+                } else {
+                    links.required.push(uuid.clone());
+                }
+            }
             let Some(name) = self.package_name(&uuid).map(str::to_owned) else {
                 if optional {
                     continue;
@@ -671,13 +704,13 @@ impl Registry {
                     }
                 }
             }
-            result.push(Edge {
+            edges.push(Edge {
                 package: Package { uuid, name },
                 optional,
                 ranges,
                 compat,
             });
         }
-        Ok(result)
+        Ok(Requirements { edges, links })
     }
 }
