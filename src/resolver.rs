@@ -21,7 +21,7 @@ mod fetch;
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-mod install;
+pub(crate) mod install;
 mod provision;
 mod registry;
 mod runtime;

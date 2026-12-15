@@ -1,13 +1,73 @@
-use super::LockedEnvironment;
+use super::{LockedEnvironment, Source, slug, verify};
 use crate::resolver::{environment, runtime::Runtime};
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     env,
     path::{Path, PathBuf},
     process::Command,
 };
+use std::{ffi::OsStr, fs, io::Write};
 use uuid::Uuid;
+
+fn build_directory(depot: &Path, manifest: &Path) -> Result<PathBuf> {
+    let mut key = Sha256::new();
+    key.update(manifest.as_os_str().as_encoded_bytes());
+    key.update([0]);
+    key.update(fs::read(manifest)?);
+    Ok(depot
+        .join("rgv/builds")
+        .join(format!("{:x}", key.finalize())))
+}
+
+pub(crate) fn activate(
+    command: &mut Command,
+    project: &Path,
+    depots: Option<&OsStr>,
+) -> Result<()> {
+    let inherited = env::var_os("JULIA_DEPOT_PATH");
+    let configured = depots.or(inherited.as_deref());
+    let mut paths = configured
+        .map(|p| env::split_paths(p).collect::<Vec<_>>())
+        .unwrap_or_else(|| vec![PathBuf::new(), PathBuf::new()]);
+    if configured.is_some_and(OsStr::is_empty) {
+        return Ok(());
+    }
+    if paths[0].as_os_str().is_empty() {
+        paths[0] = env::home_dir()
+            .context("missing home directory")?
+            .join(".julia");
+    }
+    if let Ok(suffix) = paths[0].strip_prefix("~") {
+        paths[0] = env::home_dir()
+            .context("missing home directory")?
+            .join(suffix);
+    }
+    if !paths[0].join("rgv/builds").is_dir() {
+        return Ok(());
+    }
+    let Ok(locked) = environment::locked::read(project) else {
+        return Ok(());
+    };
+    let directory = build_directory(&paths[0], &locked.manifest)?;
+    let current = directory.join("current");
+    if current.try_exists()? {
+        let name = fs::read_to_string(current)?;
+        ensure!(
+            Path::new(&name).file_name() == Some(OsStr::new(&name)),
+            "invalid build directory"
+        );
+        let private = directory.join(name);
+        ensure!(
+            private.is_dir(),
+            "missing build directory, repeat the locked restore"
+        );
+        paths.insert(0, private);
+        command.env("JULIA_DEPOT_PATH", env::join_paths(paths)?);
+    }
+    Ok(())
+}
 
 pub(in crate::resolver) fn run(
     runtime: &Runtime,
@@ -21,8 +81,30 @@ pub(in crate::resolver) fn run(
             scripts.insert(uuid);
         }
     }
-    for uuid in lock.build_order(&scripts)? {
-        let root = &roots[&uuid];
+    let order = lock.build_order(&scripts)?;
+    let mut depots = runtime.depots.clone();
+    let mut packages = roots.clone();
+    let mut generation = None;
+    for &uuid in &order {
+        let package = &lock.packages[&uuid];
+        if let Source::Tree { tree, .. } = package.source {
+            if generation.is_none() {
+                let depot = runtime.depots.first().context("missing writable depot")?;
+                let dir = build_directory(depot, &lock.manifest)?;
+                fs::create_dir_all(&dir)?;
+                let private = tempfile::tempdir_in(&dir)?;
+                depots.insert(0, private.path().to_owned());
+                generation = Some(private);
+            }
+            let parent = depots[0].join("packages").join(&package.name);
+            fs::create_dir_all(&parent)?;
+            let path = parent.join(slug(uuid, tree));
+            verify(&roots[&uuid], tree)?.publish(&path)?;
+            packages.insert(uuid, path);
+        }
+    }
+    for uuid in order {
+        let root = &packages[&uuid];
         let script = root.join("deps/build.jl");
         let name = &lock.packages[&uuid].name;
         let project = tempfile::tempdir()?;
@@ -34,8 +116,22 @@ pub(in crate::resolver) fn run(
             project.path().join("Project.toml"),
             toml::to_string(&inputs)?,
         )?;
-        build(runtime, project.path(), root, &script, offline)
-            .with_context(|| format!("build {name} ({uuid}) at {}", script.display()))?;
+        build(
+            &runtime.binary,
+            &depots,
+            project.path(),
+            root,
+            &script,
+            offline,
+        )
+        .with_context(|| format!("build {name} ({uuid}) at {}", script.display()))?;
+    }
+    if let Some(private) = generation {
+        let path = private.keep();
+        let dir = path.parent().unwrap();
+        let mut pointer = tempfile::NamedTempFile::new_in(dir)?;
+        pointer.write_all(path.file_name().unwrap().as_encoded_bytes())?;
+        pointer.persist(dir.join("current"))?;
     }
     Ok(())
 }
@@ -47,7 +143,8 @@ struct BuildProject<'a> {
 }
 
 fn build(
-    runtime: &Runtime,
+    binary: &Path,
+    depots: &[PathBuf],
     project: &Path,
     root: &Path,
     script: &Path,
@@ -65,9 +162,9 @@ fn build(
     );
     let mut arg = std::ffi::OsString::from("--project=");
     arg.push(project);
-    let status = Command::new(&runtime.binary)
+    let status = Command::new(binary)
         .arg(arg)
-        .env("JULIA_DEPOT_PATH", env::join_paths(&runtime.depots)?)
+        .env("JULIA_DEPOT_PATH", env::join_paths(depots)?)
         .env("JULIA_LOAD_PATH", "@:@stdlib")
         .env("JULIA_PKG_OFFLINE", offline.to_string())
         .args([

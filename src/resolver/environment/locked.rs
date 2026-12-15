@@ -127,7 +127,7 @@ struct Manifest {
 }
 
 pub(crate) struct LockedProject {
-    manifest: PathBuf,
+    pub(crate) manifest: PathBuf,
     requirements: Requirements,
     lock: Manifest,
 }

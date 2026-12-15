@@ -19,7 +19,7 @@ use tree::{VerifiedTree, verify};
 use uuid::Uuid;
 
 mod artifacts;
-pub(super) mod builds;
+pub(crate) mod builds;
 mod git;
 mod overrides;
 #[cfg(test)]
@@ -88,11 +88,6 @@ pub(super) fn restore(
             ensure!(
                 target.allow_build_scripts,
                 "{} ({uuid}) requires --allow-build-scripts for deps/build.jl",
-                package.name
-            );
-            ensure!(
-                matches!(package.source, Source::Local { .. }),
-                "{} ({uuid}) only local builds are supported",
                 package.name
             );
         }

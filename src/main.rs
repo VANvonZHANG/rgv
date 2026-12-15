@@ -211,8 +211,18 @@ impl Cli {
             env::join_paths(["@", "@stdlib"]).unwrap(),
         );
 
-        if let Some(path) = depots {
+        if let Some(path) = &depots {
             julia.env("JULIA_DEPOT_PATH", path);
+        }
+
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_env = "gnu"
+        ))]
+        if matches!(self.action, Action::Run { .. } | Action::Precompile { .. }) {
+            resolver::install::builds::activate(&mut julia, &project, depots.as_deref())
+                .map_err(|e| format!("load Julia builds: {e:#}"))?;
         }
 
         let phase = match &self.action {
