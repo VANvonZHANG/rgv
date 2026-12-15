@@ -506,7 +506,7 @@ impl Registry {
         }
     }
 
-    fn package_name(&self, uuid: &str) -> Option<&str> {
+    pub(super) fn package_name(&self, uuid: &str) -> Option<&str> {
         if uuid == JULIA {
             Some("Julia")
         } else if let Some(b) = self.builtins.get(uuid) {

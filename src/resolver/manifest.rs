@@ -4,7 +4,7 @@ use super::versions::Release;
 use super::{SolveGraph, Source};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,18 +55,70 @@ struct PackageProject {
     uuid: Uuid,
     version: Option<String>,
     path: Option<String>,
+    #[serde(flatten)]
+    metadata: Metadata,
+}
+
+#[derive(Default, Deserialize)]
+struct Metadata {
     entryfile: Option<String>,
     #[serde(default)]
     weakdeps: BTreeMap<String, Uuid>,
     #[serde(default)]
-    extensions: BTreeMap<String, toml::Value>,
+    extensions: BTreeMap<String, Triggers>,
 }
 
-fn entryfiles(
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Triggers {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Metadata {
+    fn validate(&self, package: &super::SelectedPackage, registry: &Registry) -> Result<()> {
+        let name = &package.name;
+        let weak = &package.dependencies.weak;
+        let ids: BTreeSet<_> = self.weakdeps.values().map(Uuid::to_string).collect();
+        ensure!(
+            self.weakdeps.len() == weak.len() && ids.iter().eq(weak.iter()),
+            "{name}: weak dependency UUIDs differ between the source and the resolved graph"
+        );
+        for (dep, id) in &self.weakdeps {
+            if let Some(expected) = registry.package_name(&id.to_string()) {
+                ensure!(
+                    dep == expected,
+                    "{name}: weak dependency {dep} ({id}) is named {expected} in the registry"
+                );
+            }
+        }
+        for (ext, triggers) in &self.extensions {
+            let names = match triggers {
+                Triggers::One(dep) => std::slice::from_ref(dep),
+                Triggers::Many(deps) => deps.as_slice(),
+            };
+            ensure!(!names.is_empty(), "{name}: extension {ext} has no triggers");
+            for dep in names {
+                ensure!(
+                    self.weakdeps.contains_key(dep)
+                        || package
+                            .dependencies
+                            .required
+                            .iter()
+                            .any(|id| registry.package_name(id) == Some(dep.as_str())),
+                    "{name}: extension {ext} requires undeclared dependency {dep}"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn package_metadata(
     graph: &SolveGraph,
     registry: &Registry,
     mut source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
-) -> Result<BTreeMap<String, String>> {
+) -> Result<BTreeMap<String, Metadata>> {
     let mut entries = BTreeMap::new();
     for (id, package) in &graph.packages {
         let uuid = Uuid::parse_str(id)?;
@@ -79,7 +131,7 @@ fn entryfiles(
         };
         let path = environment::project_file(&root)
             .with_context(|| format!("missing project metadata for {name} ({uuid})"))?;
-        let project: PackageProject = environment::read_toml(&path)?;
+        let mut project: PackageProject = environment::read_toml(&path)?;
         ensure!(
             project.uuid == uuid && project.name == *name,
             "source identity mismatch for {name} ({uuid})"
@@ -95,15 +147,9 @@ fn entryfiles(
                 "missing source version for {name}"
             );
         }
-        ensure!(
-            project.weakdeps.is_empty()
-                && project.extensions.is_empty()
-                && package.dependencies.weak.is_empty(),
-            "{name} needs weak dependency metadata"
-        );
-        if let Some(entry) = project.path.or(project.entryfile) {
-            entries.insert(id.clone(), entry);
-        }
+        project.metadata.validate(package, registry)?;
+        project.metadata.entryfile = project.path.or(project.metadata.entryfile);
+        entries.insert(id.clone(), project.metadata);
     }
     Ok(entries)
 }
@@ -124,7 +170,7 @@ fn generate(
     let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
     let registry = task.registry.borrow();
     let hash = locked::hash_for(dir)?;
-    let entries = entryfiles(&graph, &registry, source)?;
+    let entries = package_metadata(&graph, &registry, source)?;
     let bytes = render::render(&graph, &task.julia, &hash, &registry.header()?, &entries)?;
     locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
     ensure!(

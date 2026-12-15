@@ -62,3 +62,10 @@ and bundled standard libraries. In fresh depots,
 `rgv sync --locked` restores both locks and Pkg restores the native lock.
 Julia must round-trip all 256 byte values through Zstd or load the correct
 Twin through each parent.
+
+The extension cases use a small local registry. Palette has one extension
+that needs Ink and another that needs both Ink and Paper. The test checks
+that the writer only fetches selected packages. In fresh Julia processes
+it loads the triggers one at a time, calls the new methods and checks their
+defining modules. A separate project exercises the bundled Pkg extension.
+A weak compatibility conflict must leave the original lock untouched.

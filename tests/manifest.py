@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+import manifest_extensions as extensions
 import manifest_twins
 from locked import FIXTURE, ROOT, inputs, mirror_server, restore, restore_env
 from solvers import build_tests
@@ -49,15 +50,21 @@ def julia_run(julia, project, depot, code, url="", registry=None):
                     "-O0", f"--project={project}", "-e", code], env=env, check=True, timeout=180)
 
 
-def generate(binary, project, registry, env):
-    subprocess.run([binary, "--ignored", "--exact", "resolver::manifest::tests::generate"],
-                   cwd=project, env=dict(env, RGV_TEST_REGISTRY=str(registry)),
-                   check=True, timeout=120)
+def run_writer(binary, project, registry, env):
+    result = subprocess.run([binary, "--ignored", "--exact", "resolver::manifest::tests::generate"],
+                            cwd=project, env=dict(env, RGV_TEST_REGISTRY=str(registry)),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
     assert not Path(env["JULIA_LOG"]).exists(), "native writer launched Julia"
+    return result
+
+
+def generate(binary, project, registry, env):
+    result = run_writer(binary, project, registry, env)
+    assert result.returncode == 0, result.stdout
     return (project / "Manifest.toml").read_bytes()
 
 
-def check_case(root, julia, binary, mirror, registry, project, smoke, artifacts):
+def check_case(root, julia, binary, mirror, registry, project, smoke, artifacts, expected_ids=None):
     reference, native, repeat = (root / name for name in ("pkg", "rgv", "repeat"))
     for directory in (reference, native, repeat):
         directory.mkdir(parents=True)
@@ -68,6 +75,8 @@ def check_case(root, julia, binary, mirror, registry, project, smoke, artifacts)
         actual = generate(binary, native, registry, env)
         repeated = generate(binary, repeat, registry, env)
         assert all(path.startswith("/package/") for path in requests), requests
+        if expected_ids is not None:
+            assert {path.split("/")[2] for path in requests} == expected_ids, requests
         julia_run(julia, reference, root / "pkg-depot", INSTANTIATE, url, registry)
         expected = (reference / "Manifest.toml").read_bytes()
         assert b'manifest_format = "2.1"' in expected
@@ -88,6 +97,30 @@ def check_case(root, julia, binary, mirror, registry, project, smoke, artifacts)
         julia_run(julia, native, depot, INSTANTIATE, url, registry)
         julia_run(julia, native, depot, smoke)
         assert before == inputs(native), "Pkg changed the native lock"
+
+
+def check_extensions(root, julia, binary, artifacts):
+    mirror, registry = extensions.fixtures(root / "optional")
+    pkg = b'[deps]\nPkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"\n'
+    check_case(root / "stdlib", julia, binary, mirror, registry, pkg, "using Pkg", artifacts, set())
+    for count, name in enumerate(("absent", "partial", "complete"), 1):
+        expected = {str(extensions.IDS[n]) for n in extensions.NAMES[:count]}
+        check_case(root / name, julia, binary, mirror, registry, *extensions.case(count),
+                   artifacts, expected)
+
+    conflict = root / "conflict"
+    conflict.mkdir()
+    prior = (root / "absent/rgv/Manifest.toml").read_bytes()
+    (conflict / "Manifest.toml").write_bytes(prior)
+    project, _ = extensions.case(2)
+    (conflict / "Project.toml").write_bytes(b'manifest = "next.toml"\n' + project)
+    (registry / "Palette/WeakCompat.toml").write_text('["1"]\nInk = "2"\n')
+    before = inputs(conflict)
+    with mirror_server(mirror) as (url, requests):
+        env = restore_env(conflict.parent / "conflict-runtime", url, julia)
+        result = run_writer(binary, conflict, registry, env)
+        assert result.returncode != 0 and "no compatible dependency resolution" in result.stdout, result
+        assert inputs(conflict) == before and not requests, requests
 
 
 def general(root, mirror):
@@ -126,6 +159,7 @@ def main():
         check_case(root / "bundled", julia, binary, mirror, registry, zstd, ZSTD, artifacts)
         check_case(root / "registered", julia, binary, mirror, registry, zstd + WRAPPERS,
                    "using JLLWrappers\n" + ZSTD, artifacts)
+        check_extensions(root, julia, binary, artifacts)
         twins = root / "twins"
         twins.mkdir()
         check_case(twins, julia, binary, *manifest_twins.fixtures(twins), artifacts)
