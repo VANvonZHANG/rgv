@@ -411,12 +411,16 @@ impl SolveTask {
     fn preview_resolvo(&self) -> Result<Preview, resolvo::SolveError> {
         let graph = self.solve_resolvo()?;
         let mut report = Vec::new();
-        self.write_changes(&graph, &mut report, true)
+        self.write_report(&graph, &mut report, true)
             .expect("writing to a Vec cannot fail");
         Ok(Preview { graph, report })
     }
 
-    fn write_changes(
+    fn write_changes(&self, graph: &SolveGraph, out: impl io::Write) -> io::Result<()> {
+        self.write_report(graph, out, false)
+    }
+
+    fn write_report(
         &self,
         graph: &SolveGraph,
         mut out: impl io::Write,
@@ -711,7 +715,7 @@ pub fn run(
         .and_then(|graph| {
             let start = Instant::now();
             let sources = options.fetch.then(|| graph.selected_sources());
-            task.write_changes(&graph, io::stdout().lock(), false)
+            task.write_changes(&graph, io::stdout().lock())
                 .map_err(|error| error.to_string())?;
             profile.output_ms += ms(start.elapsed());
             if let Some(sources) = sources {

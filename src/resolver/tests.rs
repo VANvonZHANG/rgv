@@ -117,7 +117,7 @@ fn preview_returns_shared_dependencies_and_renders_manifest_changes() -> io::Res
         ]
     );
     let mut output = Vec::new();
-    task.write_changes(&graph, &mut output, false)?;
+    task.write_changes(&graph, &mut output)?;
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!(
