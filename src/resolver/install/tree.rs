@@ -15,12 +15,12 @@ use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
 #[derive(Debug)]
-pub(super) struct VerifiedTree {
+pub(in crate::resolver) struct VerifiedTree {
     path: PathBuf,
     id: ObjectId,
 }
 
-pub(super) fn verify(path: &Path, expected: ObjectId) -> Result<VerifiedTree> {
+pub(in crate::resolver) fn verify(path: &Path, expected: ObjectId) -> Result<VerifiedTree> {
     ensure!(
         path.symlink_metadata()?.is_dir(),
         "expected a directory at {}",
@@ -36,7 +36,7 @@ pub(super) fn verify(path: &Path, expected: ObjectId) -> Result<VerifiedTree> {
     Ok(VerifiedTree { path, id })
 }
 
-pub(super) fn tree_id(root: &Path, directory: &Path) -> Result<ObjectId> {
+pub(in crate::resolver) fn tree_id(root: &Path, directory: &Path) -> Result<ObjectId> {
     let mut entries = Vec::new();
     for child in fs::read_dir(directory)? {
         let child = child?;
@@ -117,7 +117,7 @@ impl VerifiedTree {
         Ok(self)
     }
 
-    pub(super) fn publish(&self, destination: &Path) -> Result<()> {
+    pub(in crate::resolver) fn publish(&self, destination: &Path) -> Result<()> {
         let parent = destination.parent().context("missing tree parent")?;
         let temp = tempfile::tempdir_in(parent)?;
         let stage = Prefix::create(temp.path())?;
