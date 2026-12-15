@@ -1,15 +1,20 @@
-use super::{LockedEnvironment, Source, slug, verify};
+use super::{Installation, LockedEnvironment, Source, slug, verify};
 use crate::resolver::{environment, runtime::Runtime};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     env,
+    ffi::OsStr,
+    fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
-use std::{ffi::OsStr, fs, io::Write};
 use uuid::Uuid;
+
+mod reuse;
+use reuse::fingerprint;
 
 fn make_writable(directory: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -72,14 +77,7 @@ pub(crate) fn activate(
         return Ok(());
     };
     let directory = build_directory(&paths[0], &locked.manifest)?;
-    let current = directory.join("current");
-    if current.try_exists()? {
-        let name = fs::read_to_string(current)?;
-        ensure!(
-            Path::new(&name).file_name() == Some(OsStr::new(&name)),
-            "invalid build directory"
-        );
-        let private = directory.join(name);
+    if let Some(private) = current_depot(&directory)? {
         ensure!(
             private.is_dir(),
             "missing build directory, repeat the locked restore"
@@ -90,12 +88,26 @@ pub(crate) fn activate(
     Ok(())
 }
 
+fn current_depot(directory: &Path) -> Result<Option<PathBuf>> {
+    let current = directory.join("current");
+    if !current.try_exists()? {
+        return Ok(None);
+    }
+    let name = fs::read_to_string(current)?;
+    ensure!(
+        Path::new(&name).file_name() == Some(OsStr::new(&name)),
+        "invalid build directory"
+    );
+    Ok(Some(directory.join(name)))
+}
+
 pub(in crate::resolver) fn run(
     runtime: &Runtime,
     lock: &LockedEnvironment,
-    roots: &BTreeMap<Uuid, PathBuf>,
+    installed: &Installation,
     offline: bool,
 ) -> Result<()> {
+    let roots = &installed.roots;
     let mut scripts = std::collections::BTreeSet::new();
     for (&uuid, root) in roots {
         if root.join("deps/build.jl").try_exists()? {
@@ -103,6 +115,22 @@ pub(in crate::resolver) fn run(
         }
     }
     let order = lock.build_order(&scripts)?;
+    if order.is_empty() {
+        return Ok(());
+    }
+    let depot = runtime.depots.first().context("missing writable depot")?;
+    let dir = build_directory(depot, &lock.manifest)?;
+    let receipt = dir.join("complete");
+    let _writer = super::lock_destination(&receipt)?;
+    if receipt.try_exists()? {
+        let previous = current_depot(&dir)?;
+        if let Ok(key) = fingerprint(runtime, lock, installed, previous.as_deref(), offline)
+            && fs::read_to_string(&receipt)? == key
+        {
+            return Ok(());
+        }
+        fs::remove_file(&receipt)?;
+    }
     let mut depots = runtime.depots.clone();
     let mut packages = roots.clone();
     let mut generation = None;
@@ -110,9 +138,6 @@ pub(in crate::resolver) fn run(
         let package = &lock.packages[&uuid];
         if let Source::Tree { tree, .. } = package.source {
             if generation.is_none() {
-                let depot = runtime.depots.first().context("missing writable depot")?;
-                let dir = build_directory(depot, &lock.manifest)?;
-                fs::create_dir_all(&dir)?;
                 let private = tempfile::tempdir_in(&dir)?;
                 depots.insert(0, private.path().to_owned());
                 generation = Some(private);
@@ -149,12 +174,16 @@ pub(in crate::resolver) fn run(
         )
         .with_context(|| format!("build {name} ({uuid}) at {}", script.display()))?;
     }
-    if let Some(private) = generation {
-        let path = private.keep();
-        let dir = path.parent().unwrap();
-        let mut pointer = tempfile::NamedTempFile::new_in(dir)?;
+    let private = generation.map(tempfile::TempDir::keep);
+    if let Some(path) = &private {
+        let mut pointer = tempfile::NamedTempFile::new_in(&dir)?;
         pointer.write_all(path.file_name().unwrap().as_encoded_bytes())?;
         pointer.persist(dir.join("current"))?;
+    }
+    if let Ok(key) = fingerprint(runtime, lock, installed, private.as_deref(), offline) {
+        let mut ready = tempfile::NamedTempFile::new_in(&dir)?;
+        ready.write_all(key.as_bytes())?;
+        ready.persist(receipt)?;
     }
     Ok(())
 }

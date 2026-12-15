@@ -74,7 +74,22 @@ Some packages run `.pkg/select_artifacts.jl` to choose a build. The selector can
 
 Use this option only for trusted packages. Selectors run with your permissions. RGV passes the selected Julia runtime's platform triplet and verifies the trees the selector requests. Empty or malformed output stops the restore. The offline option restricts RGV downloads and sets `JULIA_PKG_OFFLINE=true`. It cannot prevent a script from accessing the network.
 
-To run trusted package builds, use `rgv sync --locked --allow-build-scripts` or `rgv instantiate --locked --allow-build-scripts`. A build runs in the package's `deps` directory after RGV installs the required Artifacts. RGV builds dependencies first. Each build uses a temporary project with the package's direct dependencies and your original Manifest. Path packages build in place. For registered and Git packages, RGV copies the verified source into a private depot under the first writable depot. After all builds succeed, `rgv run` and `rgv precompile` search that copy first for the same Manifest. Launching Julia directly with the original depot path bypasses the copy. Review the scripts before you grant permission. The Artifact selector flag grants no build permission. RGV rejects separate build projects and extra build targets that need dependency resolution.
+### Run trusted Julia build scripts
+
+Review each package's `deps/build.jl` before you grant permission. Scripts run with your permissions and can change files or access the network. The Artifact selector flag grants no build permission.
+
+```bash
+rgv sync --locked --allow-build-scripts
+rgv instantiate --locked --allow-build-scripts --offline
+```
+
+RGV installs the required Artifacts first, then builds dependencies before their consumers. Each script runs in its package's `deps` directory. A temporary project exposes the package's direct dependencies through the original Manifest. RGV rejects separate build projects and build targets that would need additional resolution.
+
+Path packages build in place. RGV copies registered and Git packages with scripts into a private depot under the first writable depot. After all builds succeed, `rgv run` and `rgv precompile` search that copy first for the same Manifest. Launching Julia directly with the original depot path bypasses it.
+
+RGV reuses the whole build when its recorded inputs and outputs match. It checks the Manifest path and contents, Julia executable path and version, depot order, environment, offline mode, selected Artifacts, override files, and private package trees. It also checks local package metadata and the contents of `src`, `deps`, and `.pkg`. A change to any of these can rerun every script. RGV stores a digest, so environment values stay out of the build record.
+
+Scripts can also read system files or external tools that RGV cannot track. To force a fresh build after an external change, use a fresh writable depot. Keep the cache to restore offline. RGV passes `JULIA_PKG_OFFLINE=true` to offline builds. Scripts can still open network connections.
 
 Each build saves its output under `logs/rgv/builds` in the first writable depot. If a script fails, RGV reports the package, exit status, log path, and last 8 KiB of output. Fix the cause and repeat the same command. The previous log remains available.
 
