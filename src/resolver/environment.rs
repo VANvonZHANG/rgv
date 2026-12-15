@@ -1,7 +1,7 @@
 use super::compat::project_ranges;
 use super::registry::{Builtin, JULIA, Registry, Requirement};
 use super::versions::Release;
-use super::{LockedVersion, Package, SolveTask};
+use super::{LockKind, LockedVersion, Package, SolveTask};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -174,7 +174,9 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
         toml::Value::Table(raw)
     };
     let entries: Entries = data.try_into().map_err(io::Error::other)?;
-    validate_entries(&entries)?;
+    validate_entries(&entries, |entry| {
+        entry.version.is_some() && !builtins.contains_key(&entry.uuid.to_string())
+    })?;
     let mut locked = Vec::new();
     for (name, group) in entries {
         for e in group {
@@ -195,6 +197,11 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
                 let version = Release::parse(v)?.to_string();
                 if !builtins.contains_key(&uuid) {
                     locked.push(LockedVersion {
+                        kind: if e.pinned {
+                            LockKind::Pinned { tree: e.tree }
+                        } else {
+                            LockKind::Ordinary
+                        },
                         package: Package {
                             uuid,
                             name: name.clone(),
@@ -208,11 +215,14 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
     Ok(locked)
 }
 
-fn validate_entries(entries: &Entries) -> io::Result<()> {
+fn validate_entries(
+    entries: &Entries,
+    accepts_pin: impl Fn(&ManifestEntry) -> bool,
+) -> io::Result<()> {
     let mut seen = HashSet::new();
     for (name, group) in entries {
         for e in group {
-            if e.pinned {
+            if e.pinned && !accepts_pin(e) {
                 return Err(io::Error::other(format!(
                     "{name} ({}) uses an unsupported pin",
                     e.uuid

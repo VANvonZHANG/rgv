@@ -171,7 +171,7 @@ impl LockedProject {
                 return Err(io::Error::other(format!("invalid package name {name:?}")));
             }
         }
-        validate_entries(&self.lock.deps)?;
+        validate_entries(&self.lock.deps, |_| false)?;
         if self.lock.project_hash != project_hash(root, &self.requirements) {
             return Err(io::Error::other(
                 "stale project_hash, check the project's dependencies and [compat]",

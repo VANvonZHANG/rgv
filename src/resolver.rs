@@ -133,7 +133,14 @@ struct Edge {
     optional: bool,
 }
 
+#[derive(PartialEq)]
+enum LockKind {
+    Ordinary,
+    Pinned { tree: Option<String> },
+}
+
 struct LockedVersion {
+    kind: LockKind,
     package: Package,
     version: String,
 }
@@ -200,14 +207,11 @@ struct Resolver<'a> {
 }
 
 impl SolveTask {
-    fn preferred_version(&self, package: &Package) -> Option<&str> {
-        if self.update.as_ref() == Some(&package.uuid) {
-            return None;
-        }
-        self.locked
-            .iter()
-            .find(|entry| entry.package.uuid == package.uuid)
-            .map(|entry| entry.version.as_str())
+    fn preferred_lock(&self, package: &Package) -> Option<&LockedVersion> {
+        self.locked.iter().find(|entry| {
+            entry.package.uuid == package.uuid
+                && (entry.kind != LockKind::Ordinary || self.update.as_ref() != Some(&package.uuid))
+        })
     }
 }
 
@@ -260,12 +264,13 @@ impl Resolver<'_> {
                 allowed = allowed.union(&span);
             }
             if self.preserve_manifest.get()
-                && let Some(current) = self.task.preferred_version(&edge.package)
+                && let Some(lock) = self.task.preferred_lock(&edge.package)
             {
+                let current = &lock.version;
                 let preserve: Restrictions = domain
                     .versions
                     .iter()
-                    .filter(|v| v.ordinal == 0 || v.label == current)
+                    .filter(|v| v.ordinal == 0 || &v.label == current)
                     .fold(Ranges::empty(), |range, v| {
                         range.union(&Ranges::singleton(v.clone()))
                     });
@@ -322,6 +327,16 @@ impl SolveTask {
         profile_enabled: bool,
         profile: &mut Profile,
     ) -> Result<SolveGraph, String> {
+        if let Some(lock) = self
+            .locked
+            .iter()
+            .find(|lock| lock.kind != LockKind::Ordinary)
+        {
+            return Err(format!(
+                "{} ({}) uses an unsupported pin",
+                lock.package, lock.package.uuid
+            ));
+        }
         let root = Package {
             uuid: String::new(),
             name: self.project.clone(),
@@ -470,8 +485,8 @@ impl DependencyProvider for Resolver<'_> {
         let allowed = candidates[1..].iter().rev().filter(|v| range.contains(v));
         let preferred = self
             .task
-            .preferred_version(package)
-            .and_then(|version| allowed.clone().find(|v| v.label == version));
+            .preferred_lock(package)
+            .and_then(|lock| allowed.clone().find(|v| v.label == lock.version));
         Ok(preferred.or_else(|| allowed.into_iter().next()).cloned())
     }
 

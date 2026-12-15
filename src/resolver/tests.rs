@@ -503,3 +503,65 @@ fn resolvo_propagates_manifest_attempt_metadata_errors() -> io::Result<()> {
     assert_eq!(fs::read_to_string(root.join("Manifest.toml"))?, manifest);
     Ok(())
 }
+
+#[test]
+fn resolvo_keeps_pins_when_other_locks_relax() -> io::Result<()> {
+    for (pinned, add, version, tree, failure) in [
+        (true, "Adapter@1", "1.0.0", "A", None),
+        (false, "Adapter@2", "1.0.0", "a", None),
+        (true, "Adapter@2", "1.0.0", "a", Some("2.0-2")),
+        (true, "Adapter@1", "1.9.0", "a", Some("release unavailable")),
+        (true, "Adapter@1", "1.0.0", "e", Some("git-tree-sha1")),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let registry = adapter_fixture(root)?;
+        fs::write(
+            root.join("Adapter/Compat.toml"),
+            "['1']\nCoreLib = '1'\n['2']\nCoreLib = '2.0-2'\n",
+        )?;
+        let project = format!("[deps]\nWriter = '{WRITER}'\n[compat]\nWriter = '2'\n");
+        let manifest = format!(
+            "manifest_format = '2.0'\n\
+             [[deps.CoreLib]]\nuuid = '{CORE}'\nversion = '{version}'\npinned = {pinned}\ngit-tree-sha1 = '{}'\n\
+             [[deps.Writer]]\nuuid = '{WRITER}'\nversion = '1.0.0'\n\
+             [[deps.Reader]]\nuuid = '{READER}'\nversion = '9.0.0'\npinned = true\n",
+            tree.repeat(40)
+        );
+        fs::write(root.join("Project.toml"), &project)?;
+        let path = root.join("Manifest-v1.13.toml");
+        fs::write(&path, &manifest)?;
+        let task = environment::load(
+            root,
+            &versions::Release::parse("1.13.2")?,
+            registry,
+            Some(add),
+            None,
+        )?;
+        let result = task.solve_resolvo();
+        if let Some(reason) = failure {
+            let error = result.unwrap_err();
+            assert!(matches!(error, resolvo::SolveError::Conflict(_)));
+            let error = error.to_string();
+            for part in ["Adapter", "CoreLib", CORE, "pinned", version, reason] {
+                assert!(error.contains(part), "{error}");
+            }
+        } else {
+            let graph = result.unwrap();
+            assert_eq!(graph.packages[WRITER].version, "2.0.0");
+            assert!(!graph.packages.contains_key(READER));
+            let core = &graph.packages[CORE];
+            assert_eq!(core.version, if pinned { "1.0.0" } else { "2.0.0" });
+            assert_eq!(
+                core.source,
+                Source::Registered {
+                    tree: if pinned { "a" } else { "c" }.repeat(40)
+                }
+            );
+        }
+        assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
+        assert_eq!(fs::read_to_string(path)?, manifest);
+        assert!(!root.join("packages").exists());
+    }
+    Ok(())
+}
