@@ -12,7 +12,7 @@ use ::resolvo::{
     utils::{Pool, VersionSet},
 };
 
-use super::{Links, Requirements, SolveGraph, SolveTask, Version};
+use super::{Requirements, SolveGraph, SolveTask, Version};
 
 #[derive(Debug)]
 pub(super) enum SolveError {
@@ -111,12 +111,6 @@ impl<'a> JuliaProvider<'a> {
             .registry
             .borrow_mut()
             .dependencies(uuid, candidate.record.ordinal)?;
-        if input.links != Links::default() {
-            return Err(io::Error::other(format!(
-                "transitive dependencies of {} are unsupported in this preview",
-                self.display_solvable(id)
-            )));
-        }
         self.requirements(&input)
     }
 
