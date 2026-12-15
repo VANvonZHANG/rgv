@@ -3,9 +3,15 @@ using Pkg
 VERSION == v"1.13.2" || error("expected Julia 1.13.2, got $VERSION")
 registry = Pkg.Registry.RegistryInstance(only(ARGS))
 env = Pkg.Types.EnvCache()
-packages, deps = Pkg.Operations.targeted_resolve(
-    env, [registry], Pkg.Types.PackageSpec[], Pkg.PRESERVE_ALL, VERSION
-)
+packages, deps = try
+    Pkg.Operations.targeted_resolve(
+        env, [registry], Pkg.Types.PackageSpec[], Pkg.PRESERVE_ALL, VERSION
+    )
+catch err
+    err isa Pkg.Resolve.ResolverError || rethrow()
+    write("conflict.txt", sprint(showerror, err))
+    exit(0)
+end
 open("graph.tsv", "w") do io
     for pkg in sort!(packages; by=p -> p.name)
         pkg.uuid == env.project.uuid && continue

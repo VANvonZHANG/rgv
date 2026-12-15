@@ -62,11 +62,6 @@ impl<'a> JuliaProvider<'a> {
     }
 
     fn requirements(&self, input: &Requirements) -> io::Result<KnownDependencies> {
-        if !input.links.weak.is_empty() {
-            return Err(io::Error::other(
-                "weak dependencies are unsupported in this preview",
-            ));
-        }
         let mut result = KnownDependencies::default();
         for edge in &input.edges {
             let uuid = &edge.package.uuid;
@@ -96,9 +91,12 @@ impl<'a> JuliaProvider<'a> {
                 ranges: edge.ranges.clone(),
                 compat: edge.compat.clone(),
             };
-            result
-                .requirements
-                .push(self.pool.intern_version_set(name, allowed).into());
+            let set = self.pool.intern_version_set(name, allowed);
+            if edge.optional {
+                result.constrains.push(set);
+            } else {
+                result.requirements.push(set.into());
+            }
         }
         Ok(result)
     }
@@ -215,7 +213,9 @@ impl SolveTask {
         let roots = provider
             .requirements(&self.dependencies)
             .map_err(SolveError::Metadata)?;
-        let problem = Problem::new().requirements(roots.requirements);
+        let problem = Problem::new()
+            .requirements(roots.requirements)
+            .constraints(roots.constrains);
         let mut solver = Solver::new(provider);
         let result = solver.solve(problem);
         let provider = solver.provider();

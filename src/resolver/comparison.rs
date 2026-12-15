@@ -18,11 +18,26 @@ fn export_graph() -> anyhow::Result<()> {
     )?;
     let task = environment::load(project, &runtime.version, registry, None, None)?;
     let graph = match env::var("RGV_TEST_SOLVER")?.as_str() {
-        "pubgrub" => task.solve_pubgrub(false, &mut Profile::default()),
-        "resolvo" => task.solve_resolvo().map_err(|error| error.to_string()),
+        "pubgrub" => match task.solve_pubgrub(false, &mut Profile::default()) {
+            Err(message) if message.starts_with("no compatible dependency resolution\n") => {
+                Err(message)
+            }
+            other => Ok(other.map_err(anyhow::Error::msg)?),
+        },
+        "resolvo" => match task.solve_resolvo() {
+            Ok(graph) => Ok(graph),
+            Err(resolvo::SolveError::Conflict(message)) => Err(message),
+            Err(error) => anyhow::bail!("{error}"),
+        },
         other => anyhow::bail!("unknown solver {other}"),
-    }
-    .map_err(anyhow::Error::msg)?;
+    };
+    let graph = match graph {
+        Ok(graph) => graph,
+        Err(message) => {
+            std::fs::write("conflict.txt", message)?;
+            return Ok(());
+        }
+    };
 
     let mut out = std::fs::File::create("graph.tsv")?;
     for (uuid, package) in &graph.packages {

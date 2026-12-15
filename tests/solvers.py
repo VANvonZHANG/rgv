@@ -42,7 +42,7 @@ def read_graph(path):
     return packages
 
 
-def solve(solver, base, project, registry, julia, binary):
+def solve(solver, base, project, registry, julia, binary, *, conflict=False):
     run = base / solver
     directory = run / "project"
     directory.mkdir(parents=True)
@@ -69,6 +69,13 @@ def solve(solver, base, project, registry, julia, binary):
         raise AssertionError(f"{solver} changed the project")
     if (depot / "packages").exists():
         raise AssertionError(f"{solver} installed sources")
+    error = run / "conflict.txt"
+    if conflict:
+        if not error.is_file() or not error.read_text().strip() or (run / "graph.tsv").exists():
+            raise AssertionError(f"{solver} did not report a conflict")
+        return None
+    if error.exists():
+        raise AssertionError(f"{solver} reported a conflict: {error.read_text()}")
     return read_graph(run / "graph.tsv")
 
 
