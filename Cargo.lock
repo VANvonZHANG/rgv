@@ -3626,6 +3626,7 @@ dependencies = [
  "rattler_virtual_packages",
  "regex",
  "reqwest",
+ "resolvo",
  "rusqlite",
  "serde",
  "serde_json",

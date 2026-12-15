@@ -24,6 +24,8 @@ mod fetch;
 pub(crate) mod install;
 mod provision;
 mod registry;
+#[cfg(test)]
+mod resolvo;
 mod runtime;
 #[cfg(test)]
 mod tests;
