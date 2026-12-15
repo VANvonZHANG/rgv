@@ -4,6 +4,7 @@
 | --- | --- |
 | 2026-12-09. Move environment lookup to Rust and profile resolution stages and process reuse | [Report](2026-12-09/report.md) · [Fresh-process samples](2026-12-09/samples.json) · [Probes, fixtures, and scripts](2026-12-09/replay.tar.gz) |
 | 2026-12-10. Cache the local registry and fetch GitHub metadata on demand | [Report](2026-12-10/report.md) · [Raw samples](2026-12-10/samples.json) · [Replay script](2026-12-10/compare.py) |
+| 2026-12-15. Compare resolvo, PubGrub and Julia Pkg on StochParticles and an unsatisfiable project | [Report and steps](2026-12-15/report.md) · [Raw samples](2026-12-15/samples.csv) · [Replay script](../tests/benchmark.py) |
 | Julia precompilation cache reuse | [Report and steps](precompile/README.md) · [StaticArrays fixture](precompile/StaticArrays/) |
 
 ## What is available in a fresh clone

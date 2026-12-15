@@ -287,7 +287,6 @@ impl SolveTask {
         let mut solver = Solver::new(provider);
         let result = solver.solve(problem);
         let provider = solver.provider();
-        // A failing callback can end the search before the next cancellation check.
         if let Some(error) = provider.failure.take() {
             return Err(SolveError::Metadata(error));
         }

@@ -591,6 +591,14 @@ impl Registry {
         self.releases[id][ordinal - 1].tree.as_deref()
     }
 
+    #[cfg(test)]
+    pub(super) fn loaded_packages(&self) -> usize {
+        self.releases
+            .keys()
+            .filter(|id| id.as_str() != JULIA && !self.builtins.contains_key(*id))
+            .count()
+    }
+
     pub fn versions(&mut self, id: &str) -> io::Result<PackageVersions> {
         Ok(PackageVersions {
             builtin: id == JULIA || self.builtins.contains_key(id),
