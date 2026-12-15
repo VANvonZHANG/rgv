@@ -78,3 +78,16 @@ When the project requires a new major version of Reader, Julia 1.13.5's
 `Pkg.update("Reader"; preserve=Pkg.PRESERVE_DIRECT)`. Only Reader and its
 required dependency should move. A separate pinned package keeps its build
 suffix, tree hash and pin through every edit.
+
+The publication test uses two writer processes and pipe barriers to pause
+at specific points. It checks partial writes, failed replacements, SIGKILL,
+stale snapshots and changes to versioned lock selection. A reader holding
+the old file must still see its complete contents after a successful rename.
+The new file must match Pkg byte for byte and pass a cold restore.
+
+The internal writer needs Linux directory locking, `/proc/self/fd` and a
+destination filesystem that supports `O_TMPFILE` and hard links. Writers
+cooperate by locking the destination directory, then recheck paths, file
+identities and contents before publication. An external editor can bypass
+that advisory lock. A failure to sync the directory after publication is
+reported separately because the replacement is already visible.
