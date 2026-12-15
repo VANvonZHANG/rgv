@@ -67,7 +67,7 @@ def check_case(root, julia, binary, mirror, registry, project, smoke, artifacts)
         env["JULIA_DEPOT_PATH"] = str(root / "writer-depot")
         actual = generate(binary, native, registry, env)
         repeated = generate(binary, repeat, registry, env)
-        assert not requests, requests
+        assert all(path.startswith("/package/") for path in requests), requests
         julia_run(julia, reference, root / "pkg-depot", INSTANTIATE, url, registry)
         expected = (reference / "Manifest.toml").read_bytes()
         assert b'manifest_format = "2.1"' in expected

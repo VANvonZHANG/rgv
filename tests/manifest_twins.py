@@ -48,8 +48,11 @@ def fixtures(root: Path):
             body = "import Twin\nvalue() = Twin.value()"
         else:
             body = f"value() = {i}"
+        entry = "src/Alt.jl" if i == 2 else f"src/{name}.jl"
+        if i == 2:
+            metadata += f'entryfile = "{entry}"\n'
         (source / "Project.toml").write_text(metadata)
-        (source / f"src/{name}.jl").write_text(f"module {name}\n{body}\nend\n")
+        (source / entry).write_text(f"module {name}\n{body}\nend\n")
         tree = archive(source, mirror / "package" / str(uuid))
         (package / "Versions.toml").write_text(f'["1.0.0"]\ngit-tree-sha1 = "{tree}"\n')
     (registry / "Registry.toml").write_text(index)

@@ -9,6 +9,7 @@ pub(super) fn render(
     julia: &str,
     hash: &str,
     registry: &RegistryHeader,
+    entries: &BTreeMap<String, String>,
 ) -> Result<Vec<u8>> {
     let groups = group_packages(graph)?;
     let mut out = Vec::new();
@@ -29,10 +30,6 @@ pub(super) fn render(
         writeln!(out)?;
         for &(_, id) in ids {
             let pkg = &graph.packages[id];
-            ensure!(
-                pkg.dependencies.weak.is_empty(),
-                "{name} needs weak dependency metadata"
-            );
             let mut deps = BTreeMap::new();
             for target in &pkg.dependencies.required {
                 let dep = graph
@@ -50,6 +47,9 @@ pub(super) fn render(
             if !ambiguous && !deps.is_empty() {
                 let names = deps.keys().map(|name| quoted(name)).collect::<Vec<_>>();
                 writeln!(out, "deps = [{}]", names.join(", "))?;
+            }
+            if let Some(entry) = entries.get(id) {
+                writeln!(out, "entryfile = {}", quoted(entry))?;
             }
             if let Source::Registered { tree } = &pkg.source {
                 registered = true;
@@ -213,6 +213,7 @@ mod tests {
             "1.13.5",
             &"f".repeat(40),
             &registry,
+            &BTreeMap::new(),
         )?)?)
     }
 

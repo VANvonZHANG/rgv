@@ -56,7 +56,9 @@ the raw bytes and saves both files and a unified diff under
 `target/manifest-diffs/` on any mismatch. CI uploads that directory.
 
 Each run checks bundled Zstd, Zstd with JLLWrappers and Preferences, and two
-parents that import different packages named Twin. In fresh depots,
+parents that import different packages named Twin. One Twin uses a custom
+entry file. The writer reads project metadata from verified package trees
+and bundled standard libraries. In fresh depots,
 `rgv sync --locked` restores both locks and Pkg restores the native lock.
 Julia must round-trip all 256 byte values through Zstd or load the correct
 Twin through each parent.

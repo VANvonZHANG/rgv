@@ -24,7 +24,12 @@ mod fetch;
     target_env = "gnu"
 ))]
 pub(crate) mod install;
-#[cfg(test)]
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
 mod manifest;
 mod provision;
 mod registry;
