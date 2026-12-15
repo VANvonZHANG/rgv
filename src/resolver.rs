@@ -193,6 +193,12 @@ struct SolveGraph {
     packages: BTreeMap<String, SelectedPackage>,
 }
 
+#[cfg(test)]
+struct Preview {
+    graph: SolveGraph,
+    report: Vec<u8>,
+}
+
 struct PackageVersions {
     versions: Vec<String>,
     builtin: bool,
@@ -401,7 +407,25 @@ impl SolveTask {
         result
     }
 
-    fn write_changes(&self, graph: &SolveGraph, mut out: impl io::Write) -> io::Result<()> {
+    #[cfg(test)]
+    fn preview_resolvo(&self) -> Result<Preview, resolvo::SolveError> {
+        let graph = self.solve_resolvo()?;
+        let mut report = Vec::new();
+        self.write_report(&graph, &mut report, true)
+            .expect("writing to a Vec cannot fail");
+        Ok(Preview { graph, report })
+    }
+
+    fn write_changes(&self, graph: &SolveGraph, out: impl io::Write) -> io::Result<()> {
+        self.write_report(graph, out, false)
+    }
+
+    fn write_report(
+        &self,
+        graph: &SolveGraph,
+        mut out: impl io::Write,
+        show_kept: bool,
+    ) -> io::Result<()> {
         let mut previous: HashMap<_, _> = self
             .locked
             .iter()
@@ -436,6 +460,9 @@ impl SolveTask {
         for ((name, uuid), (before, after)) in changes {
             match (before, after) {
                 (Some(old), Some(new)) if old == new => {
+                    if show_kept {
+                        writeln!(out, "= {name} [{uuid}] {new}")?;
+                    }
                     unchanged += 1;
                     continue;
                 }

@@ -1,4 +1,4 @@
-"""Compare Julia Pkg and both native previews on a small local registry."""
+"""Compare Julia Pkg and the native preview on a small local registry."""
 
 import argparse
 from pathlib import Path
@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 import resolve
-from solvers import Package, build_tests, differences, solve
+from solvers import Package, build_tests, comparison_solvers, differences, solve
 
 
 RELEASES = {
@@ -70,7 +70,25 @@ def expected(solver, early):
     }
 
 
-def weak_cases(base, julia, binary):
+def twin_preview(base, registry, julia, binary):
+    project = base / "twins"
+    project.mkdir()
+    left, right = IDS["TwinA"], IDS["TwinB"]
+    (project / "Project.toml").write_text(f'[deps]\nLeft = "{IDS["Left"]}"\nRight = "{IDS["Right"]}"\n')
+    (project / "Manifest.toml").write_text(
+        f'[[Twin]]\nuuid = "{left}"\nversion = "1.0.0"\n'
+        f'[[Twin]]\nuuid = "{right}"\nversion = "1.0.0"\n'
+    )
+    report = resolve.internal_preview(binary, project, registry, julia, "preview")
+    assert f"= Twin [{left}] 1.0.0" in report and f"~ Twin [{right}] 1.0.0 -> 2.0.0" in report, report
+
+    (registry / "Right/Compat.toml").write_text('["1"]\nTwin = "1"\n')
+    error = resolve.internal_preview(binary, project, registry, julia, "conflict")
+    assert "Right 1.0.0" in error and f"Twin [{right}] 1" in error, error
+    assert left not in error, error
+
+
+def weak_cases(base, julia, binary, solvers):
     registry = base / "Weak"
     registry.mkdir()
     resolve.registry_at(registry)
@@ -83,19 +101,20 @@ def weak_cases(base, julia, binary):
             project += f'CoreLib = "{core}"\n[compat]\nCoreLib = "{compat}"\n'
             expected[core] = Package("CoreLib", "2.0.0", "", "0" * 40)
             expected[client] = expected[client]._replace(links=core)
-        for solver in ("pkg", "pubgrub", "resolvo"):
+        for solver in solvers:
             graph = solve(solver, base / case, project.encode(), registry, julia, binary,
                           conflict=case == "conflict")
             if graph is not None:
                 yield from differences(f"{solver} {case}", expected, graph)
-        print(f"WeakClient {case} checked across three solvers")
+        print(f"WeakClient {case} checked with {', '.join(solvers)}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--julia", type=Path, required=True)
-    julia = parser.parse_args().julia.resolve()
-    binary = build_tests()
+    args, solvers = comparison_solvers(parser)
+    julia = args.julia.resolve()
+    binary = build_tests(release=False)
     roots = ("Left", "Right", "Lib_jll", "Early", "Target")
     deps = "".join(f'{key} = "{IDS[key]}"\n' for key in roots)
     errors = []
@@ -105,12 +124,13 @@ def main():
         identity(registry)
         for compat, early in (("0.2.2, =0.4.8", "0.2.9"), ("0.2.2, =0.4.9", "0.4.9")):
             project = f'[deps]\n{deps}[compat]\nEarly = "{compat}"\n'.encode()
-            for solver in ("pkg", "pubgrub", "resolvo"):
+            for solver in solvers:
                 graph = solve(solver, base / early, project, registry, julia, binary)
                 label = f"{solver} with Early {compat}"
                 errors.extend(differences(label, expected(solver, early), graph))
                 print(label, *(graph.get(IDS[key]) for key in ("Early", "Lib_jll", "Target")))
-        errors.extend(weak_cases(base, julia, binary))
+        twin_preview(base, registry, julia, binary)
+        errors.extend(weak_cases(base, julia, binary, solvers))
     if errors:
         raise SystemExit("\n".join(errors))
 
