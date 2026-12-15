@@ -11,6 +11,24 @@ use std::{
 use std::{ffi::OsStr, fs, io::Write};
 use uuid::Uuid;
 
+fn make_writable(directory: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            make_writable(&entry.path())?;
+        } else if kind.is_file() {
+            let mut permissions = entry.metadata()?.permissions();
+            if permissions.mode() & 0o200 == 0 {
+                permissions.set_mode(permissions.mode() | 0o200);
+                fs::set_permissions(entry.path(), permissions)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build_directory(depot: &Path, manifest: &Path) -> Result<PathBuf> {
     let mut key = Sha256::new();
     key.update(manifest.as_os_str().as_encoded_bytes());
@@ -30,14 +48,17 @@ pub(crate) fn activate(
     let configured = depots.or(inherited.as_deref());
     let mut paths = configured
         .map(|p| env::split_paths(p).collect::<Vec<_>>())
-        .unwrap_or_else(|| vec![PathBuf::new(), PathBuf::new()]);
+        .unwrap_or_else(|| vec![PathBuf::new()]);
     if configured.is_some_and(OsStr::is_empty) {
         return Ok(());
     }
     if paths[0].as_os_str().is_empty() {
-        paths[0] = env::home_dir()
-            .context("missing home directory")?
-            .join(".julia");
+        paths.insert(
+            0,
+            env::home_dir()
+                .context("missing home directory")?
+                .join(".julia"),
+        );
     }
     if let Ok(suffix) = paths[0].strip_prefix("~") {
         paths[0] = env::home_dir()
@@ -100,6 +121,7 @@ pub(in crate::resolver) fn run(
             fs::create_dir_all(&parent)?;
             let path = parent.join(slug(uuid, tree));
             verify(&roots[&uuid], tree)?.publish(&path)?;
+            make_writable(&path)?;
             packages.insert(uuid, path);
         }
     }

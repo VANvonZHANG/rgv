@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 from locked import COMMANDS, RGV, inputs, julia_binary, mirror_server
 from locked_paths import MANIFEST, UUID, relocate
 
-BUILD = 'write("deps.jl", "value() = " * ENV["RGV_BUILD_VALUE"])\n'
+BUILD = 'open(io -> println(io, " "), "../src/LocalPkg.jl", "a")\n'
+BUILD += 'write("deps.jl", "value() = " * ENV["RGV_BUILD_VALUE"])\n'
 
 
 def prepare(root, git=False, script=BUILD):
