@@ -61,6 +61,9 @@ pub(super) fn render(
             if let Source::Registered { tree } = &pkg.source {
                 registered = true;
                 writeln!(out, "git-tree-sha1 = {}", quoted(tree))?;
+                if metadata.pinned {
+                    writeln!(out, "pinned = true")?;
+                }
                 writeln!(out, "registries = {}", quoted(&registry.name))?;
             }
             writeln!(out, "uuid = {}", quoted(id))?;

@@ -82,6 +82,9 @@ def check_case(root, julia, binary, mirror, registry, project, smoke, artifacts,
         assert b'manifest_format = "2.1"' in expected
         compare(expected, actual, artifacts / root.name)
         compare(expected, repeated, artifacts / root.name)
+        requests.clear()
+        reused = generate(binary, native, registry, dict(env, RGV_TEST_REUSE_ONLY="1"))
+        assert reused == actual and not requests, requests
         print(f"{root.name} matched Pkg twice, {len(expected)} bytes", flush=True)
         for directory in (reference, native, repeat):
             assert inputs(directory) == {Path("Project.toml"): project, Path("Manifest.toml"): expected}
@@ -113,7 +116,7 @@ def check_extensions(root, julia, binary, artifacts):
     prior = (root / "absent/rgv/Manifest.toml").read_bytes()
     (conflict / "Manifest.toml").write_bytes(prior)
     project, _ = extensions.case(2)
-    (conflict / "Project.toml").write_bytes(b'manifest = "next.toml"\n' + project)
+    (conflict / "Project.toml").write_bytes(project)
     (registry / "Palette/WeakCompat.toml").write_text('["1"]\nInk = "2"\n')
     before = inputs(conflict)
     with mirror_server(mirror) as (url, requests):
@@ -135,6 +138,8 @@ def general(root, mirror):
 
 
 def main():
+    from manifest_refresh import check_refresh
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirror", type=Path)
     parser.add_argument("--julia", default=os.environ.get("JULIA", "julia"))
@@ -160,6 +165,7 @@ def main():
         check_case(root / "registered", julia, binary, mirror, registry, zstd + WRAPPERS,
                    "using JLLWrappers\n" + ZSTD, artifacts)
         check_extensions(root, julia, binary, artifacts)
+        check_refresh(root / "refresh", julia, binary, artifacts)
         twins = root / "twins"
         twins.mkdir()
         check_case(twins, julia, binary, *manifest_twins.fixtures(twins), artifacts)

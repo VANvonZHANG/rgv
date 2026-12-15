@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod compat;
+#[cfg(test)]
+mod refresh;
+#[cfg(test)]
+pub(in crate::resolver) use refresh::is_current;
 mod workspace;
 use workspace::{Projects, Requirements};
 #[cfg(test)]
@@ -208,13 +212,7 @@ fn read_with(
 
 impl LockedProject {
     fn check(&self, series: &Release, projects: &Projects, root: &ProjectFile) -> io::Result<()> {
-        self.lock.check_format(series)?;
-        for name in self.lock.deps.keys() {
-            if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\', '\0']) {
-                return Err(io::Error::other(format!("invalid package name {name:?}")));
-            }
-        }
-        validate_entries(&self.lock.deps, |_| false)?;
+        self.lock.check_structure(series)?;
         if self.lock.project_hash != project_hash(root, &self.requirements) {
             return Err(io::Error::other(
                 "stale project_hash, check the project's dependencies and [compat]",
@@ -345,6 +343,21 @@ impl LockedProject {
 }
 
 impl Manifest {
+    fn check_structure(&self, series: &Release) -> io::Result<()> {
+        self.check_format(series)?;
+        for name in self.deps.keys() {
+            if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\', '\0']) {
+                return Err(io::Error::other(format!("invalid package name {name:?}")));
+            }
+        }
+        validate_entries(&self.deps, |entry| {
+            entry.version.is_some()
+                && entry.tree.is_some()
+                && entry.path.is_none()
+                && entry.url.is_none()
+        })
+    }
+
     fn check_format(&self, version: &Release) -> io::Result<()> {
         let format = match version.core {
             [1, 12, _] => "2.0",

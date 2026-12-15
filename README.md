@@ -48,7 +48,7 @@ general_commit=233a5b993488663ac4ff9917fb3d8d965875fab9
 
 ## Restore a locked project
 
-Use `sync --locked` or `instantiate --locked` with a current Manifest (format 2.0 for Julia 1.12 or 2.1 for Julia 1.13). RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution and precompilation.
+Use `sync --locked` or `instantiate --locked` with a current Manifest (format 2.0 for Julia 1.12 or 2.1 for Julia 1.13). RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution and precompilation. They restore pinned registry packages at the exact recorded version, build and tree. Pins on paths, Git sources and standard libraries are unsupported.
 
 ```bash
 "$rgv" --project "$project" --depot /path/to/prepared-depot sync --locked

@@ -23,9 +23,13 @@ fn generate() -> Result<()> {
     let cache = crate::resolver::cache_root().context("missing source cache")?;
     let sources =
         crate::resolver::install::package_sources(&cache, env::var("JULIA_PKG_SERVER")?.parse()?);
-    let candidate = super::generate(&dir, &runtime.version, registry, sources)?;
-    use std::io::Write;
-    fs::File::create_new(candidate.inputs.destination)?.write_all(&candidate.bytes)?;
+    if let Some(candidate) = super::generate(&dir, &runtime.version, registry, sources)? {
+        use std::io::Write;
+        let target = candidate.inputs.destination;
+        let mut file = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+        file.write_all(&candidate.bytes)?;
+        file.persist(target)?;
+    }
     Ok(())
 }
 
@@ -54,7 +58,8 @@ fn chooses_the_target_without_changing_other_locks() -> Result<()> {
                 crate::resolver::tests::CORE
             ),
         )?;
-        let candidate = super::generate(dir, &version, registry, |_, _| Ok(source.clone()))?;
+        let candidate = super::generate(dir, &version, registry, |_, _| Ok(source.clone()))?
+            .context("expected new lock")?;
         assert_eq!(candidate.inputs.destination, dir.join(target));
         assert_eq!(candidate.inputs.original, None);
         assert!(!dir.join(target).exists());
