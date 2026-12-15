@@ -568,6 +568,11 @@ impl Registry {
         Ok(&self.releases[id])
     }
 
+    #[cfg(test)]
+    pub(super) fn tree(&self, id: &str, ordinal: usize) -> Option<&str> {
+        self.releases[id][ordinal - 1].tree.as_deref()
+    }
+
     pub fn versions(&mut self, id: &str) -> io::Result<PackageVersions> {
         Ok(PackageVersions {
             builtin: id == JULIA || self.builtins.contains_key(id),

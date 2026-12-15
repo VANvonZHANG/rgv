@@ -12,7 +12,7 @@ use ::resolvo::{
     utils::{Pool, VersionSet},
 };
 
-use super::{Requirements, SolveGraph, SolveTask, Version};
+use super::{LockKind, Requirements, SolveGraph, SolveTask, Version};
 
 #[derive(Debug)]
 pub(super) enum SolveError {
@@ -93,20 +93,44 @@ impl<'a> JuliaProvider<'a> {
                     candidates,
                     ..Default::default()
                 };
-                if let Some(version) = self.task.preferred_version(&edge.package) {
+                let mut display = edge.package.name.clone();
+                if let Some(lock) = self.task.preferred_lock(&edge.package) {
+                    let version = &lock.version;
                     let prior = candidates
                         .candidates
                         .iter()
                         .copied()
-                        .find(|&id| self.pool.resolve_solvable(id).record.label == version);
-                    match self.attempt {
-                        Attempt::Preserve if prior.is_none() => candidates.candidates.clear(),
-                        Attempt::Preserve => candidates.locked = prior,
-                        Attempt::Favor => candidates.favored = prior,
+                        .find(|&id| &self.pool.resolve_solvable(id).record.label == version);
+                    if let LockKind::Pinned { tree } = &lock.kind {
+                        display = format!("{display} [{uuid}] (pinned to {version})");
+                        let pinned = prior.filter(|&id| {
+                            tree.as_ref().is_none_or(|expected| {
+                                self.task
+                                    .registry
+                                    .borrow()
+                                    .tree(uuid, self.ordinal(id))
+                                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                            })
+                        });
+                        if pinned.is_none() {
+                            display.push_str(if prior.is_none() {
+                                " (release unavailable)"
+                            } else {
+                                " (pinned git-tree-sha1 unavailable)"
+                            });
+                            candidates.candidates.clear();
+                        }
+                        candidates.locked = pinned;
+                    } else {
+                        match self.attempt {
+                            Attempt::Preserve if prior.is_none() => candidates.candidates.clear(),
+                            Attempt::Preserve => candidates.locked = prior,
+                            Attempt::Favor => candidates.favored = prior,
+                        }
                     }
                 }
                 entry.insert(Domain {
-                    name: edge.package.name.clone(),
+                    name: display,
                     candidates,
                 });
             }
@@ -145,8 +169,7 @@ impl Interner for JuliaProvider<'_> {
     type SolvableId = SolvableId;
 
     fn display_solvable(&self, id: SolvableId) -> impl Display + '_ {
-        let candidate = self.pool.resolve_solvable(id);
-        format!("{} {}", self.display_name(candidate.name), candidate.record)
+        &self.pool.resolve_solvable(id).record
     }
 
     fn display_name(&self, name: NameId) -> impl Display + '_ {
@@ -229,7 +252,11 @@ impl DependencyProvider for JuliaProvider<'_> {
 
 impl SolveTask {
     pub(super) fn solve_resolvo(&self) -> Result<SolveGraph, SolveError> {
-        if !self.locked.is_empty() {
+        if self
+            .locked
+            .iter()
+            .any(|lock| lock.kind == LockKind::Ordinary)
+        {
             match self.resolvo_attempt(Attempt::Preserve) {
                 Err(SolveError::Conflict(_)) => {}
                 result => return result,
@@ -322,7 +349,7 @@ fn stable_candidates_partition_by_julia_compat() -> io::Result<()> {
         NowOrNeverRuntime
             .block_on(provider.filter_candidates(&ids, set, inverse))
             .into_iter()
-            .map(|id| provider.display_solvable(id).to_string())
+            .map(|id| provider.display_merged_solvables(&[id]).to_string())
             .collect::<Vec<_>>()
     };
     assert_eq!(filtered(false), ["CoreLib 1.0.0", "CoreLib 1.1.0"]);
