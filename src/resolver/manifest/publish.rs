@@ -141,7 +141,7 @@ impl Candidate {
         dir: &Path,
         version: &Release,
         checkpoint: impl Fn(&str) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Vec<u8>> {
         let target = &self.inputs.destination;
         let name = target.file_name().context("missing Manifest name")?;
         checkpoint("prepared")?;
@@ -192,7 +192,8 @@ impl Candidate {
         }
         directory
             .sync_all()
-            .context("Manifest published but directory sync failed")
+            .context("Manifest published but directory sync failed")?;
+        Ok(self.changes)
     }
 
     fn stage(&self, directory: &File, checkpoint: impl Fn(&str) -> Result<()>) -> Result<File> {

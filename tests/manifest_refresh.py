@@ -13,8 +13,11 @@ NAMES = ("Reader", "CoreLib", "Writer", "Pinned", "Other", "Shared")
 IDS = {name: UUID(int=i) for i, name in enumerate(NAMES, 800)}
 DEPS = {"Reader": ("CoreLib", "Shared"), "Writer": ("Shared",)}
 RESOLVE = "using Pkg; Pkg.resolve(; skip_writing_project=true)"
-MOVE = ('using Pkg; Pkg.update("Reader"; preserve=Pkg.PRESERVE_DIRECT, '
-        'update_registry=false, skip_writing_project=true)')
+
+
+def update(name):
+    return (f'using Pkg; Pkg.update("{name}"; preserve=Pkg.PRESERVE_DIRECT, '
+            'update_registry=false, skip_writing_project=true)')
 
 
 def deps(names):
@@ -64,6 +67,77 @@ def project(reader="1", other="1,2", pinned="1,2", writer=False):
             f'Other = "{other}"\nPinned = "{pinned}"\n').encode()
 
 
+def check_upgrade(root, julia, binary, artifacts, registry, prior, url, requests):
+    reference, native = root / "pkg", root / "native"
+    reference.mkdir(parents=True)
+    native.mkdir()
+    config = project(reader="1,2")
+    for directory in (reference, native):
+        (directory / "Project.toml").write_bytes(config)
+    baseline = reference / "Manifest.toml"
+    baseline.write_bytes(prior)
+    julia_run(julia, reference, root / "pkg-depot", RESOLVE, url, registry)
+    current = baseline.read_bytes()
+    before = tomllib.loads(current.decode())["deps"]
+    assert all(before[name][0]["version"] == "1.0.0" for name in ("Reader", "Other"))
+    assert before["Pinned"][0]["pinned"]
+
+    lock = native / "Manifest-v1.13.toml"
+    lock.write_bytes(current)
+    (native / "Manifest.toml").write_bytes(prior)
+    env = restore_env(root, url, julia)
+    depot = root / "writer-depot"
+    env.update(JULIA_DEPOT_PATH=str(depot), RUST_TEST_NOCAPTURE="1")
+
+    def unchanged(diagnostic="", *, fails=True, downloads=False, **settings):
+        requests.clear()
+        os.utime(lock, (1, 1))
+        original = inputs(native)
+        result = run_writer(binary, native, registry, dict(env, **settings))
+        assert (result.returncode != 0) == fails and diagnostic in result.stdout, result.stdout
+        assert "~ Other" not in result.stdout, result.stdout
+        assert downloads or not requests, requests
+        assert inputs(native) == original and lock.stat().st_mtime_ns == 1_000_000_000
+        assert not depot.exists()
+
+    unchanged(fails=False, RGV_TEST_REUSE_ONLY="1")
+    for name in ("Missing", "CoreLib"):
+        unchanged(f"{name} is not a direct dependency", RGV_TEST_UPGRADE=name)
+    unchanged("Pinned is pinned to 1.0.0+1", RGV_TEST_UPGRADE="Pinned")
+    other = f'uuid = "{IDS["Other"]}"'.encode()
+    lock.write_bytes(current.replace(b'registries = "Refresh"\n' + other, b'repo-url = "../repo"\n' + other))
+    unchanged("cannot refresh path or Git dependencies", RGV_TEST_UPGRADE="Other")
+    lock.write_bytes(prior)
+    unchanged("requires a current Manifest", RGV_TEST_UPGRADE="Other")
+    lock.write_bytes(current)
+    unchanged("injected replace failure", downloads=True, RGV_TEST_UPGRADE="Other",
+              RGV_TEST_FAIL="replace")
+
+    original = inputs(native)
+    result = run_writer(binary, native, registry, dict(env, RGV_TEST_UPGRADE="Other"))
+    assert result.returncode == 0, result.stdout
+    changes = [line for line in result.stdout.splitlines() if line.startswith(("~ ", "+ ", "- "))]
+    assert changes == [f'~ Other [{IDS["Other"]}] 1.0.0 -> 2.0.0'], result.stdout
+    actual = lock.read_bytes()
+    assert inputs(native) == {**original, lock.relative_to(native): actual}
+    assert not depot.exists()
+    julia_run(julia, reference, root / "pkg-depot", update("Other"), url, registry)
+    compare(baseline.read_bytes(), actual, artifacts / "upgrade")
+    after = tomllib.loads(actual.decode())["deps"]
+    assert after["Other"][0]["version"] == "2.0.0"
+    assert after == {**before, "Other": after["Other"]}
+
+    strict = root / "strict"
+    restore("sync", native, strict, dict(env, RGV_CACHE_DIR=str(root / "strict-cache")))
+    julia_run(julia, native, strict, 'using Other, Reader, Pinned\n'
+              '@assert pkgversion(Other) == v"2.0.0"\n@assert pkgversion(Reader) == v"1.0.0"\n'
+              '@assert pkgversion(Pinned) == v"1.0.0+1"')
+    unchanged("Other is already up to date", fails=False, RGV_TEST_UPGRADE="Other")
+    lock.write_bytes(b"# local notes\n" + actual.replace(b" = ", b"  =  "))
+    unchanged("Other is already up to date", fails=False, RGV_TEST_UPGRADE="Other")
+    print(f"upgrade Other matched Pkg, {len(actual)} bytes", flush=True)
+
+
 def check_refresh(root, julia, binary, artifacts):
     mirror, registry = fixtures(root)
     reference, native = root / "pkg", root / "native"
@@ -97,12 +171,13 @@ def check_refresh(root, julia, binary, artifacts):
         pinned = tomllib.loads(prior.decode())["deps"]["Pinned"][0]
         assert pinned["pinned"] and pinned["version"] == "1.0.0+1"
         lock.write_bytes(prior)
+        check_upgrade(root / "upgrade", julia, binary, artifacts, registry, prior, url, requests)
 
         for name, edit, operation in [
             ("widen", project(), RESOLVE),
             ("add", project(writer=True), RESOLVE),
             ("remove", project(), RESOLVE),
-            ("move", project(reader="2"), MOVE),
+            ("move", project(reader="2"), update("Reader")),
         ]:
             assert baseline.read_bytes() == lock.read_bytes()
             for directory in (native, reference):
