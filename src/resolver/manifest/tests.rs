@@ -24,8 +24,15 @@ fn generate() -> Result<()> {
     let cache = crate::resolver::cache_root().context("missing source cache")?;
     let sources =
         crate::resolver::install::package_sources(&cache, env::var("JULIA_PKG_SERVER")?.parse()?);
-    if let Some(candidate) = super::generate(&dir, &runtime.version, registry, sources)? {
-        candidate.publish(&dir, &runtime.version, checkpoint)?;
+    let upgrade = env::var("RGV_TEST_UPGRADE").ok();
+    let intent = upgrade
+        .as_deref()
+        .map_or(LockIntent::Refresh, LockIntent::Upgrade);
+    if let Some(candidate) = super::generate(&dir, &runtime.version, registry, intent, sources)? {
+        let changes = candidate.publish(&dir, &runtime.version, checkpoint)?;
+        io::stdout().write_all(&changes)?;
+    } else if let LockIntent::Upgrade(name) = intent {
+        println!("{name} is already up to date");
     }
     Ok(())
 }
@@ -70,8 +77,10 @@ fn chooses_the_target_without_changing_other_locks() -> Result<()> {
                 crate::resolver::tests::CORE
             ),
         )?;
-        let candidate = super::generate(dir, &version, registry, |_, _| Ok(source.clone()))?
-            .context("expected new lock")?;
+        let candidate = super::generate(dir, &version, registry, LockIntent::Refresh, |_, _| {
+            Ok(source.clone())
+        })?
+        .context("expected new lock")?;
         assert_eq!(candidate.inputs.destination, dir.join(target));
         assert_eq!(candidate.inputs.original_bytes(), None);
         assert!(!dir.join(target).exists());
@@ -113,6 +122,7 @@ fn unsupported_inputs_do_not_leave_a_partial_lock() -> Result<()> {
                 dir,
                 &Release::parse("1.13.5")?,
                 registry,
+                LockIntent::Refresh,
                 |_, _| unreachable!()
             )
             .is_err(),
@@ -147,7 +157,9 @@ fn requires_the_selected_package_project_before_writing() -> Result<()> {
                 format!("name = '{name}'\nuuid = '{CORE}'\nversion = '{release}'\n"),
             )?;
         }
-        let result = super::generate(dir, &version, registry, |_, _| Ok(source.clone()));
+        let result = super::generate(dir, &version, registry, LockIntent::Refresh, |_, _| {
+            Ok(source.clone())
+        });
         let err = result.err().context("accepted bad package metadata")?;
         assert!(err.to_string().contains(message), "{err:#}");
         assert!(!dir.join("Manifest.toml").exists());
@@ -182,7 +194,9 @@ fn rejects_inconsistent_weak_dependencies_and_extensions() -> Result<()> {
             source.join("Project.toml"),
             format!("name = 'CoreLib'\nuuid = '{CORE}'\nversion = '2.0.0'\n{declaration}\n"),
         )?;
-        let result = super::generate(dir, &version, registry, |_, _| Ok(source.clone()));
+        let result = super::generate(dir, &version, registry, LockIntent::Refresh, |_, _| {
+            Ok(source.clone())
+        });
         let err = result
             .err()
             .context("accepted inconsistent optional metadata")?;

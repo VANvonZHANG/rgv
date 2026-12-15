@@ -13,9 +13,16 @@ mod publish;
 mod render;
 mod tests;
 
+#[derive(Clone, Copy)]
+enum LockIntent<'a> {
+    Refresh,
+    Upgrade(&'a str),
+}
+
 struct Candidate {
     inputs: Inputs,
     bytes: Vec<u8>,
+    changes: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +119,7 @@ fn generate(
     dir: &Path,
     version: &Release,
     mut registry: Registry,
+    intent: LockIntent<'_>,
     source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
 ) -> Result<Option<Candidate>> {
     ensure!(
@@ -120,18 +128,55 @@ fn generate(
     );
     let inputs = Inputs::read(dir, version)?;
     let hash = locked::hash_for(dir)?;
-    if let Some(bytes) = inputs.original_bytes()
-        && locked::is_current(dir, version, &mut registry, bytes, &hash)?
-    {
-        inputs.recheck(dir, version)?;
-        return Ok(None);
-    }
+    let current = match inputs.original_bytes() {
+        Some(bytes) => locked::is_current(dir, version, &mut registry, bytes, &hash)?,
+        None => false,
+    };
+    let update = match intent {
+        LockIntent::Refresh if current => {
+            inputs.recheck(dir, version)?;
+            return Ok(None);
+        }
+        LockIntent::Refresh => None,
+        LockIntent::Upgrade(name) => {
+            ensure!(current, "upgrading {name} requires a current Manifest");
+            Some(name)
+        }
+    };
     ensure!(
         std::env::var_os("RGV_TEST_REUSE_ONLY").is_none(),
         "unexpected solve"
     );
-    let task = environment::load(dir, version, registry, None, None)?;
+    let task = environment::load(dir, version, registry, None, update)?;
+    let target = if let Some(uuid) = &task.update {
+        let prior = task
+            .locked
+            .iter()
+            .find(|lock| &lock.package.uuid == uuid)
+            .with_context(|| format!("{uuid} is not a registered Manifest dependency"))?;
+        ensure!(
+            prior.kind == LockKind::Ordinary,
+            "{} is pinned to {}",
+            prior.package,
+            prior.version
+        );
+        Some(prior)
+    } else {
+        None
+    };
     let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
+    let mut changes = Vec::new();
+    if let Some(prior) = target {
+        let selected = graph
+            .packages
+            .get(&prior.package.uuid)
+            .context("missing upgrade target")?;
+        if selected.version == prior.version {
+            inputs.recheck(dir, version)?;
+            return Ok(None);
+        }
+        task.write_changes(&graph, &mut changes)?;
+    }
     let registry = task.registry.borrow();
     let mut entries = package_metadata(&graph, &registry, source)?;
     for prior in &task.locked {
@@ -144,5 +189,9 @@ fn generate(
     let bytes = render::render(&graph, &task.julia, &hash, &registry.header()?, &entries)?;
     locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
     inputs.recheck(dir, version)?;
-    Ok(Some(Candidate { inputs, bytes }))
+    Ok(Some(Candidate {
+        inputs,
+        bytes,
+        changes,
+    }))
 }
