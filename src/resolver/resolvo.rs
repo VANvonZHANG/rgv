@@ -41,20 +41,27 @@ impl VersionSet for Allowed {
 
 struct Domain {
     name: String,
-    candidates: Vec<SolvableId>,
+    candidates: Candidates,
+}
+
+enum Attempt {
+    Preserve,
+    Favor,
 }
 
 struct JuliaProvider<'a> {
     task: &'a SolveTask,
+    attempt: Attempt,
     pool: Pool<Allowed>,
     domains: RefCell<HashMap<NameId, Domain>>,
     failure: RefCell<Option<io::Error>>,
 }
 
 impl<'a> JuliaProvider<'a> {
-    fn new(task: &'a SolveTask) -> Self {
+    fn new(task: &'a SolveTask, attempt: Attempt) -> Self {
         Self {
             task,
+            attempt,
             pool: Pool::new(),
             domains: RefCell::default(),
             failure: RefCell::default(),
@@ -82,6 +89,22 @@ impl<'a> JuliaProvider<'a> {
                         )
                     })
                     .collect();
+                let mut candidates = Candidates {
+                    candidates,
+                    ..Default::default()
+                };
+                if let Some(version) = self.task.preferred_version(&edge.package) {
+                    let prior = candidates
+                        .candidates
+                        .iter()
+                        .copied()
+                        .find(|&id| self.pool.resolve_solvable(id).record.label == version);
+                    match self.attempt {
+                        Attempt::Preserve if prior.is_none() => candidates.candidates.clear(),
+                        Attempt::Preserve => candidates.locked = prior,
+                        Attempt::Favor => candidates.favored = prior,
+                    }
+                }
                 entry.insert(Domain {
                     name: edge.package.name.clone(),
                     candidates,
@@ -157,10 +180,7 @@ impl Interner for JuliaProvider<'_> {
 
 impl DependencyProvider for JuliaProvider<'_> {
     async fn get_candidates(&self, name: NameId) -> Option<Candidates> {
-        Some(Candidates {
-            candidates: self.domains.borrow().get(&name)?.candidates.clone(),
-            ..Default::default()
-        })
+        Some(self.domains.borrow().get(&name)?.candidates.clone())
     }
 
     async fn filter_candidates(
@@ -209,7 +229,17 @@ impl DependencyProvider for JuliaProvider<'_> {
 
 impl SolveTask {
     pub(super) fn solve_resolvo(&self) -> Result<SolveGraph, SolveError> {
-        let provider = JuliaProvider::new(self);
+        if !self.locked.is_empty() {
+            match self.resolvo_attempt(Attempt::Preserve) {
+                Err(SolveError::Conflict(_)) => {}
+                result => return result,
+            }
+        }
+        self.resolvo_attempt(Attempt::Favor)
+    }
+
+    fn resolvo_attempt(&self, attempt: Attempt) -> Result<SolveGraph, SolveError> {
+        let provider = JuliaProvider::new(self, attempt);
         let roots = provider
             .requirements(&self.dependencies)
             .map_err(SolveError::Metadata)?;
@@ -268,7 +298,7 @@ fn stable_candidates_partition_by_julia_compat() -> io::Result<()> {
         Some("CoreLib@1"),
         None,
     )?;
-    let provider = JuliaProvider::new(&task);
+    let provider = JuliaProvider::new(&task, Attempt::Favor);
     let roots = provider.requirements(&task.dependencies)?;
     let name = provider.pool.intern_package_name(CORE);
     let set = roots

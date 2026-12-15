@@ -392,3 +392,114 @@ fn no_candidate_when_releases_are_yanked_or_incompatible_with_the_runtime() -> i
     assert!(!root.join("Manifest.toml").exists());
     Ok(())
 }
+
+fn adapter_fixture(root: &Path) -> io::Result<Registry> {
+    let registry = fixture(root)?;
+    for name in ["Adapter", "Writer"] {
+        fs::write(
+            root.join(name).join("Versions.toml"),
+            format!(
+                "['1.0.0']\ngit-tree-sha1 = '{}'\n['2.0.0']\ngit-tree-sha1 = '{}'\n",
+                "a".repeat(40),
+                "d".repeat(40)
+            ),
+        )?;
+    }
+    fs::write(
+        root.join("Adapter/Deps.toml"),
+        format!("['1-2']\nCoreLib = '{CORE}'\n"),
+    )?;
+    fs::write(
+        root.join("Adapter/Compat.toml"),
+        "['1']\nCoreLib = '1'\n['2']\nCoreLib = '2'\n",
+    )?;
+    Ok(registry)
+}
+
+#[test]
+fn resolvo_preserves_the_manifest_before_relaxing() -> io::Result<()> {
+    for (add, core, writer, adapter, selected) in [
+        ("Adapter", "1.0.0", "1.0.0", "1.0.0", "1.0.0"),
+        ("Adapter@2", "1.0.0", "1.0.0", "2.0.0", "2.0.0"),
+        ("Adapter@1", "2.0.0", "1.0.0", "1.0.0", "1.1.0"),
+        ("Adapter", "1.0.0", "3.0.0", "2.0.0", "2.0.0"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let registry = adapter_fixture(root)?;
+        fs::write(root.join("Reader/Versions.toml"), "invalid")?;
+        let project = format!("[deps]\nWriter = '{WRITER}'\n");
+        let manifest = format!(
+            "[[CoreLib]]\nuuid = '{CORE}'\nversion = '{core}'\n\
+             [[Writer]]\nuuid = '{WRITER}'\nversion = '{writer}'\n\
+             [[Reader]]\nuuid = '{READER}'\nversion = '1.0.0'\n"
+        );
+        fs::write(root.join("Project.toml"), &project)?;
+        fs::write(root.join("Manifest-v1.13.toml"), &manifest)?;
+        let task = environment::load(
+            root,
+            &versions::Release::parse("1.13.2")?,
+            registry,
+            Some(add),
+            None,
+        )?;
+        let graph = task.solve_resolvo().unwrap();
+        assert_eq!(
+            graph.packages[ADAPTER].version, adapter,
+            "{add} {core} {writer}"
+        );
+        assert_eq!(graph.packages[CORE].version, selected);
+        assert!(!graph.packages.contains_key(READER));
+        let mut output = Vec::new();
+        task.write_changes(&graph, &mut output)?;
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(&format!("+ Adapter [{ADAPTER}] {adapter}\n")));
+        assert!(output.contains(&format!("- Reader [{READER}] 1.0.0\n")));
+        if core != selected {
+            assert!(output.contains(&format!("~ CoreLib [{CORE}] {core} -> {selected}\n")));
+        }
+        if writer == "1.0.0" {
+            assert_eq!(graph.packages[WRITER].version, writer);
+            let kept = 1 + usize::from(core == selected);
+            assert!(output.ends_with(&format!("{kept} kept at their Manifest versions\n")));
+        }
+        assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
+        assert_eq!(
+            fs::read_to_string(root.join("Manifest-v1.13.toml"))?,
+            manifest
+        );
+        assert!(!root.join("Manifest.toml").exists());
+        assert!(!root.join("packages").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn resolvo_propagates_manifest_attempt_metadata_errors() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let registry = adapter_fixture(root)?;
+    fs::write(
+        root.join("CoreLib/Deps.toml"),
+        format!("['1']\nReader = '{READER}'\n"),
+    )?;
+    fs::write(root.join("Reader/Compat.toml"), "invalid")?;
+    let project = "[deps]\n";
+    let manifest = format!("[[CoreLib]]\nuuid = '{CORE}'\nversion = '1.0.0'\n");
+    fs::write(root.join("Project.toml"), project)?;
+    fs::write(root.join("Manifest.toml"), &manifest)?;
+    let task = environment::load(
+        root,
+        &versions::Release::parse("1.13.2")?,
+        registry,
+        Some("Adapter"),
+        None,
+    )?;
+    assert!(matches!(
+        task.solve_resolvo(),
+        Err(resolvo::SolveError::Metadata(_))
+    ));
+    assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
+    assert_eq!(fs::read_to_string(root.join("Manifest.toml"))?, manifest);
+    Ok(())
+}
