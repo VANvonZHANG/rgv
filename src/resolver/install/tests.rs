@@ -12,14 +12,16 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use uuid::Uuid;
 
-struct Server {
-    url: Url,
+pub(in crate::resolver) struct Server {
+    pub(in crate::resolver) url: Url,
     requests: Arc<Mutex<Vec<String>>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Server {
-    fn new(reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static) -> Self {
+    pub(in crate::resolver) fn new(
+        reply: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Self {
         Self::with_failure(
             reply,
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -67,7 +69,7 @@ impl Server {
         }
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(in crate::resolver) fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 }

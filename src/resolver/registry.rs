@@ -8,6 +8,13 @@ use std::time::Instant;
 
 mod cache;
 mod github;
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
+pub(super) mod snapshot;
 
 pub(super) use github::revision as github_revision;
 
@@ -407,7 +414,17 @@ impl Registry {
                 (files, index)
             }
         };
-        Ok(Self {
+        Ok(Self::new(files, index, legacy_compat, builtins, runtime))
+    }
+
+    fn new(
+        files: Files,
+        index: Index,
+        legacy_compat: bool,
+        builtins: HashMap<String, Builtin>,
+        runtime: String,
+    ) -> Self {
+        Self {
             files,
             index,
             builtins,
@@ -416,7 +433,7 @@ impl Registry {
             releases: HashMap::new(),
             rules: HashMap::new(),
             dependencies: HashMap::new(),
-        })
+        }
     }
 
     fn general(

@@ -15,7 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use tree::{VerifiedTree, verify};
+#[cfg(test)]
+pub(super) use tests::Server;
+use tree::VerifiedTree;
+#[cfg(test)]
+pub(super) use tree::tree_id;
+pub(super) use tree::verify;
 use uuid::Uuid;
 
 mod artifacts;
@@ -213,6 +218,24 @@ pub(super) fn package_sources(
     }
 }
 
+#[cfg(test)]
+pub(super) fn download_registry(
+    server: &Url,
+    uuid: Uuid,
+    tree: ObjectId,
+    scratch: &Path,
+    destination: &Path,
+) -> Result<()> {
+    let url = server_url(server, &["registry", &uuid.to_string(), &tree.to_string()])?;
+    TreeStore {
+        cache: scratch,
+        offline: false,
+        downloads: None,
+    }
+    .download(tree, url, &[], destination)?;
+    Ok(())
+}
+
 impl TreeStore<'_> {
     fn install(
         &mut self,
@@ -335,7 +358,7 @@ fn open_downloads(
     Ok((runtime, cache))
 }
 
-fn lock_destination(path: &Path) -> Result<File> {
+pub(super) fn lock_destination(path: &Path) -> Result<File> {
     fs::create_dir_all(path.parent().context("missing installation directory")?)?;
     let file = File::options()
         .create(true)
