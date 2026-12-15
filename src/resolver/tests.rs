@@ -252,3 +252,84 @@ fn resolvo_backtracks_to_share_one_core_release() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn name_only_add_rejects_two_registered_core_libs() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(
+        root.join("Registry.toml"),
+        format!(
+            "name = 'TwinFixture'\nuuid = '{REGISTRY}'\n[packages]\n\
+             {CORE} = {{ name = 'CoreLib', path = 'First' }}\n\
+             {WRITER} = {{ name = 'CoreLib', path = 'Second' }}\n"
+        ),
+    )?;
+    let registry = Registry::open(
+        RegistrySource::Snapshot(root),
+        false,
+        false,
+        HashMap::new(),
+        "1.13.2".into(),
+        &mut Default::default(),
+    )?;
+    fs::write(root.join("Project.toml"), "[deps]\n")?;
+    let error = environment::load(
+        root,
+        &versions::Release::parse("1.13.2")?,
+        registry,
+        Some("CoreLib"),
+        None,
+    )
+    .err()
+    .expect("name-only add chose a UUID")
+    .to_string();
+    assert!(
+        error.contains("CoreLib") && error.contains("ambiguous"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn no_candidate_when_releases_are_yanked_or_incompatible_with_the_runtime() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let registry = fixture(root)?;
+    let versions = root.join("CoreLib/Versions.toml");
+    let mut entries = fs::read_to_string(&versions)?;
+    entries.push_str("yanked = true\n");
+    fs::write(versions, entries)?;
+    fs::write(
+        root.join("CoreLib/Deps.toml"),
+        format!("['1.0']\nExampleStdlib = '{STDLIB}'\n"),
+    )?;
+    fs::write(
+        root.join("CoreLib/Compat.toml"),
+        "['1.0']\nExampleStdlib = '3'\n['1.1']\njulia = '2'\n",
+    )?;
+    let project = format!("[deps]\nCoreLib = '{CORE}'\n");
+    fs::write(root.join("Project.toml"), &project)?;
+    let task = environment::load(
+        root,
+        &versions::Release::parse("1.13.2")?,
+        registry,
+        None,
+        None,
+    )?;
+    let error = task
+        .solve_pubgrub(false, &mut Profile::default())
+        .unwrap_err();
+    assert!(
+        error.contains("no compatible dependency resolution") && error.contains("CoreLib"),
+        "{error}"
+    );
+    let error = task.solve_resolvo().unwrap_err();
+    assert!(
+        matches!(&error, resolvo::SolveError::Conflict(message) if message.contains("CoreLib")),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
+    assert!(!root.join("Manifest.toml").exists());
+    Ok(())
+}
