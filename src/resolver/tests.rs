@@ -176,3 +176,79 @@ fn resolvo_previews_a_registered_release_without_writes() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn resolvo_backtracks_to_share_one_core_release() -> io::Result<()> {
+    enum Case {
+        Backtrack,
+        Conflict,
+        ReadError,
+    }
+    for case in [Case::Backtrack, Case::Conflict, Case::ReadError] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let registry = fixture(root)?;
+        fs::write(
+            root.join("Writer/Versions.toml"),
+            format!(
+                "['1.0.0']\ngit-tree-sha1 = '{}'\n['2.0.0']\ngit-tree-sha1 = '{}'\n",
+                "a".repeat(40),
+                "d".repeat(40)
+            ),
+        )?;
+        fs::write(
+            root.join("Writer/Deps.toml"),
+            format!("['1-2']\nCoreLib = '{CORE}'\n"),
+        )?;
+        fs::write(
+            root.join("Writer/Compat.toml"),
+            "['1']\nCoreLib = '1.1'\n['2']\nCoreLib = '2'\n",
+        )?;
+        if matches!(case, Case::ReadError) {
+            fs::create_dir(root.join("CoreLib/Compat.toml"))?;
+        }
+        let mut project = format!("[deps]\nReader = '{READER}'\nWriter = '{WRITER}'\n");
+        if matches!(case, Case::Conflict) {
+            project.push_str("[compat]\nWriter = '2'\n");
+        }
+        fs::write(root.join("Project.toml"), &project)?;
+        let task = environment::load(
+            root,
+            &versions::Release::parse("1.13.2")?,
+            registry,
+            None,
+            None,
+        )?;
+        let result = task.solve_resolvo();
+        assert_eq!(fs::read_to_string(root.join("Project.toml"))?, project);
+        assert!(!root.join("Manifest.toml").exists());
+        assert!(!root.join("packages").exists());
+        match case {
+            Case::Conflict => assert!(matches!(result, Err(resolvo::SolveError::Conflict(_)))),
+            Case::ReadError => assert!(matches!(result, Err(resolvo::SolveError::Metadata(_)))),
+            Case::Backtrack => {
+                let graph = result.unwrap();
+                assert_eq!(graph.roots.required, [READER, WRITER]);
+                assert_eq!(graph.packages.len(), 4);
+                assert_eq!(graph.packages[READER].dependencies.required, [CORE, STDLIB]);
+                assert_eq!(graph.packages[WRITER].dependencies.required, [CORE]);
+                assert_eq!(graph.packages[STDLIB].source, Source::Stdlib);
+                assert_eq!(graph.packages[STDLIB].version, "2.3.0");
+                for (uuid, version, tree) in [
+                    (READER, "1.0.0", "a"),
+                    (WRITER, "1.0.0", "a"),
+                    (CORE, "1.1.0", "b"),
+                ] {
+                    assert_eq!(graph.packages[uuid].version, version);
+                    assert_eq!(
+                        graph.packages[uuid].source,
+                        Source::Registered {
+                            tree: tree.repeat(40)
+                        }
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
