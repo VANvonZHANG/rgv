@@ -195,8 +195,14 @@ impl Cli {
         | Action::Instantiate { restore, .. } = &self.action
         {
             let start = Instant::now();
-            resolver::restore(self, &project, depots.as_deref(), restore)
-                .map_err(|error| format!("native restore: {error:#}"))?;
+            if let Err(error) = resolver::restore(self, &project, depots.as_deref(), restore) {
+                eprintln!("rgv: native restore: {error:#}");
+                let code = error
+                    .downcast_ref::<std::process::ExitStatus>()
+                    .and_then(|status| status.code())
+                    .and_then(|code| u8::try_from(code).ok());
+                return Ok(ExitCode::from(code.unwrap_or(1)));
+            }
             eprintln!("rgv: native restore {:.3} s", start.elapsed().as_secs_f64());
             return Ok(ExitCode::SUCCESS);
         }

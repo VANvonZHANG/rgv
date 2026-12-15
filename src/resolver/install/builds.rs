@@ -139,7 +139,8 @@ pub(in crate::resolver) fn run(
             toml::to_string(&inputs)?,
         )?;
         build(
-            &runtime.binary,
+            runtime,
+            uuid,
             &depots,
             project.path(),
             root,
@@ -165,7 +166,8 @@ struct BuildProject<'a> {
 }
 
 fn build(
-    binary: &Path,
+    runtime: &Runtime,
+    uuid: Uuid,
     depots: &[PathBuf],
     project: &Path,
     root: &Path,
@@ -184,7 +186,8 @@ fn build(
     );
     let mut arg = std::ffi::OsString::from("--project=");
     arg.push(project);
-    let status = Command::new(binary)
+    let mut command = Command::new(&runtime.binary);
+    command
         .arg(arg)
         .env("JULIA_DEPOT_PATH", env::join_paths(depots)?)
         .env("JULIA_LOAD_PATH", "@:@stdlib")
@@ -197,8 +200,40 @@ fn build(
             "let script = abspath(pop!(ARGS)); cd(dirname(script)); include(script); end",
             "--",
         ])
-        .arg(script)
+        .arg(script);
+    run_logged(
+        &mut command,
+        runtime.depots.first().context("missing writable depot")?,
+        uuid,
+    )
+}
+
+fn run_logged(command: &mut std::process::Command, depot: &Path, uuid: Uuid) -> anyhow::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let directory = depot.join("logs/rgv/builds").join(uuid.to_string());
+    std::fs::create_dir_all(&directory)?;
+    let (mut log, path) = tempfile::Builder::new()
+        .prefix("build-")
+        .suffix(".log")
+        .tempfile_in(directory)?
+        .keep()?;
+    let status = command
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
         .status()?;
-    ensure!(status.success(), "Julia build failed ({status})");
+    if !status.success() {
+        const LIMIT: u64 = 8192;
+        let start = log.metadata()?.len().saturating_sub(LIMIT);
+        log.seek(SeekFrom::Start(start))?;
+        let mut tail = Vec::new();
+        log.take(LIMIT).read_to_end(&mut tail)?;
+        return Err(anyhow::anyhow!(
+            "Julia build failed, log at {}\n{}",
+            path.display(),
+            String::from_utf8_lossy(&tail).trim()
+        ))
+        .context(status);
+    }
     Ok(())
 }
