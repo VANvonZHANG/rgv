@@ -19,3 +19,15 @@ Each row lists a UUID, name, version, sorted dependency UUIDs and either a
 source tree SHA-1 or `stdlib`. Pkg includes a weak link if its target is present.
 Expect four registered packages and eight standard libraries per solver.
 A difference prints the solver, UUID and both package records and exits nonzero.
+
+## Check Julia package identity and version rules
+
+Run `python3 tests/solver_cases.py --julia /path/to/julia-1.13.2/bin/julia`.
+The script creates a local registry with two packages named Twin. It checks
+their distinct UUIDs and source trees, numeric JLL build order, pre-1.0
+compatibility, unions of ranges, yanked releases and runtime requirements.
+
+The fixture exposes one intentional difference. Julia Pkg 1.13.2 selects
+Target 2.0.0 even though it asks for Dates 999. Both native previews enforce
+the bundled Dates version and select Target 1.0.0. The script checks the
+specific version and tree for each solver.
