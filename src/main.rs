@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use resolver::LockIntent;
 
 mod resolver;
 
@@ -116,6 +117,18 @@ enum Action {
     /// Preview a dependency solution and conflicts without changing the project.
     Resolve(resolver::Options),
 
+    /// Create or conservatively refresh a Julia 1.13 Manifest without installing.
+    Lock(resolver::Options),
+
+    /// Upgrade all unpinned packages or one direct dependency in a current Julia 1.13 Manifest without installing.
+    Update {
+        /// Direct dependency to upgrade, preserving unrelated versions.
+        name: Option<String>,
+
+        #[command(flatten)]
+        options: resolver::Options,
+    },
+
     /// Warm Julia's package caches and print per-package compilation timings.
     Precompile {
         /// Maximum number of Julia precompile workers.
@@ -137,6 +150,9 @@ fn main() -> ExitCode {
     // Clap replaces repeated global values before a subcommand with those after it.
     let matches = Cli::command()
         .mut_subcommands(SharedDepots::augment_args)
+        .mut_subcommand("resolve", resolver::retired_flags)
+        .mut_subcommand("lock", resolver::retired_flags)
+        .mut_subcommand("update", resolver::retired_flags)
         .get_matches();
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     if let Some((_, args)) = matches.subcommand() {
@@ -179,15 +195,28 @@ impl Cli {
             resolver::provision(&project).map_err(|e| e.to_string())?;
             return Ok(ExitCode::SUCCESS);
         }
+        let solve = |options, intent| {
+            resolver::run(self, &project, options, intent)
+                .map(|()| ExitCode::SUCCESS)
+                .map_err(|error| format!("{error:#}"))
+        };
+        match &self.action {
+            Action::Resolve(options) => return solve(options, None),
+            Action::Lock(options) => return solve(options, Some(LockIntent::Refresh)),
+            Action::Update { name, options } => {
+                let intent = name
+                    .as_deref()
+                    .map_or(LockIntent::UpgradeAll, LockIntent::Upgrade);
+                return solve(options, Some(intent));
+            }
+            _ => {}
+        }
+
         let depots = self
             .depot
             .as_deref()
             .map(|writable| depot_path(writable, &self.shared.reuse_depot))
             .transpose()?;
-        if let Action::Resolve(options) = &self.action {
-            resolver::run(self, &project, depots.as_deref(), options)?;
-            return Ok(ExitCode::SUCCESS);
-        }
         if let Action::Sync {
             locked: true,
             restore,
@@ -237,7 +266,11 @@ impl Cli {
         }
 
         let phase = match &self.action {
-            Action::Provision | Action::Resolve(_) | Action::Instantiate { .. } => unreachable!(),
+            Action::Provision
+            | Action::Resolve(_)
+            | Action::Lock(_)
+            | Action::Update { .. }
+            | Action::Instantiate { .. } => unreachable!(),
             Action::Sync { .. } => {
                 julia
                     .env("JULIA_PKG_PRECOMPILE_AUTO", "0")

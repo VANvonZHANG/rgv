@@ -12,9 +12,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod compat;
-#[cfg(test)]
 mod refresh;
-#[cfg(test)]
 pub(in crate::resolver) use refresh::is_current;
 mod workspace;
 use workspace::{Projects, Requirements};
@@ -164,7 +162,6 @@ pub(crate) fn read_for(dir: &Path, version: &Release) -> io::Result<LockedProjec
     })
 }
 
-#[cfg(test)]
 pub(in crate::resolver) fn hash_for(dir: &Path) -> io::Result<String> {
     let dir = super::workspace_root(dir)?;
     let projects = workspace::collect(dir)?;
@@ -174,7 +171,6 @@ pub(in crate::resolver) fn hash_for(dir: &Path) -> io::Result<String> {
     ))
 }
 
-#[cfg(test)]
 pub(in crate::resolver) fn validate_bytes(
     dir: &Path,
     version: &Release,

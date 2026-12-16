@@ -1,14 +1,14 @@
-use super::{Builtin, Files, Index, Registry, Release, relative};
+use super::{Builtin, Files, Index, Registry, Release};
 use crate::resolver::install;
 use anyhow::{Context, Result, ensure};
 use gix_hash::ObjectId;
 use reqwest::Url;
-use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use uuid::Uuid;
 
+#[cfg(test)]
 mod tests;
 
 #[derive(Clone, Copy)]
@@ -18,12 +18,40 @@ pub(in crate::resolver) struct Snapshot {
 }
 
 pub(in crate::resolver) enum Source<'a> {
-    Local(&'a Path),
     Server(&'a Url),
     Offline,
 }
 
 impl Snapshot {
+    pub(in crate::resolver) fn general(server: &Url) -> Result<Self> {
+        let url = install::server_url(server, &["registries"])?;
+        let listing = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()?
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await
+            })
+            .context("read /registries from the Julia package server")?;
+        let prefix = format!("/registry/{}/", super::GENERAL);
+        let tree = listing.lines()
+            .find_map(|line| line.trim().strip_prefix(&prefix))
+            .context("General missing from /registries, pass --registry DIR or --registry-uuid UUID --registry-tree SHA1")?
+            .parse()
+            .context("invalid General tree in /registries")?;
+        Ok(Self {
+            uuid: super::GENERAL.parse()?,
+            tree,
+        })
+    }
+
     pub(in crate::resolver) fn open(
         self,
         cache: &Path,
@@ -39,22 +67,10 @@ impl Snapshot {
             Source::Offline => self
                 .cached(&path)
                 .context("registry snapshot unavailable offline"),
-            Source::Local(dir) => self.prepare(&path, |_, staged| {
-                install::verify(dir, self.tree)?.publish(staged)
-            }),
-            Source::Server(server) => self.prepare(&path, |scratch, staged| {
-                fs::create_dir(staged)?;
-                install::download_registry(server, self.uuid, self.tree, scratch, staged)
-            }),
+            Source::Server(server) => self.prepare(&path, server),
         }
         .with_context(|| format!("registry snapshot {} ({})", self.uuid, self.tree))?;
-        Ok(Registry::new(
-            Files::Directory(path),
-            index,
-            false,
-            builtins,
-            runtime.to_string(),
-        ))
+        Ok(Registry::new(Files(path), index, builtins, runtime))
     }
 
     fn cached(self, path: &Path) -> Result<Index> {
@@ -62,7 +78,7 @@ impl Snapshot {
         self.index(path)
     }
 
-    fn prepare(self, path: &Path, stage: impl FnOnce(&Path, &Path) -> Result<()>) -> Result<Index> {
+    fn prepare(self, path: &Path, server: &Url) -> Result<Index> {
         if let Ok(index) = self.cached(path) {
             return Ok(index);
         }
@@ -74,7 +90,8 @@ impl Snapshot {
         let parent = path.parent().context("missing registry directory")?;
         let scratch = tempfile::tempdir_in(parent)?;
         let staged = scratch.path().join("registry");
-        stage(scratch.path(), &staged)?;
+        fs::create_dir(&staged)?;
+        install::download_registry(server, self.uuid, self.tree, scratch.path(), &staged)?;
         let index = self.index(&staged)?;
         if path.symlink_metadata().is_ok() {
             fs::rename(path, scratch.path().join("corrupt"))?;
@@ -84,31 +101,17 @@ impl Snapshot {
     }
 
     fn index(self, dir: &Path) -> Result<Index> {
-        #[derive(Deserialize)]
-        struct Package {
-            name: String,
-            uuid: Uuid,
-        }
-
-        let files = Files::Directory(dir.to_owned());
-        let mut index = files.read_index()?;
+        let files = Files(dir.to_owned());
+        let index = files.read_index()?;
         ensure!(
-            Uuid::parse_str(&index.uuid)? == self.uuid,
+            index.uuid == self.uuid.to_string(),
             "registry UUID mismatch in Registry.toml, got {}",
             index.uuid
         );
-        index.uuid = self.uuid.to_string();
         for (id, entry) in &index.packages {
-            let path = relative(&entry.path)?;
-            let package: Package = files.read(&path.join("Package.toml"))?;
+            files.check_package(id, entry)?;
             ensure!(
-                package.uuid.to_string() == *id && package.name == entry.name,
-                "package identity mismatch for {} ({id}) at {}",
-                entry.name,
-                path.display()
-            );
-            ensure!(
-                dir.join(path).join("Versions.toml").is_file(),
+                dir.join(&entry.path).join("Versions.toml").is_file(),
                 "missing Versions.toml for {} ({id})",
                 entry.name
             );

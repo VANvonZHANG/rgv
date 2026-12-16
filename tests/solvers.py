@@ -10,9 +10,12 @@ import subprocess
 import time
 from tempfile import TemporaryDirectory
 
+import resolve
+
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERAL_SHA256 = "58b525753525f78a25e5867f5f51530c28e81c7b85a2cd5583a721036c416ed8"
+SOLVERS = ("pkg", "resolvo")
 Package = namedtuple("Package", "name version links source")
 
 
@@ -44,21 +47,16 @@ def read_graph(path):
     return packages
 
 
-def native_command(run, env, solver, registry, julia, binary, *, add=None, update=None):
+def native_command(run, env, registry, julia, binary):
     trap = run / "runtime/bin/julia"
     trap.parent.mkdir(parents=True)
     trap.write_text('#!/bin/sh\necho "$@" >> "$JULIA_LOG"\nexit 42\n')
     trap.chmod(0o755)
     for name in ("share", "include"):
         (run / "runtime" / name).symlink_to(julia.parents[1] / name)
-    env.update(RGV_TEST_SOLVER=solver, RGV_TEST_REGISTRY=str(registry),
+    env.update(RGV_TEST_REGISTRY=str(registry),
                JULIA=str(trap), JULIA_LOG=str(run / "launches"), PATH=str(trap.parent),
                JULIA_DEPOT_PATH=str(run / "depot"), RGV_CACHE_DIR=str(run / "cache"))
-    for key, value in (("RGV_TEST_ADD", add), ("RGV_TEST_UPDATE", update)):
-        if value is None:
-            env.pop(key, None)
-        else:
-            env[key] = value
     env.pop("RGV_TEST_BENCHMARK", None)
     return [binary, "--ignored", "--exact", "resolver::comparison::export_graph"]
 
@@ -84,7 +82,7 @@ def solve(solver, base, project, registry, julia, binary, *, conflict=False, sam
         command = [julia, "--startup-file=no", "--compiled-modules=existing",
                    f"--project={directory}", ROOT / "tests/pkg_graph.jl", registry]
     else:
-        command = native_command(run, env, solver, registry, julia, binary)
+        command = native_command(run, env, registry, julia, binary)
     if samples is not None:
         env["RGV_TEST_BENCHMARK"] = "1"
     before = os.times()
@@ -94,8 +92,6 @@ def solve(solver, base, project, registry, julia, binary, *, conflict=False, sam
     after = os.times()
     if solver != "pkg":
         check_native(run)
-        if (run / "metadata.txt").exists():
-            raise AssertionError((run / "metadata.txt").read_text())
     if samples is not None:
         cpu_ms = 1000 * (after.children_user + after.children_system
                          - before.children_user - before.children_system)
@@ -126,7 +122,8 @@ def solve(solver, base, project, registry, julia, binary, *, conflict=False, sam
         raise AssertionError(f"{solver} reported a conflict: {error.read_text()}")
     graph = read_graph(run / "graph.tsv")
     if solver == "resolvo" and samples is None:
-        report = (run / "preview.txt").read_text().splitlines()
+        report = resolve.preview(directory, registry, env["JULIA"], env=env).splitlines()
+        check_native(run)
         additions = sorted(f"+ {pkg.name} [{uuid}] {pkg.version}"
                            for uuid, pkg in graph.items() if pkg.source != "stdlib")
         assert report[1:-1] == additions, report
@@ -140,31 +137,25 @@ def differences(solver, expected, actual):
             yield f"{solver} {uuid} expected {expected.get(uuid)}, got {actual.get(uuid)}"
 
 
-def comparison_solvers(parser):
-    parser.add_argument("--include-pubgrub", action="store_true", help="also run PubGrub")
-    args = parser.parse_args()
-    return args, ("pkg", "pubgrub", "resolvo") if args.include_pubgrub else ("pkg", "resolvo")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--julia", type=Path, required=True)
     parser.add_argument("--archive", type=Path, required=True)
-    args, solvers = comparison_solvers(parser)
+    args = parser.parse_args()
     digest = hashlib.sha256(args.archive.read_bytes()).hexdigest()
     if digest != GENERAL_SHA256:
         parser.error(f"expected General SHA-256 {GENERAL_SHA256}, got {digest}")
     print(f"Julia 1.13.2, General SHA-256 {digest}", flush=True)
     project = (ROOT / "profiles/2026-12-10/JSON.Project.toml").read_bytes()
     expected = read_graph(ROOT / "tests/json-1.13.2.tsv")
-    binary = build_tests()
+    binary = build_tests(release=False)
     with TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
         registry = base / "General"
         registry.mkdir()
         subprocess.run(["tar", "--zstd", "-xf", args.archive, "-C", registry], check=True)
         errors = []
-        for solver in solvers:
+        for solver in SOLVERS:
             graph = solve(solver, base, project, registry, args.julia.resolve(), binary)
             errors.extend(differences(solver, expected, graph))
             stdlibs = sum(pkg.source == "stdlib" for pkg in graph.values())

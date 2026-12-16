@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 import manifest_extensions as extensions
 import manifest_twins
-from locked import FIXTURE, ROOT, inputs, mirror_server, restore, restore_env
+from locked import FIXTURE, RGV, ROOT, inputs, mirror_server, restore, restore_env
 from solvers import build_tests
 
 
@@ -50,10 +50,22 @@ def julia_run(julia, project, depot, code, url="", registry=None):
                     "-O0", f"--project={project}", "-e", code], env=env, check=True, timeout=180)
 
 
-def run_writer(binary, project, registry, env):
-    result = subprocess.run([binary, "--ignored", "--exact", "resolver::manifest::tests::generate"],
-                            cwd=project, env=dict(env, RGV_TEST_REGISTRY=str(registry)),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+def fault_writer(binary, registry, env, command, **fault):
+    settings = dict(env, RGV_TEST_REGISTRY=str(registry), **fault)
+    if command == ("update",):
+        settings["RGV_TEST_UPGRADE_ALL"] = "1"
+    elif command:
+        settings["RGV_TEST_UPGRADE"] = command[1]
+    return [binary, "--ignored", "--exact", "resolver::manifest::tests::generate", "--nocapture"], settings
+
+
+def run_writer(binary, project, registry, env, *command, fail=None):
+    if fail:
+        args, env = fault_writer(binary, registry, env, command, RGV_TEST_FAIL=fail)
+    else:
+        args = [RGV.resolve(), "--julia", env["JULIA"], *(command or ("lock",)), "--registry", registry]
+    result = subprocess.run(args, cwd=project, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, timeout=120)
     assert not Path(env["JULIA_LOG"]).exists(), "native writer launched Julia"
     return result
 
@@ -83,7 +95,7 @@ def check_case(root, julia, binary, mirror, registry, project, smoke, artifacts,
         compare(expected, actual, artifacts / root.name)
         compare(expected, repeated, artifacts / root.name)
         requests.clear()
-        reused = generate(binary, native, registry, dict(env, RGV_TEST_REUSE_ONLY="1"))
+        reused = generate(binary, native, registry, env)
         assert reused == actual and not requests, requests
         print(f"{root.name} matched Pkg twice, {len(expected)} bytes", flush=True)
         for directory in (reference, native, repeat):

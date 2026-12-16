@@ -100,7 +100,6 @@ impl<'a> JuliaProvider<'a> {
             if let Entry::Vacant(entry) = self.domains.borrow_mut().entry(name) {
                 let releases = self.task.registry.borrow_mut().versions(uuid)?;
                 let candidates = releases
-                    .versions
                     .into_iter()
                     .enumerate()
                     .map(|(i, label)| {
@@ -336,8 +335,7 @@ impl SolveTask {
             .registry
             .borrow_mut()
             .versions(uuid)
-            .map_err(SolveError::Metadata)?
-            .versions;
+            .map_err(SolveError::Metadata)?;
         let mut blocked = None;
         for ordinal in target.ranges.iter().flat_map(|&[lo, hi]| lo..=hi).rev() {
             let version = &versions[ordinal - 1];
@@ -453,14 +451,11 @@ fn stable_candidates_partition_by_julia_compat() -> io::Result<()> {
     };
     let dir = tempfile::tempdir()?;
     let registry = fixture(dir.path())?;
-    std::fs::write(dir.path().join("Project.toml"), "[deps]\n")?;
-    let task = environment::load(
-        dir.path(),
-        &Release::parse("1.13.2")?,
-        registry,
-        Some("CoreLib@1"),
-        None,
+    std::fs::write(
+        dir.path().join("Project.toml"),
+        format!("[deps]\nCoreLib = '{CORE}'\n[compat]\nCoreLib = '1'\n"),
     )?;
+    let task = environment::load(dir.path(), &Release::parse("1.13.2")?, registry, None)?;
     let provider = JuliaProvider::new(&task, Attempt::Favor);
     let roots = provider.requirements(&task.dependencies)?;
     let name = provider.pool.intern_package_name(CORE);

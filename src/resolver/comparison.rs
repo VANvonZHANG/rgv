@@ -1,6 +1,7 @@
 use super::*;
 use std::fs;
 use std::io::Write;
+use std::time::Instant;
 
 #[test]
 #[ignore = "run through tests/solvers.py with a local Julia runtime and registry"]
@@ -10,42 +11,10 @@ fn export_graph() -> anyhow::Result<()> {
     let runtime = runtime::Runtime::read(project, OsStr::new("runtime/bin/julia"), None, None)?;
     assert_eq!(runtime.version.to_string(), "1.13.2");
     let snapshot = PathBuf::from(env::var("RGV_TEST_REGISTRY")?);
-    let registry = Registry::open(
-        RegistrySource::Snapshot(&snapshot),
-        false,
-        false,
-        runtime.stdlibs,
-        runtime.version.to_string(),
-        &mut Default::default(),
-    )?;
-    let add = env::var("RGV_TEST_ADD").ok();
-    let update = env::var("RGV_TEST_UPDATE").ok();
-    let task = environment::load(
-        project,
-        &runtime.version,
-        registry,
-        add.as_deref(),
-        update.as_deref(),
-    );
+    let registry = Registry::local(&snapshot, runtime.stdlibs, &runtime.version)?;
+    let task = environment::load(project, &runtime.version, registry, None)?;
     let benchmark = env::var_os("RGV_TEST_BENCHMARK").is_some();
-    if !benchmark && env::var("RGV_TEST_SOLVER")? == "resolvo" {
-        let preview = task
-            .map_err(resolvo::SolveError::Metadata)
-            .and_then(|task| task.preview_resolvo());
-        match preview {
-            Ok(Preview { graph, report }) => {
-                fs::write("preview.txt", report)?;
-                write_graph(&graph, "")?;
-            }
-            Err(resolvo::SolveError::Conflict(message)) => fs::write("conflict.txt", message)?,
-            Err(resolvo::SolveError::Metadata(error)) => {
-                fs::write("metadata.txt", error.to_string())?
-            }
-        }
-        return Ok(());
-    }
-    let task = task?;
-    let setup = ms(start.elapsed());
+    let setup = start.elapsed().as_secs_f64() * 1000.0;
     if !benchmark {
         return solve(&task, "");
     }
@@ -54,7 +23,7 @@ fn export_graph() -> anyhow::Result<()> {
     for (prefix, setup) in [("", setup), ("warm-", 0.0)] {
         let start = Instant::now();
         solve(&task, prefix)?;
-        let elapsed = ms(start.elapsed());
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         let loaded = task.registry.borrow().loaded_packages();
         let status = fs::read_to_string("/proc/self/status")?;
         let peak = status
@@ -69,28 +38,14 @@ fn export_graph() -> anyhow::Result<()> {
 }
 
 fn solve(task: &SolveTask, prefix: &str) -> anyhow::Result<()> {
-    let graph = match env::var("RGV_TEST_SOLVER")?.as_str() {
-        "pubgrub" => match task.solve_pubgrub(false, &mut Profile::default()) {
-            Err(message) if message.starts_with("no compatible dependency resolution\n") => {
-                Err(message)
-            }
-            other => Ok(other.map_err(anyhow::Error::msg)?),
-        },
-        "resolvo" => match task.solve_resolvo() {
-            Ok(graph) => Ok(graph),
-            Err(resolvo::SolveError::Conflict(message)) => Err(message),
-            Err(error) => anyhow::bail!("{error}"),
-        },
-        other => anyhow::bail!("unknown solver {other}"),
-    };
-    let graph = match graph {
+    let graph = match task.solve_resolvo() {
         Ok(graph) => graph,
-        Err(message) => {
+        Err(resolvo::SolveError::Conflict(message)) => {
             fs::write(format!("{prefix}conflict.txt"), message)?;
             return Ok(());
         }
+        Err(error) => anyhow::bail!("{error}"),
     };
-
     write_graph(&graph, prefix)
 }
 

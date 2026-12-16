@@ -78,16 +78,15 @@ impl Fixture {
         Ok(tar.into_inner()?.finish()?)
     }
 
+    fn server(&self) -> Result<Server> {
+        let archive = self.archive()?;
+        Ok(Server::new(move |_| Some(archive.clone())))
+    }
+
     fn task(&self, snapshot: Snapshot, source: Source<'_>) -> Result<SolveTask> {
         let version = Release::parse("1.13.5")?;
         let registry = snapshot.open(&self.cache, source, HashMap::new(), &version)?;
-        Ok(environment::load(
-            &self.project,
-            &version,
-            registry,
-            None,
-            None,
-        )?)
+        Ok(environment::load(&self.project, &version, registry, None)?)
     }
 
     fn failure(&self, snapshot: Snapshot, source: Source<'_>) -> String {
@@ -123,11 +122,30 @@ impl Fixture {
 }
 
 #[test]
+fn discovers_general_by_uuid_under_the_configured_server_path() -> Result<()> {
+    let tree = "bb9b0b8800af554b5120a967a38e0f1afe32f7ca";
+    let general = super::super::GENERAL;
+    let server = Server::new(move |_| {
+        Some(
+            format!(
+                "/registry/{UUID}/{}\n/registry/{general}/{tree}\n",
+                "a".repeat(40)
+            )
+            .into_bytes(),
+        )
+    });
+    let snapshot = Snapshot::general(&server.url.join("mirror/")?)?;
+    assert_eq!(snapshot.uuid.to_string(), general);
+    assert_eq!(snapshot.tree.to_string(), tree);
+    assert_eq!(server.requests(), ["/mirror/registries"]);
+    Ok(())
+}
+
+#[test]
 fn simultaneous_cold_solves_share_one_download_and_reopen_offline() -> Result<()> {
     let f = Fixture::new()?;
     let snapshot = f.snapshot()?;
-    let archive = f.archive()?;
-    let server = Server::new(move |_| Some(archive.clone()));
+    let server = f.server()?;
     let start = Barrier::new(3);
     let solve = || {
         start.wait();
@@ -185,10 +203,10 @@ fn simultaneous_cold_solves_share_one_download_and_reopen_offline() -> Result<()
 }
 
 #[test]
-fn local_snapshots_are_independent_of_source_edits_and_each_other() -> Result<()> {
+fn cached_snapshots_are_independent_of_source_edits_and_each_other() -> Result<()> {
     let f = Fixture::new()?;
     let original = f.snapshot()?;
-    let first = f.task(original, Source::Local(&f.registry))?;
+    let first = f.task(original, Source::Server(&f.server()?.url))?;
     fs::write(
         f.registry.join("Reader/Compat.toml"),
         "['1']\nCoreLib = '2'\n",
@@ -196,7 +214,7 @@ fn local_snapshots_are_independent_of_source_edits_and_each_other() -> Result<()
     let changed = f.snapshot()?;
     assert_ne!(original.tree, changed.tree);
     f.failure(changed, Source::Offline);
-    let second = f.task(changed, Source::Local(&f.registry))?;
+    let second = f.task(changed, Source::Server(&f.server()?.url))?;
     fs::remove_dir_all(&f.registry)?;
     for (snapshot, task, expected) in [(original, first, "1.0.0"), (changed, second, "2.0.0")] {
         let graph = task.solve_resolvo().unwrap();
@@ -253,8 +271,7 @@ fn invalid_identity_or_incomplete_input_is_never_published() -> Result<()> {
         uuid: Uuid::nil(),
         ..snapshot
     };
-    let archive = f.archive()?;
-    let server = Server::new(move |_| Some(archive.clone()));
+    let server = f.server()?;
     assert!(
         f.failure(other, Source::Server(&server.url))
             .contains("registry UUID mismatch")
@@ -270,7 +287,7 @@ fn invalid_identity_or_incomplete_input_is_never_published() -> Result<()> {
             .contains("tree mismatch")
     );
     assert!(
-        f.failure(wrong, Source::Local(&f.registry))
+        f.failure(wrong, Source::Server(&f.server()?.url))
             .contains("package identity mismatch")
     );
     assert!(!f.cached(wrong).exists());
@@ -281,7 +298,7 @@ fn invalid_identity_or_incomplete_input_is_never_published() -> Result<()> {
     fs::remove_file(f.registry.join("CoreLib/Versions.toml"))?;
     let incomplete = f.snapshot()?;
     assert!(
-        f.failure(incomplete, Source::Local(&f.registry))
+        f.failure(incomplete, Source::Server(&f.server()?.url))
             .contains("missing Versions.toml")
     );
     assert!(!f.cached(incomplete).exists());
@@ -316,7 +333,7 @@ fn solve_from_pinned_general() -> Result<()> {
             runtime.stdlibs,
             &runtime.version,
         )?;
-        let task = environment::load(project, &runtime.version, registry, None, None)?;
+        let task = environment::load(project, &runtime.version, registry, None)?;
         Ok(task.solve_resolvo().unwrap())
     };
     let graph = solve(Source::Server(&server.url))?;

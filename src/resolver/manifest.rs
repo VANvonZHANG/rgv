@@ -1,7 +1,7 @@
 use super::environment::{self, Triggers, locked};
 use super::registry::Registry;
 use super::versions::Release;
-use super::{LockKind, SolveGraph, SolveTask, Source};
+use super::{LockIntent, LockKind, SolveGraph, SolveTask, Source};
 use anyhow::{Context, Result, ensure};
 use publish::Inputs;
 use serde::Deserialize;
@@ -11,14 +11,8 @@ use uuid::Uuid;
 
 mod publish;
 mod render;
+#[cfg(test)]
 mod tests;
-
-#[derive(Clone, Copy)]
-enum LockIntent<'a> {
-    Refresh,
-    Upgrade(&'a str),
-    UpgradeAll,
-}
 
 struct Candidate {
     inputs: Inputs,
@@ -116,10 +110,32 @@ fn package_metadata(
     Ok(entries)
 }
 
+pub(super) fn write(
+    dir: &Path,
+    version: &Release,
+    open_registry: impl FnOnce() -> Result<Registry>,
+    intent: LockIntent<'_>,
+    source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
+    checkpoint: impl Fn(&str) -> Result<()>,
+) -> Result<()> {
+    use std::io::{self, Write};
+    if let Some(candidate) = generate(dir, version, open_registry, intent, source)? {
+        let changes = candidate.publish(dir, version, checkpoint)?;
+        io::stdout().lock().write_all(&changes)?;
+    } else {
+        match intent {
+            LockIntent::Refresh => println!("Manifest is current"),
+            LockIntent::Upgrade(name) => println!("{name} is already up to date"),
+            LockIntent::UpgradeAll => println!("All packages are already up to date"),
+        }
+    }
+    Ok(())
+}
+
 fn generate(
     dir: &Path,
     version: &Release,
-    mut registry: Registry,
+    open_registry: impl FnOnce() -> Result<Registry>,
     intent: LockIntent<'_>,
     source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
 ) -> Result<Option<Candidate>> {
@@ -128,7 +144,14 @@ fn generate(
         "Manifest 2.1 generation requires Julia 1.13"
     );
     let inputs = Inputs::read(dir, version)?;
+    if !matches!(intent, LockIntent::Refresh) {
+        ensure!(
+            inputs.original_bytes().is_some(),
+            "updating requires a current Manifest, run `rgv lock` first"
+        );
+    }
     let hash = locked::hash_for(dir)?;
+    let mut registry = open_registry()?;
     let current = match inputs.original_bytes() {
         Some(bytes) => locked::is_current(dir, version, &mut registry, bytes, &hash)?,
         None => false,
@@ -151,19 +174,13 @@ fn generate(
             None
         }
     };
-    ensure!(
-        std::env::var_os("RGV_TEST_REUSE_ONLY").is_none(),
-        "unexpected solve"
-    );
-    let mut task = environment::load(dir, version, registry, None, update)?;
+    let mut task = environment::load(dir, version, registry, update)?;
     let Some(graph) = solve(&mut task, intent)? else {
         inputs.recheck(dir, version)?;
         return Ok(None);
     };
     let mut changes = Vec::new();
-    if !matches!(intent, LockIntent::Refresh) {
-        task.write_changes(&graph, &mut changes)?;
-    }
+    task.write_report(&graph, &mut changes, false)?;
     let registry = task.registry.borrow();
     let mut entries = package_metadata(&graph, &registry, source)?;
     for prior in &task.locked {

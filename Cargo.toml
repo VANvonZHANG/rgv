@@ -1,7 +1,7 @@
 [package]
 name = "rgv"
 version = "0.1.0"
-description = "A uv-inspired CLI for previewing Julia dependency changes and restoring projects from their native Manifests."
+description = "A uv-inspired CLI for resolving, locking and restoring Julia projects."
 readme = "README.md"
 license = "MIT"
 repository = "https://github.com/VANvonZHANG/rgv"
@@ -16,7 +16,6 @@ filetime = "0.2"
 flate2 = "1.1.11"
 gix-hash = { version = "0.25", features = ["sha1"] }
 gix-object = { version = "=0.60.0", features = ["sha1"] }
-pubgrub = "0.4"
 rattler = "=0.55.6"
 rattler_build_source_cache = { version = "=0.1.18", default-features = false, features = ["rustls"] }
 rattler_conda_types = "0.58.2"
@@ -28,7 +27,8 @@ rattler_virtual_packages = "8.1.6"
 regex = "1.13.2"
 reqwest = { version = "0.13", default-features = false }
 reqwest-middleware = { package = "astral-reqwest-middleware", version = "0.5" }
-rusqlite = { version = "0.43", features = ["bundled"] }
+resolvo = "=0.12.2"
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sha1 = "0.10"
@@ -37,10 +37,4 @@ tar = "0.4.46"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 toml = "0.9"
-ureq = "3.6"
 uuid = { version = "1.29.3", features = ["serde"] }
-zstd = "0.14.5"
-
-[dev-dependencies]
-resolvo = "=0.12.2"
-rustix = { version = "1", features = ["fs"] }
