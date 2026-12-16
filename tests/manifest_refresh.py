@@ -136,9 +136,12 @@ def check_upgrade(root, julia, binary, artifacts, registry, prior, url, requests
     lock.write_bytes(b"# local notes\n" + actual.replace(b" = ", b"  =  "))
     unchanged("Other is already up to date", fails=False, RGV_TEST_UPGRADE="Other")
     print(f"upgrade Other matched Pkg, {len(actual)} bytes", flush=True)
+    return current
 
 
 def check_refresh(root, julia, binary, artifacts):
+    from manifest_targeted import check_targeted
+
     mirror, registry = fixtures(root)
     reference, native = root / "pkg", root / "native"
     reference.mkdir()
@@ -171,7 +174,8 @@ def check_refresh(root, julia, binary, artifacts):
         pinned = tomllib.loads(prior.decode())["deps"]["Pinned"][0]
         assert pinned["pinned"] and pinned["version"] == "1.0.0+1"
         lock.write_bytes(prior)
-        check_upgrade(root / "upgrade", julia, binary, artifacts, registry, prior, url, requests)
+        current = check_upgrade(root / "upgrade", julia, binary, artifacts, registry, prior, url, requests)
+        check_targeted(root / "targeted", julia, binary, artifacts, registry, current, url, requests)
 
         for name, edit, operation in [
             ("widen", project(), RESOLVE),

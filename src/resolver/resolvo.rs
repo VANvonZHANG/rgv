@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt::{self, Display};
 use std::io;
 
@@ -9,10 +9,11 @@ use ::resolvo::{
     Candidates, Condition, ConditionId, Dependencies, DependencyProvider, Interner,
     KnownDependencies, NameId, Problem, SolvableId, Solver, SolverCache, StringId,
     UnsolvableOrCancelled, VersionSetId, VersionSetUnionId,
+    conflict::{Conflict, ConflictCause, ConflictEdge},
     utils::{Pool, VersionSet},
 };
 
-use super::{LockKind, Requirements, SolveGraph, SolveTask, Version};
+use super::{Edge, LockKind, LockedVersion, Requirements, SolveGraph, SolveTask, Version};
 
 #[derive(Debug)]
 pub(super) enum SolveError {
@@ -44,21 +45,44 @@ struct Domain {
     candidates: Candidates,
 }
 
-enum Attempt {
+#[derive(Clone, Copy)]
+enum Attempt<'a> {
     Preserve,
     Favor,
+    Upgrade {
+        ordinal: usize,
+        unlocked: &'a HashSet<&'a str>,
+    },
+}
+
+impl Attempt<'_> {
+    fn favors(&self, uuid: &str) -> bool {
+        match self {
+            Self::Preserve => false,
+            Self::Favor => true,
+            Self::Upgrade { unlocked, .. } => unlocked.contains(uuid),
+        }
+    }
+}
+
+enum Resolution<'a> {
+    Solved(SolveGraph),
+    Conflict {
+        message: String,
+        blocker: Option<&'a LockedVersion>,
+    },
 }
 
 struct JuliaProvider<'a> {
     task: &'a SolveTask,
-    attempt: Attempt,
+    attempt: Attempt<'a>,
     pool: Pool<Allowed>,
     domains: RefCell<HashMap<NameId, Domain>>,
     failure: RefCell<Option<io::Error>>,
 }
 
 impl<'a> JuliaProvider<'a> {
-    fn new(task: &'a SolveTask, attempt: Attempt) -> Self {
+    fn new(task: &'a SolveTask, attempt: Attempt<'a>) -> Self {
         Self {
             task,
             attempt,
@@ -93,6 +117,13 @@ impl<'a> JuliaProvider<'a> {
                     candidates,
                     ..Default::default()
                 };
+                if let Attempt::Upgrade { ordinal, .. } = self.attempt
+                    && self.task.update.as_ref() == Some(uuid)
+                {
+                    candidates
+                        .candidates
+                        .retain(|&id| self.ordinal(id) == ordinal);
+                }
                 let mut display = edge.package.name.clone();
                 if let Some(lock) = self.task.preferred_lock(&edge.package) {
                     let version = &lock.version;
@@ -121,12 +152,12 @@ impl<'a> JuliaProvider<'a> {
                             candidates.candidates.clear();
                         }
                         candidates.locked = pinned;
+                    } else if self.attempt.favors(uuid) {
+                        candidates.favored = prior;
+                    } else if prior.is_none() && matches!(self.attempt, Attempt::Preserve) {
+                        candidates.candidates.clear();
                     } else {
-                        match self.attempt {
-                            Attempt::Preserve if prior.is_none() => candidates.candidates.clear(),
-                            Attempt::Preserve => candidates.locked = prior,
-                            Attempt::Favor => candidates.favored = prior,
-                        }
+                        candidates.locked = prior;
                     }
                 }
                 entry.insert(Domain {
@@ -149,14 +180,16 @@ impl<'a> JuliaProvider<'a> {
     }
 
     fn dependencies(&self, id: SolvableId) -> io::Result<KnownDependencies> {
-        let candidate = self.pool.resolve_solvable(id);
-        let uuid = self.pool.resolve_package_name(candidate.name);
         let input = self
             .task
             .registry
             .borrow_mut()
-            .dependencies(uuid, candidate.record.ordinal)?;
+            .dependencies(self.uuid(id), self.ordinal(id))?;
         self.requirements(&input)
+    }
+
+    fn uuid(&self, id: SolvableId) -> &str {
+        self.pool.resolve_package_name(self.solvable_name(id))
     }
 
     fn ordinal(&self, id: SolvableId) -> usize {
@@ -263,20 +296,111 @@ impl DependencyProvider for JuliaProvider<'_> {
 
 impl SolveTask {
     pub(super) fn solve_resolvo(&self) -> Result<SolveGraph, SolveError> {
+        if let Some(uuid) = &self.update
+            && let Some(prior) = self
+                .locked
+                .iter()
+                .find(|lock| lock.package.uuid == *uuid && lock.kind == LockKind::Ordinary)
+            && let Some(target) = self
+                .dependencies
+                .edges
+                .iter()
+                .find(|edge| edge.package.uuid == *uuid)
+        {
+            return self.upgrade(target, prior);
+        }
+        self.preserve_or_favor()
+    }
+
+    fn preserve_or_favor(&self) -> Result<SolveGraph, SolveError> {
         if self
             .locked
             .iter()
             .any(|lock| lock.kind == LockKind::Ordinary)
+            && let Resolution::Solved(graph) = self.resolvo_attempt(Attempt::Preserve)?
         {
-            match self.resolvo_attempt(Attempt::Preserve) {
-                Err(SolveError::Conflict(_)) => {}
-                result => return result,
-            }
+            return Ok(graph);
         }
-        self.resolvo_attempt(Attempt::Favor)
+        match self.resolvo_attempt(Attempt::Favor)? {
+            Resolution::Solved(graph) => Ok(graph),
+            Resolution::Conflict { message, .. } => Err(SolveError::Conflict(format!(
+                "no compatible dependency resolution for Julia {}\n{message}",
+                self.julia
+            ))),
+        }
     }
 
-    fn resolvo_attempt(&self, attempt: Attempt) -> Result<SolveGraph, SolveError> {
+    fn upgrade(&self, target: &Edge, prior: &LockedVersion) -> Result<SolveGraph, SolveError> {
+        let uuid = &target.package.uuid;
+        let versions = self
+            .registry
+            .borrow_mut()
+            .versions(uuid)
+            .map_err(SolveError::Metadata)?
+            .versions;
+        let mut blocked = None;
+        for ordinal in target.ranges.iter().flat_map(|&[lo, hi]| lo..=hi).rev() {
+            let version = &versions[ordinal - 1];
+            if version == &prior.version {
+                break;
+            }
+            let mut unlocked = HashSet::new();
+            loop {
+                let attempt = Attempt::Upgrade {
+                    ordinal,
+                    unlocked: &unlocked,
+                };
+                match self.resolvo_attempt(attempt)? {
+                    Resolution::Solved(graph) => return Ok(graph),
+                    Resolution::Conflict {
+                        blocker: Some(lock),
+                        ..
+                    } if lock.kind == LockKind::Ordinary => {
+                        unlocked.insert(lock.package.uuid.as_str());
+                    }
+                    Resolution::Conflict { message, blocker } => {
+                        if blocker.is_some() && blocked.is_none() {
+                            blocked = Some(format!(
+                                "a pin blocks upgrading {} [{uuid}] to {version}\n{message}",
+                                target.package
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let graph = self.preserve_or_favor()?;
+        match blocked {
+            Some(reason) => Err(SolveError::Conflict(reason)),
+            None => Ok(graph),
+        }
+    }
+
+    fn blocking_lock(
+        &self,
+        conflict: &Conflict,
+        solver: &Solver<JuliaProvider<'_>>,
+    ) -> Option<&LockedVersion> {
+        let provider = solver.provider();
+        let graph = conflict.graph(solver);
+        let locked: HashSet<_> = graph
+            .graph
+            .edge_weights()
+            .filter_map(|edge| {
+                let ConflictEdge::Conflict(ConflictCause::Locked(id)) = edge else {
+                    return None;
+                };
+                Some(provider.uuid(*id))
+            })
+            .collect();
+        self.locked
+            .iter()
+            .filter(|lock| locked.contains(lock.package.uuid.as_str()))
+            .min_by_key(|lock| lock.kind != LockKind::Ordinary)
+    }
+
+    fn resolvo_attempt(&self, attempt: Attempt<'_>) -> Result<Resolution<'_>, SolveError> {
         let provider = JuliaProvider::new(self, attempt);
         let roots = provider
             .requirements(&self.dependencies)
@@ -293,11 +417,14 @@ impl SolveTask {
         let ids = match result {
             Ok(ids) => ids,
             Err(UnsolvableOrCancelled::Unsolvable(conflict)) => {
-                return Err(SolveError::Conflict(format!(
-                    "no compatible dependency resolution for Julia {}\n{}",
-                    self.julia,
-                    conflict.display_user_friendly(&solver)
-                )));
+                let blocker = match attempt {
+                    Attempt::Upgrade { .. } => self.blocking_lock(&conflict, &solver),
+                    _ => None,
+                };
+                return Ok(Resolution::Conflict {
+                    message: conflict.display_user_friendly(&solver).to_string(),
+                    blocker,
+                });
             }
             Err(UnsolvableOrCancelled::Cancelled(_)) => {
                 unreachable!("only metadata failures cancel")
@@ -305,14 +432,11 @@ impl SolveTask {
         };
         let selected = ids
             .into_iter()
-            .map(|id| {
-                let uuid = provider
-                    .pool
-                    .resolve_package_name(provider.solvable_name(id));
-                (uuid.clone(), provider.ordinal(id))
-            })
+            .map(|id| (provider.uuid(id).to_owned(), provider.ordinal(id)))
             .collect();
-        self.graph(selected).map_err(SolveError::Metadata)
+        self.graph(selected)
+            .map(Resolution::Solved)
+            .map_err(SolveError::Metadata)
     }
 }
 
