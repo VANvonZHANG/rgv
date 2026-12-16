@@ -1,7 +1,7 @@
 use super::environment::{self, Triggers, locked};
 use super::registry::Registry;
 use super::versions::Release;
-use super::{LockKind, SolveGraph, Source};
+use super::{LockKind, SolveGraph, SolveTask, Source};
 use anyhow::{Context, Result, ensure};
 use publish::Inputs;
 use serde::Deserialize;
@@ -17,6 +17,7 @@ mod tests;
 enum LockIntent<'a> {
     Refresh,
     Upgrade(&'a str),
+    UpgradeAll,
 }
 
 struct Candidate {
@@ -142,39 +143,25 @@ fn generate(
             ensure!(current, "upgrading {name} requires a current Manifest");
             Some(name)
         }
+        LockIntent::UpgradeAll => {
+            ensure!(
+                current,
+                "upgrading all packages requires a current Manifest"
+            );
+            None
+        }
     };
     ensure!(
         std::env::var_os("RGV_TEST_REUSE_ONLY").is_none(),
         "unexpected solve"
     );
-    let task = environment::load(dir, version, registry, None, update)?;
-    let target = if let Some(uuid) = &task.update {
-        let prior = task
-            .locked
-            .iter()
-            .find(|lock| &lock.package.uuid == uuid)
-            .with_context(|| format!("{uuid} is not a registered Manifest dependency"))?;
-        ensure!(
-            prior.kind == LockKind::Ordinary,
-            "{} is pinned to {}",
-            prior.package,
-            prior.version
-        );
-        Some(prior)
-    } else {
-        None
+    let mut task = environment::load(dir, version, registry, None, update)?;
+    let Some(graph) = solve(&mut task, intent)? else {
+        inputs.recheck(dir, version)?;
+        return Ok(None);
     };
-    let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
     let mut changes = Vec::new();
-    if let Some(prior) = target {
-        let selected = graph
-            .packages
-            .get(&prior.package.uuid)
-            .context("missing upgrade target")?;
-        if selected.version == prior.version {
-            inputs.recheck(dir, version)?;
-            return Ok(None);
-        }
+    if !matches!(intent, LockIntent::Refresh) {
         task.write_changes(&graph, &mut changes)?;
     }
     let registry = task.registry.borrow();
@@ -194,4 +181,57 @@ fn generate(
         bytes,
         changes,
     }))
+}
+
+fn solve(task: &mut SolveTask, intent: LockIntent<'_>) -> Result<Option<SolveGraph>> {
+    if matches!(intent, LockIntent::UpgradeAll) {
+        let ordinary: Vec<_> = task
+            .locked
+            .extract_if(.., |lock| lock.kind == LockKind::Ordinary)
+            .collect();
+        let result = task.solve_resolvo();
+        task.locked.extend(ordinary);
+        let graph = result.map_err(anyhow::Error::msg)?;
+
+        let registered = graph
+            .packages
+            .values()
+            .filter(|p| p.source != Source::Stdlib);
+        let unchanged = registered.count() == task.locked.len()
+            && task.locked.iter().all(|prior| {
+                graph
+                    .packages
+                    .get(&prior.package.uuid)
+                    .is_some_and(|selected| selected.version == prior.version)
+            });
+        return Ok((!unchanged).then_some(graph));
+    }
+
+    let target = if let Some(uuid) = &task.update {
+        let prior = task
+            .locked
+            .iter()
+            .find(|lock| &lock.package.uuid == uuid)
+            .with_context(|| format!("{uuid} is not a registered Manifest dependency"))?;
+        ensure!(
+            prior.kind == LockKind::Ordinary,
+            "{} is pinned to {}",
+            prior.package,
+            prior.version
+        );
+        Some(prior)
+    } else {
+        None
+    };
+    let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
+    if let Some(prior) = target {
+        let selected = graph
+            .packages
+            .get(&prior.package.uuid)
+            .context("missing upgrade target")?;
+        if selected.version == prior.version {
+            return Ok(None);
+        }
+    }
+    Ok(Some(graph))
 }
