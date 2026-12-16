@@ -25,14 +25,21 @@ fn generate() -> Result<()> {
     let sources =
         crate::resolver::install::package_sources(&cache, env::var("JULIA_PKG_SERVER")?.parse()?);
     let upgrade = env::var("RGV_TEST_UPGRADE").ok();
-    let intent = upgrade
-        .as_deref()
-        .map_or(LockIntent::Refresh, LockIntent::Upgrade);
+    let intent = match (upgrade.as_deref(), env::var_os("RGV_TEST_UPGRADE_ALL")) {
+        (None, None) => LockIntent::Refresh,
+        (Some(name), None) => LockIntent::Upgrade(name),
+        (None, Some(_)) => LockIntent::UpgradeAll,
+        (Some(_), Some(_)) => anyhow::bail!("choose either a named or a full upgrade"),
+    };
     if let Some(candidate) = super::generate(&dir, &runtime.version, registry, intent, sources)? {
         let changes = candidate.publish(&dir, &runtime.version, checkpoint)?;
         io::stdout().write_all(&changes)?;
-    } else if let LockIntent::Upgrade(name) = intent {
-        println!("{name} is already up to date");
+    } else {
+        match intent {
+            LockIntent::Refresh => {}
+            LockIntent::Upgrade(name) => println!("{name} is already up to date"),
+            LockIntent::UpgradeAll => println!("All packages are already up to date"),
+        }
     }
     Ok(())
 }

@@ -138,6 +138,7 @@ def general(root, mirror):
 
 
 def main():
+    from manifest_full import check_full
     from manifest_publish import check_publish
     from manifest_refresh import check_refresh
 
@@ -167,6 +168,7 @@ def main():
                    "using JLLWrappers\n" + ZSTD, artifacts)
         check_extensions(root, julia, binary, artifacts)
         check_refresh(root / "refresh", julia, binary, artifacts)
+        check_full(root / "full", julia, binary, artifacts)
         check_publish(root / "publish", julia, binary, artifacts)
         twins = root / "twins"
         twins.mkdir()
