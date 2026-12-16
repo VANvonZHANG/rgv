@@ -1,6 +1,6 @@
 # Native package management in RGV for Julia
 
-This is the design for the Rust implementation. The [prototype architecture](architecture.md) describes the commands that work today. An installation has three independent inputs: the Julia project and its selected Manifest, the Julia executable and target platform, and an ordered list of depots. Resolve those inputs once and pass the same values to installation, precompilation and execution. This matters in a Pixi workspace where the Julia project can be in a subdirectory and the prefix can live outside the checkout.
+This is the design for the Rust implementation. The [current architecture](architecture.md) describes the commands that work today. An installation has three independent inputs: the Julia project and its selected Manifest, the Julia executable and target platform, and an ordered list of depots. Resolve those inputs once and pass the same values to installation, precompilation and execution. This matters in a Pixi workspace where the Julia project can be in a subdirectory and the prefix can live outside the checkout.
 
 ## Commands and locks
 

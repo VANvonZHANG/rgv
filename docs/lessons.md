@@ -1,6 +1,6 @@
 # Development lessons
 
-These measurements were made with the original `jv` binary. The current command is `rgv`.
+These measurements were made with the original `jv` binary. These historical examples use the retired PubGrub provider and registry caches. See the [current command guide](../README.md#review-a-dependency-change) for resolvo and the native writer.
 
 ## Compare inputs and outputs before interpreting timings
 
