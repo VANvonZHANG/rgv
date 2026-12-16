@@ -24,11 +24,10 @@ def deps(names):
     return "".join(f'{name} = "{IDS[name]}"\n' for name in names)
 
 
-def fixtures(root):
+def fixtures(root, rid=UUID(int=880)):
     mirror = root / "mirror"
     registry = root / "fixture/registries/Refresh"
     registry.mkdir(parents=True)
-    rid = UUID(int=880)
     index = f'name = "Refresh"\nuuid = "{rid}"\n[packages]\n'
     for name, uuid in IDS.items():
         index += f'{uuid} = {{name = "{name}", path = "{name}"}}\n'
