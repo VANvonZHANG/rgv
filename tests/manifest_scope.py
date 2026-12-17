@@ -108,3 +108,11 @@ def check_scope(root, julia, binary, other):
             @assert Anchor.{other} === Reader.Fork.{other}
             @assert pkgversion(Anchor.{other}) == pkgversion(Anchor.{other}.Shared) == v"2"
         """)
+
+        direct = root / "direct"
+        direct.mkdir()
+        (direct / "Project.toml").write_text(project + f'{other} = "{ids[other]}"\n')
+        generate(binary, direct, initial, env)
+        result = run_writer(binary, direct, registry, env, "update", "Reader")
+        assert result.returncode == 0, result.stdout
+        assert selections(direct) == {**expected, ids[other]: "1.0.0", ids["Fork"]: "1.0.0"}

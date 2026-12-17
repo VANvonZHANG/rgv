@@ -153,22 +153,23 @@ fn generate(
     let hash = locked::hash_for(dir)?;
     let mut registry = open_registry()?;
     let current = match inputs.original_bytes() {
-        Some(bytes) => locked::is_current(dir, version, &mut registry, bytes, &hash)?,
-        None => false,
+        Some(bytes) => locked::current_manifest(dir, version, &mut registry, bytes, &hash)?,
+        None => None,
     };
     let update = match intent {
-        LockIntent::Refresh if current => {
+        LockIntent::Refresh if current.is_some() => {
             inputs.recheck(dir, version)?;
             return Ok(None);
         }
         LockIntent::Refresh => None,
-        LockIntent::Upgrade(name) => {
-            ensure!(current, "upgrading {name} requires a current Manifest");
-            Some(name)
-        }
+        LockIntent::Upgrade(name) => Some(
+            current
+                .with_context(|| format!("upgrading {name} requires a current Manifest"))?
+                .upgrade(name)?,
+        ),
         LockIntent::UpgradeAll => {
             ensure!(
-                current,
+                current.is_some(),
                 "upgrading all packages requires a current Manifest"
             );
             None
@@ -224,11 +225,10 @@ fn solve(task: &mut SolveTask, intent: LockIntent<'_>) -> Result<Option<SolveGra
         return Ok((!unchanged).then_some(graph));
     }
 
-    let target = if let Some(uuid) = &task.update {
+    let target = if let Some(update) = &task.update {
+        let uuid = &update.target;
         let prior = task
-            .locked
-            .iter()
-            .find(|lock| &lock.package.uuid == uuid)
+            .locked_version(uuid)
             .with_context(|| format!("{uuid} is not a registered Manifest dependency"))?;
         ensure!(
             prior.kind == LockKind::Ordinary,

@@ -71,7 +71,7 @@ Store raw General or private registry snapshots by registry UUID and tree. Suppl
 
 ### C. Update selected packages and retire the prototype solver
 
-Use B's provider and writer to implement `rgv update CoreLib` and `rgv update`. A named update prefers a newer allowed version of that package and permits necessary transitive changes. An unnamed update considers all updatable packages. Writes refresh the Manifest and applicable lock bindings. Review the diff before installing. Reuse the [policy cases](tests/resolve.py) and [public workflow checks](tests/workflow.py).
+Use B's provider and writer to implement `rgv update CoreLib` and `rgv update`. A named update can upgrade the target and its indirect dependencies, including shared ones. It preserves other direct dependencies and pins. An unnamed update considers all updatable packages. Writes refresh the Manifest and applicable lock bindings. Review the diff before installing. Reuse the [policy cases](tests/resolve.py) and [public workflow checks](tests/workflow.py).
 
 **Done when** a fixture with a target, coupled dependency, unrelated package and pin shows the expected differences between a directed and full update. An unsatisfiable update leaves the old lock usable. Cut over production commands and remove the PubGrub provider, dedicated SQLite archive cache, per-file GitHub cache and their exclusive dependencies in the **same change**. Update Cargo.lock and the old cache-format tests. Give users of preview flags explicit migration diagnostics, especially for `resolve --update` and the side-effecting `--fetch`. Exercise success, conflict, offline miss and retry from fresh caches. No run recreates the old cache formats.
 

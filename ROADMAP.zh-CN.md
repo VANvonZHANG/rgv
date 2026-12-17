@@ -80,7 +80,7 @@ sha256sum -c "$work/inputs.sha256"
 
 复用 B 的求解器和 Manifest 写入接口。
 
-`update CoreLib` 放开指定包与必须调整的依赖，`update` 放开全部可升级包。遵守 compat、pin、来源约束。写 Manifest 和适用的附加锁绑定，用户审查差异后再同步。
+`update CoreLib` 允许升级指定包及其间接依赖，包括共享的间接依赖。其他直接依赖和固定版本保持不变。`update` 放开全部可升级包。遵守 compat、pin、来源约束。写 Manifest 和适用的附加锁绑定，用户审查差异后再同步。
 
 **实现与复用。** 与 B 共用 resolvo、差异展示和原子写锁路径。迁移[保留策略用例](tests/resolve.py)和[公开命令回归](tests/workflow.py)。B、C 可先在测试入口并行对照，待保留原锁和主动升级两种策略齐备，一次切换生产 CLI。
 

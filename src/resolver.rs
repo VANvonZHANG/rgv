@@ -1,6 +1,6 @@
 use anyhow::{Context, ensure};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::fmt;
@@ -140,11 +140,16 @@ struct LockedVersion {
     version: String,
 }
 
+struct NamedUpgrade {
+    target: String,
+    indirect: BTreeSet<String>,
+}
+
 struct SolveTask {
     project: String,
     julia: String,
     registry: RefCell<Registry>,
-    update: Option<String>,
+    update: Option<NamedUpgrade>,
     locked: Vec<LockedVersion>,
     dependencies: Requirements,
 }
@@ -182,11 +187,8 @@ struct SolveGraph {
 }
 
 impl SolveTask {
-    fn preferred_lock(&self, package: &Package) -> Option<&LockedVersion> {
-        self.locked.iter().find(|entry| {
-            entry.package.uuid == package.uuid
-                && (entry.kind != LockKind::Ordinary || self.update.as_ref() != Some(&package.uuid))
-        })
+    fn locked_version(&self, uuid: &str) -> Option<&LockedVersion> {
+        self.locked.iter().find(|lock| lock.package.uuid == uuid)
     }
 
     fn graph(&self, selected: BTreeMap<String, usize>) -> io::Result<SolveGraph> {

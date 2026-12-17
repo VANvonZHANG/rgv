@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, hash_map::Entry};
 use std::fmt::{self, Display};
 use std::io;
 
@@ -9,11 +9,13 @@ use ::resolvo::{
     Candidates, Condition, ConditionId, Dependencies, DependencyProvider, Interner,
     KnownDependencies, NameId, Problem, SolvableId, Solver, SolverCache, StringId,
     UnsolvableOrCancelled, VersionSetId, VersionSetUnionId,
-    conflict::{Conflict, ConflictCause, ConflictEdge},
+    conflict::{ConflictCause, ConflictEdge},
     utils::{Pool, VersionSet},
 };
 
-use super::{Edge, LockKind, LockedVersion, Requirements, SolveGraph, SolveTask, Version};
+use super::{
+    Edge, LockKind, LockedVersion, NamedUpgrade, Requirements, SolveGraph, SolveTask, Version,
+};
 
 #[derive(Debug)]
 pub(super) enum SolveError {
@@ -51,26 +53,24 @@ enum Attempt<'a> {
     Favor,
     Upgrade {
         ordinal: usize,
-        unlocked: &'a HashSet<&'a str>,
+        scope: &'a NamedUpgrade,
     },
 }
 
 impl Attempt<'_> {
-    fn favors(&self, uuid: &str) -> bool {
+    fn uses_lock(self, lock: &LockedVersion) -> bool {
         match self {
-            Self::Preserve => false,
-            Self::Favor => true,
-            Self::Upgrade { unlocked, .. } => unlocked.contains(uuid),
+            Self::Upgrade { scope, .. } if lock.kind == LockKind::Ordinary => {
+                !scope.indirect.contains(&lock.package.uuid)
+            }
+            _ => true,
         }
     }
 }
 
-enum Resolution<'a> {
+enum Resolution {
     Solved(SolveGraph),
-    Conflict {
-        message: String,
-        blocker: Option<&'a LockedVersion>,
-    },
+    Conflict { message: String, pin_blocked: bool },
 }
 
 struct JuliaProvider<'a> {
@@ -116,15 +116,16 @@ impl<'a> JuliaProvider<'a> {
                     candidates,
                     ..Default::default()
                 };
-                if let Attempt::Upgrade { ordinal, .. } = self.attempt
-                    && self.task.update.as_ref() == Some(uuid)
+                let mut display = edge.package.name.clone();
+                if let Attempt::Upgrade { ordinal, scope } = self.attempt
+                    && scope.target == *uuid
                 {
                     candidates
                         .candidates
                         .retain(|&id| self.ordinal(id) == ordinal);
-                }
-                let mut display = edge.package.name.clone();
-                if let Some(lock) = self.task.preferred_lock(&edge.package) {
+                } else if let Some(lock) = self.task.locked_version(uuid)
+                    && self.attempt.uses_lock(lock)
+                {
                     let version = &lock.version;
                     let prior = candidates
                         .candidates
@@ -151,9 +152,9 @@ impl<'a> JuliaProvider<'a> {
                             candidates.candidates.clear();
                         }
                         candidates.locked = pinned;
-                    } else if self.attempt.favors(uuid) {
+                    } else if matches!(self.attempt, Attempt::Favor) {
                         candidates.favored = prior;
-                    } else if prior.is_none() && matches!(self.attempt, Attempt::Preserve) {
+                    } else if prior.is_none() {
                         candidates.candidates.clear();
                     } else {
                         candidates.locked = prior;
@@ -295,18 +296,16 @@ impl DependencyProvider for JuliaProvider<'_> {
 
 impl SolveTask {
     pub(super) fn solve_resolvo(&self) -> Result<SolveGraph, SolveError> {
-        if let Some(uuid) = &self.update
-            && let Some(prior) = self
-                .locked
-                .iter()
-                .find(|lock| lock.package.uuid == *uuid && lock.kind == LockKind::Ordinary)
+        if let Some(scope) = &self.update
+            && let Some(prior) = self.locked_version(&scope.target)
+            && prior.kind == LockKind::Ordinary
             && let Some(target) = self
                 .dependencies
                 .edges
                 .iter()
-                .find(|edge| edge.package.uuid == *uuid)
+                .find(|edge| edge.package.uuid == scope.target)
         {
-            return self.upgrade(target, prior);
+            return self.upgrade(scope, target, prior);
         }
         self.preserve_or_favor()
     }
@@ -329,7 +328,12 @@ impl SolveTask {
         }
     }
 
-    fn upgrade(&self, target: &Edge, prior: &LockedVersion) -> Result<SolveGraph, SolveError> {
+    fn upgrade(
+        &self,
+        scope: &NamedUpgrade,
+        target: &Edge,
+        prior: &LockedVersion,
+    ) -> Result<SolveGraph, SolveError> {
         let uuid = &target.package.uuid;
         let versions = self
             .registry
@@ -342,28 +346,17 @@ impl SolveTask {
             if version == &prior.version {
                 break;
             }
-            let mut unlocked = HashSet::new();
-            loop {
-                let attempt = Attempt::Upgrade {
-                    ordinal,
-                    unlocked: &unlocked,
-                };
-                match self.resolvo_attempt(attempt)? {
-                    Resolution::Solved(graph) => return Ok(graph),
-                    Resolution::Conflict {
-                        blocker: Some(lock),
-                        ..
-                    } if lock.kind == LockKind::Ordinary => {
-                        unlocked.insert(lock.package.uuid.as_str());
-                    }
-                    Resolution::Conflict { message, blocker } => {
-                        if blocker.is_some() && blocked.is_none() {
-                            blocked = Some(format!(
-                                "a pin blocks upgrading {} [{uuid}] to {version}\n{message}",
-                                target.package
-                            ));
-                        }
-                        break;
+            match self.resolvo_attempt(Attempt::Upgrade { ordinal, scope })? {
+                Resolution::Solved(graph) => return Ok(graph),
+                Resolution::Conflict {
+                    message,
+                    pin_blocked,
+                } => {
+                    if pin_blocked && blocked.is_none() {
+                        blocked = Some(format!(
+                            "a pin blocks upgrading {} [{uuid}] to {version}\n{message}",
+                            target.package
+                        ));
                     }
                 }
             }
@@ -375,30 +368,7 @@ impl SolveTask {
         }
     }
 
-    fn blocking_lock(
-        &self,
-        conflict: &Conflict,
-        solver: &Solver<JuliaProvider<'_>>,
-    ) -> Option<&LockedVersion> {
-        let provider = solver.provider();
-        let graph = conflict.graph(solver);
-        let locked: HashSet<_> = graph
-            .graph
-            .edge_weights()
-            .filter_map(|edge| {
-                let ConflictEdge::Conflict(ConflictCause::Locked(id)) = edge else {
-                    return None;
-                };
-                Some(provider.uuid(*id))
-            })
-            .collect();
-        self.locked
-            .iter()
-            .filter(|lock| locked.contains(lock.package.uuid.as_str()))
-            .min_by_key(|lock| lock.kind != LockKind::Ordinary)
-    }
-
-    fn resolvo_attempt(&self, attempt: Attempt<'_>) -> Result<Resolution<'_>, SolveError> {
+    fn resolvo_attempt(&self, attempt: Attempt<'_>) -> Result<Resolution, SolveError> {
         let provider = JuliaProvider::new(self, attempt);
         let roots = provider
             .requirements(&self.dependencies)
@@ -415,13 +385,17 @@ impl SolveTask {
         let ids = match result {
             Ok(ids) => ids,
             Err(UnsolvableOrCancelled::Unsolvable(conflict)) => {
-                let blocker = match attempt {
-                    Attempt::Upgrade { .. } => self.blocking_lock(&conflict, &solver),
-                    _ => None,
-                };
+                let pin_blocked = matches!(attempt, Attempt::Upgrade { .. })
+                    && conflict.graph(&solver).graph.edge_weights().any(|edge| {
+                        let ConflictEdge::Conflict(ConflictCause::Locked(id)) = edge else {
+                            return false;
+                        };
+                        self.locked_version(provider.uuid(*id))
+                            .is_some_and(|lock| matches!(lock.kind, LockKind::Pinned { .. }))
+                    });
                 return Ok(Resolution::Conflict {
                     message: conflict.display_user_friendly(&solver).to_string(),
-                    blocker,
+                    pin_blocked,
                 });
             }
             Err(UnsolvableOrCancelled::Cancelled(_)) => {

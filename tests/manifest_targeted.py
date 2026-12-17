@@ -54,17 +54,16 @@ def check_targeted(root, julia, binary, artifacts, registry, current, url, reque
     depot = root / "writer-depot"
     env["JULIA_DEPOT_PATH"] = str(depot)
 
-    def upgrade(snapshot, core):
+    def upgrade(snapshot, **moved):
         result = run_writer(binary, native, snapshot, env, "update", "Reader")
         assert result.returncode == 0, result.stdout
         actual = lock.read_bytes()
         after = tomllib.loads(actual.decode())["deps"]
-        assert after == {**before, "Reader": after["Reader"], "CoreLib": after["CoreLib"]}
-        assert after["Reader"][0]["version"] == "2.0.0" and after["CoreLib"][0]["version"] == core
+        assert after == {**before, **{name: after[name] for name in moved}}
+        assert {name: after[name][0]["version"] for name in moved} == moved
         changes = [line for line in result.stdout.splitlines() if line.startswith(("~ ", "+ ", "- "))]
         assert changes == [
-            f'~ {name} [{IDS[name]}] 1.0.0 -> {after[name][0]["version"]}'
-            for name in ("CoreLib", "Reader")
+            f"~ {name} [{IDS[name]}] 1.0.0 -> {moved[name]}" for name in sorted(moved)
         ], result.stdout
         assert (native / "Project.toml").read_bytes() == config and not depot.exists()
         return actual
@@ -88,7 +87,7 @@ def check_targeted(root, julia, binary, artifacts, registry, current, url, reque
                   '@assert pkgversion(Other) == pkgversion(Reader.Shared) == v"1.0.0"\n'
                   '@assert pkgversion(Pinned) == v"1.0.0+1"')
 
-    actual = upgrade(registry, "2.0.0")
+    actual = upgrade(registry, Reader="2.0.0", CoreLib="2.0.0")
     julia_run(julia, reference, root / "pkg-depot", update("Reader"), url, registry)
     compare((reference / "Manifest.toml").read_bytes(), actual, artifacts / "targeted")
     load(2, "upgraded")
@@ -115,7 +114,7 @@ def check_targeted(root, julia, binary, artifacts, registry, current, url, reque
     unchanged(incompatible, "Reader is already up to date", fails=False)
 
     extra = extended_registry(root, registry)
-    extended = upgrade(extra, "2.1.0")
+    extended = upgrade(extra, Reader="2.0.0", CoreLib="2.2.0", Shared="2.0.0")
     assert "Writer" in tomllib.loads(extended.decode())["deps"]["CoreLib"][0]["weakdeps"]
     lock.write_bytes(current)
     (extra / "Writer/Versions.toml").write_text("invalid")
