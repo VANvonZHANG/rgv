@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 mod compat;
 mod refresh;
-pub(in crate::resolver) use refresh::is_current;
+pub(in crate::resolver) use refresh::current_manifest;
 mod workspace;
 use workspace::{Projects, Requirements};
 #[cfg(test)]

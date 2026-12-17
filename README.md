@@ -42,8 +42,10 @@ git -C "$project" diff -- Manifest.toml
 | --- | --- |
 | `resolve` | Print the changes needed for the current project or explain a conflict. Leave Project, Manifest and the depot untouched. |
 | `lock` | Create the selected Manifest or refresh it after a Project edit. Keep compatible selections. A current Manifest keeps its original bytes. |
-| `update StaticArrays` | Try newer compatible versions of this direct dependency. Allow other packages to move when required. |
+| `update StaticArrays` | Try newer compatible versions of StaticArrays and allow its indirect dependencies to change. |
 | `update` | Seek compatible upgrades across the dependency graph, including indirect dependencies. |
+
+For a named update, RGV follows required dependencies from the named package in the current Manifest. It can upgrade an indirect dependency even if another package also uses it. RGV keeps other direct dependencies and packages outside that set at their locked versions. Weak dependencies alone do not expand the set. This follows Julia Pkg's `PRESERVE_DIRECT` policy for the update scope.
 
 Both forms of `update` require a current Manifest. Run `lock` first if the project changed. Updates respect registered pins, including the build number and source tree. These commands can populate the RGV cache. Only the final `sync --locked` in the example installs packages.
 

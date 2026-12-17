@@ -1,7 +1,7 @@
 use super::compat::project_ranges;
 use super::registry::{Builtin, JULIA, Registry, Requirement};
 use super::versions::Release;
-use super::{LockKind, LockedVersion, Package, SolveTask};
+use super::{LockKind, LockedVersion, NamedUpgrade, Package, SolveTask};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -414,7 +414,7 @@ pub(super) fn load(
     dir: &Path,
     version: &Release,
     mut registry: Registry,
-    update: Option<&str>,
+    update: Option<NamedUpgrade>,
 ) -> io::Result<SolveTask> {
     let p = read_project(dir, version)?;
     let mut specs = HashMap::new();
@@ -436,14 +436,6 @@ pub(super) fn load(
             });
         }
     }
-    let update = update
-        .map(|name| {
-            p.deps
-                .get(name)
-                .map(ToString::to_string)
-                .ok_or_else(|| io::Error::other(format!("{name} is not a direct dependency")))
-        })
-        .transpose()?;
     let destination = manifest_destination(dir, version, p.manifest.as_deref());
     let locked = manifest(&destination, registry.builtins())?;
     Ok(SolveTask {

@@ -8,7 +8,7 @@ This is the design for the Rust implementation. The [current architecture](archi
 | --- | --- | --- |
 | `resolve` | Read Project, the applicable Manifest and candidate metadata. | Print proposed changes or a conflict. No project, lock or installation writes. |
 | `lock` | Reuse compatible locked versions. Write the selected native Manifest if needed and refresh any required additional bindings. | A pure Julia project can commit this Manifest. An already current lock keeps its bytes. |
-| `update [name]` | Prefer newer compatible versions within pin and source constraints. With a name, unlock that package and only the dependencies that must move. | Write the lock for review. Installation is a separate operation. |
+| `update [name]` | Prefer newer compatible versions within pin and source constraints. For a named update, follow required edges by UUID in the current Manifest. Allow the target and its indirect dependencies to move. Keep all other direct dependencies and pins fixed. | Write the lock for review. Installation is a separate operation. |
 | `instantiate`, `sync` | Share one restore implementation. When the lock is missing or stale, call the same logic as `lock`. | Install the selected trees. |
 | Either restore command with `--locked` | Validate the selected Manifest, project inputs, target and any required runtime or mapping lock before installation. | Consume existing locks. A missing lock or input drift fails without solving or rewriting. |
 | `precompile`, `run` | Use the selected executable, project and ordered depots. | Julia warms caches on request and executes the user's script. |
