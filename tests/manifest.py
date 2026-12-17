@@ -153,6 +153,7 @@ def main():
     from manifest_full import check_full
     from manifest_publish import check_publish
     from manifest_refresh import check_refresh
+    from manifest_scope import check_scope
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirror", type=Path)
@@ -179,6 +180,8 @@ def main():
         check_case(root / "registered", julia, binary, mirror, registry, zstd + WRAPPERS,
                    "using JLLWrappers\n" + ZSTD, artifacts)
         check_extensions(root, julia, binary, artifacts)
+        for other in ("Other", "ZOther"):
+            check_scope(root / other, julia, binary, other)
         check_refresh(root / "refresh", julia, binary, artifacts)
         check_full(root / "full", julia, binary, artifacts)
         check_publish(root / "publish", julia, binary, artifacts)
