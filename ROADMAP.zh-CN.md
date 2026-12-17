@@ -6,18 +6,18 @@
 
 ## 1. 当前基线
 
-「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节中的 rgv 命令示例描述**目标行为**。原型的构建及回归入口见 [README](README.md) 和[原型架构说明](docs/architecture.md)。
+「已实现」指当前 CLI 有这条调用路径，「仅实验验证」指在记录的输入和机器上观察到的结果。第 2～5 节中的 rgv 命令示例描述**目标行为**。构建及回归入口见 [README](README.md) 和[当前架构说明](docs/architecture.md)。
 
 | 状态 | 能力 | 接手时要知道的事实与证据 |
 | --- | --- | --- |
-| 已实现 | Rust 试算 | `resolve` 读取本地 Julia 版本、stdlib、Project、所选 Manifest 和注册表，用 PubGrub 试算，输出变更或冲突。`--add`、`--update` 都是试算参数。它排除 yanked 候选，处理有条件的弱依赖，先保留已有版本，冲突时再放宽。当前读取器对 workspace、声明的 sources、路径、显式 Git 来源和 pin 有拒绝分支。[分派与求解](src/resolver.rs) · [运行时](src/resolver/runtime.rs) · [环境读取](src/resolver/environment.rs) · [CLI 回归](tests/resolve.py) |
-| 已实现 | 元数据与可选源码预取 | 可读注册表目录、描述文件或压缩快照。归档按 SHA-256 缓存为 SQLite，远程 General 按指定 GitHub commit 缓存访问过的文件。原型 `resolve --fetch` 把选中的名称、UUID、树哈希交给一个 Julia 子进程，由 Pkg 下载并校验源码。该选项有 depot 写入副作用。[注册表](src/resolver/registry.rs) · [SQLite](src/resolver/registry/cache.rs) · [GitHub](src/resolver/registry/github.rs) · [Rust 调用点](src/resolver/fetch.rs) · [Pkg 脚本](src/resolver/fetch.jl) |
+| 已实现 | 试算、写锁与升级 | `resolve` 用 resolvo 只读试算。Julia 1.13 上，`lock` 生成或刷新 Manifest 2.1，`update [NAME]` 定向或全量升级。三个命令均保留已固定的注册表包，安装需单独执行。工作区、来源覆盖、路径及 Git 依赖仍用 Pkg 求解。[求解器](src/resolver/resolvo.rs) · [写锁](src/resolver/manifest.rs) · [CLI 回归](tests/workflow.py) |
+| 已实现 | 注册表快照 | 按 UUID 和 Git 树哈希校验快照。离线复用时重新校验，损坏后可联网补齐。[快照](src/resolver/registry/snapshot.rs) · [示例](README.md#reuse-a-verified-registry-snapshot) |
 | 已实现 | 同步、预热、执行 | `sync` 调用 `Pkg.instantiate()` 并关闭自动预编译。`precompile --jobs N` 设置 worker 数并调用严格的 `Pkg.precompile`。`run` 直接启动指定 Julia，传递项目、脚本参数和退出状态。可指定首个可写 depot，再追加可信共享 depot。[CLI 与 depot 拼装](src/main.rs) |
 | 已实现 | 独立 Julia 运行时 | Linux x86-64 上，`rgv provision` 用 Rattler 安装所选 Manifest 指定的 Julia 1.12 发行版和系统依赖，再用安装后的标准库校验 Manifest。[运行时安装](src/resolver/provision.rs) · [命令行测试](tests/provision.rs) |
 | 仅实验验证 | 固定快照的试算、元数据和源码复用 | Linux x86-64、Julia 1.13.2 下，StochParticles 的 304 个非标准库包在该快照上与 Pkg 选出的 UUID、版本一致。另一组 JSON 实验验证了四棵源码树的离线复用。可重放成功与冲突两类输入。[报告](profiles/2026-12-10/report.md) · [重放材料和测量条件](profiles/README.md) |
 | 仅实验验证 | 加载、缓存和跨语言环境 | StaticArrays 的五组冷热试验校验了计算、参数和缓存写入。另有 Linux x86-64 上 Zstd 原生 Artifact 与手工 Conda 覆盖的实际加载记录，以及 Pixi 在已有 Conda 缓存、预热 depot 上运行 CodecZstd 的往返测试。三者分别检验 Julia 缓存、二进制来源和任务调用。[StaticArrays 夹具与数据](profiles/precompile/README.md) · [Zstd 和 Pixi 实验摘要](docs/native-design.md#observations-used-to-design-acceptance-tests) |
 | 已实现 | Rust 按锁恢复 Zstd | Linux x86-64/glibc 上，`sync --locked` 和 `instantiate --locked` 共用 Rust 安装器。安装器从已校验的包源码中选择非 lazy 的 Artifact，支持从已校验的树离线恢复。[安装器](src/resolver/install.rs) · [Julia 加载测试](zstd-smoke/README.md#check-the-rust-installer) |
-| 待开发 | 求解、写锁 | 尚需实现通用 resolvo 的 Julia 适配器、Manifest 写入、普通 `instantiate`、`lock` 和独立的 `update` 命令。[子命令定义](src/main.rs) · [当前 provider](src/resolver.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
+| 待开发 | 普通恢复 | 普通 `instantiate` 和 `sync` 尚需接入原生写锁与安装流程。[子命令定义](src/main.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
 | 待开发 | Rattler、Pixi 入口与 Pkg 退出 | 尚需实现 Conda 锁与离线重建、Pixi 自动绑定及无 Pkg 的批量预热。[Cargo 清单](Cargo.toml) · [当前 Julia 调用点](src/main.rs) · [组件复用表](docs/native-design.md#installing-and-running) |
 
 **开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。用 [Zstd 夹具](zstd-smoke/README.md#check-the-rust-installer)验证两个严格恢复命令。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
@@ -82,9 +82,9 @@ sha256sum -c "$work/inputs.sha256"
 
 `update CoreLib` 放开指定包与必须调整的依赖，`update` 放开全部可升级包。遵守 compat、pin、来源约束。写 Manifest 和适用的附加锁绑定，用户审查差异后再同步。
 
-**实现与复用。** 与 B 共用 resolvo、差异展示和原子写锁路径。迁移[保留策略用例](tests/resolve.py)和[对照脚本](profiles/2026-12-10/compare.py)。B、C 可先在测试入口并行对照，待保留原锁和主动升级两种策略齐备，一次切换生产 CLI。
+**实现与复用。** 与 B 共用 resolvo、差异展示和原子写锁路径。迁移[保留策略用例](tests/resolve.py)和[公开命令回归](tests/workflow.py)。B、C 可先在测试入口并行对照，待保留原锁和主动升级两种策略齐备，一次切换生产 CLI。
 
-**验收。** 固定注册表含可升级包、必须联动包和无关包。比较定向/全量更新差异，检查无关锁项与 pin、校验新锁可安装。冲突退出后原锁可用。**在生产切换的同一改动**删除 [PubGrub provider](src/resolver.rs)、[SQLite 归档缓存](src/resolver/registry/cache.rs)、[逐文件 GitHub 缓存](src/resolver/registry/github.rs) 和专属 Cargo 依赖，更新 Cargo.lock。旧试算参数有迁移提示，尤其不能把旧 `resolve --update` 悄悄变成写锁，或继续以 `--fetch` 安装。空缓存分别执行成功、冲突、离线缺项及补齐后重试，只产生新格式对象。将原来断言 SQLite 文件头的回归改为检查快照身份、缓存命中与离线缺项，保留旧报告作历史基线。
+**验收。** 固定注册表含可升级包、必须联动包和无关包。比较定向/全量更新差异，检查无关锁项与 pin、校验新锁可安装。冲突退出后原锁可用。**在生产切换的同一改动**删除 PubGrub provider、SQLite 归档缓存、逐文件 GitHub 缓存 和专属 Cargo 依赖，更新 Cargo.lock。旧试算参数有迁移提示，尤其不能把旧 `resolve --update` 悄悄变成写锁，或继续以 `--fetch` 安装。空缓存分别执行成功、冲突、离线缺项及补齐后重试，只产生新格式对象。将原来断言 SQLite 文件头的回归改为检查快照身份、缓存命中与离线缺项，保留旧报告作历史基线。
 
 ### D · Rattler 独立运行时
 
@@ -116,7 +116,7 @@ sha256sum -c "$work/inputs.sha256"
 
 **验收。** 测扩展触发、初始化副作用、失败的构建和预热、源码或编译期 preferences 变化后缓存失效。错误须定位到包，保留子进程失败状态。执行下述退出检查，再删过渡后端并以发布构建重跑。
 
-**Pkg 退出检查（目标行为）。** 准备两套输入：只有 Project 和固定注册表快照的项目，以及已锁定的项目。预先备齐所需对象，再断网，分别使用空的首个可写 depot，走完“求解并写锁 / 直接读锁 → 安装 → 预热 → 执行断言”。独立、Pixi 模式均记录所选运行时、锁摘要和后端。用自身不依赖 Pkg 的小包，在每个受管理的 Julia 进程入口和结束时检查已加载模块并记录加载事件。结合子进程参数追踪和生产源码审计，确认管理路径未导入或调用 Pkg。故意损坏对象、制造冲突和提供不支持的钩子，均须报告原生错误，追踪中不得出现切换后端。删除普通实例化及批量预热的 Pkg 片段，移除仍可达的 [fetch 辅助脚本](src/resolver/fetch.jl) 与回退开关。测试可独立启动 Pkg 作兼容性对照。用户脚本或第三方构建钩子显式依赖 Pkg 时单列包名与调用方。[退出条件与兼容界限](docs/native-design.md)
+**Pkg 退出检查（目标行为）。** 准备两套输入：只有 Project 和固定注册表快照的项目，以及已锁定的项目。预先备齐所需对象，再断网，分别使用空的首个可写 depot，走完“求解并写锁 / 直接读锁 → 安装 → 预热 → 执行断言”。独立、Pixi 模式均记录所选运行时、锁摘要和后端。用自身不依赖 Pkg 的小包，在每个受管理的 Julia 进程入口和结束时检查已加载模块并记录加载事件。结合子进程参数追踪和生产源码审计，确认管理路径未导入或调用 Pkg。故意损坏对象、制造冲突和提供不支持的钩子，均须报告原生错误，追踪中不得出现切换后端。删除普通实例化及批量预热的 Pkg 片段，移除回退开关。测试可独立启动 Pkg 作兼容性对照。用户脚本或第三方构建钩子显式依赖 Pkg 时单列包名与调用方。[退出条件与兼容界限](docs/native-design.md)
 
 ## 4. 路径与锁的验收
 

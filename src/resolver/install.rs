@@ -166,7 +166,7 @@ pub(super) fn restore(
     Ok(installed)
 }
 
-fn server_url(server: &Url, segments: &[&str]) -> Result<Url> {
+pub(super) fn server_url(server: &Url, segments: &[&str]) -> Result<Url> {
     let mut url = server.clone();
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("invalid package server URL"))?
@@ -200,25 +200,29 @@ struct TreeStore<'a> {
     downloads: Option<(tokio::runtime::Runtime, SourceCache)>,
 }
 
-#[cfg(test)]
 pub(super) fn package_sources(
     cache: &Path,
-    server: Url,
+    server: &Url,
+    offline: bool,
 ) -> impl FnMut(Uuid, &str) -> Result<PathBuf> {
     let mut store = TreeStore {
         cache,
-        offline: false,
+        offline,
         downloads: None,
     };
     move |uuid, tree| {
-        let url = server_url(&server, &["package", &uuid.to_string(), tree])?;
-        Ok(store
-            .cached_tree(tree.parse()?, Fetch::Archive(url, &[]))?
-            .into_path())
+        let id = tree.parse()?;
+        if offline {
+            let path = cache.join("trees").join(tree);
+            return Ok(verify(&path, id)
+                .context("package source unavailable offline")?
+                .into_path());
+        }
+        let url = server_url(server, &["package", &uuid.to_string(), tree])?;
+        Ok(store.cached_tree(id, Fetch::Archive(url, &[]))?.into_path())
     }
 }
 
-#[cfg(test)]
 pub(super) fn download_registry(
     server: &Url,
     uuid: Uuid,

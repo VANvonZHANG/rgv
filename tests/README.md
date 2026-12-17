@@ -1,16 +1,16 @@
-# Check read-only dependency previews
+# Check the native Julia commands
 
-Run `python3 tests/resolve.py --solver resolvo` with Rust and Python 3.10 or
-newer. This builds the Rust test binary and uses a local registry and a
-synthetic Julia installation. The internal preview marks retained packages
-with `=` and reports each package by UUID. The checks compare all project
-and Manifest bytes before and after each run, including conflicts and
-metadata errors. They fail if the solver starts Julia or populates the
-depot or registry cache.
+Build the release binary and run the public workflow on Linux with Python 3.11 or newer, Git and Julia 1.13.5.
 
-To check the public PubGrub command too, run `cargo build --release --locked`
-and `python3 tests/resolve.py` with Julia on your path. Only the public
-command exercises the archive cache and Juliaup launcher.
+```bash
+cargo build --release --locked
+python3 tests/resolve.py
+JULIA=/path/to/julia-1.13.5/bin/julia RGV="$PWD/target/release/rgv" python3 tests/workflow.py
+```
+
+The workflow serves a small registry and package archives locally. It checks the requests on a cold solve, an offline miss, a damaged snapshot and a retry. A missing package archive must leave the original lock usable. Two copies of the project share one depot. After a named update, separate Julia processes must load Reader 1 in the original project and Reader 2 in the updated copy. Only the full update may also move Other.
+
+The preview checks cover UUIDs, weak dependencies, retained versions and conflicts. They compare project files before and after each call and check that the depot stays empty. The workflow also verifies migration tips and rejects retired flags before any network request, installation or lock change.
 
 ## Compare JSON 0.21.4 with Julia Pkg
 
@@ -34,9 +34,7 @@ source tree SHA-1 or `stdlib`. Pkg includes a weak link if its target is present
 Expect four registered packages and eight standard libraries per solver.
 A difference prints the solver, UUID and both package records and exits nonzero.
 
-Add `--include-pubgrub` to `solvers.py`, `solver_cases.py` or `benchmark.py`
-to repeat the three-way comparison in the [historical report](../profiles/2026-12-15/report.md).
-The benchmark measures the solvers directly and skips preview formatting.
+The [historical report](../profiles/2026-12-15/report.md) includes PubGrub. Use the [archived scripts](../profiles/README.md) to reproduce the three-way comparison.
 
 ## Check Julia package identity and version rules
 
@@ -70,7 +68,7 @@ python3 tests/manifest.py "$mirror" --julia /path/to/julia-1.13.5/bin/julia
 ```
 
 The test starts with three copies of each project without a Manifest.
-The internal resolvo writer runs twice with a Julia executable that fails
+The public `lock` command runs twice with a Julia executable that fails
 if invoked. Pkg generates the reference in the third copy. The test compares
 the raw bytes and saves both files and a unified diff under
 `target/manifest-diffs/` on any mismatch. CI uploads that directory.
@@ -99,13 +97,13 @@ When the project requires a new major version of Reader, Julia 1.13.5's
 required dependency should move. A separate pinned package keeps its build
 suffix, tree hash and pin through every edit.
 
-The publication test uses two writer processes and pipe barriers to pause
+Only the fault and pause tests use the internal test writer. The publication test uses two writer processes and pipe barriers to pause
 at specific points. It checks partial writes, failed replacements, SIGKILL,
 stale snapshots and changes to versioned lock selection. A reader holding
 the old file must still see its complete contents after a successful rename.
 The new file must match Pkg byte for byte and pass a cold restore.
 
-The internal writer needs Linux directory locking, `/proc/self/fd` and a
+The writer needs Linux directory locking, `/proc/self/fd` and a
 destination filesystem that supports `O_TMPFILE` and hard links. Writers
 cooperate by locking the destination directory, then recheck paths, file
 identities and contents before publication. An external editor can bypass

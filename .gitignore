@@ -1,6 +1,5 @@
-/target/
+/target
 /profiles/fixtures/
-/pubgrub/
 .tgrep/
 __pycache__/
 **/.rgv/env/

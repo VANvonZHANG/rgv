@@ -58,7 +58,6 @@ fn check_sources(
                 let release = version.to_string();
                 let index = registry
                     .versions(&id)?
-                    .versions
                     .iter()
                     .position(|v| v == &release)
                     .with_context(|| format!("{name} {release} unavailable in registry"))?;

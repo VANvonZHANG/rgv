@@ -3,8 +3,8 @@
 | Experiment | Data and materials |
 | --- | --- |
 | 2026-12-09. Move environment lookup to Rust and profile resolution stages and process reuse | [Report](2026-12-09/report.md) · [Fresh-process samples](2026-12-09/samples.json) · [Probes, fixtures, and scripts](2026-12-09/replay.tar.gz) |
-| 2026-12-10. Cache the local registry and fetch GitHub metadata on demand | [Report](2026-12-10/report.md) · [Raw samples](2026-12-10/samples.json) · [Replay script](2026-12-10/compare.py) |
-| 2026-12-15. Compare resolvo, PubGrub and Julia Pkg on StochParticles and an unsatisfiable project | [Report and steps](2026-12-15/report.md) · [Raw samples](2026-12-15/samples.csv) · [Replay script](../tests/benchmark.py) |
+| 2026-12-10. Cache the local registry and fetch GitHub metadata on demand | [Report](2026-12-10/report.md) · [Raw samples](2026-12-10/samples.json) · [Historical replay script](https://github.com/VANvonZHANG/rgv/blob/378d99df02328e1e30e32f1e6e8e813fd1027486/profiles/2026-12-10/compare.py) |
+| 2026-12-15. Compare resolvo, PubGrub and Julia Pkg on StochParticles and an unsatisfiable project | [Report and steps](2026-12-15/report.md) · [Raw samples](2026-12-15/samples.csv) · [Historical replay script](https://github.com/VANvonZHANG/rgv/blob/378d99df02328e1e30e32f1e6e8e813fd1027486/tests/benchmark.py) |
 | Julia precompilation cache reuse | [Report and steps](precompile/README.md) · [StaticArrays fixture](precompile/StaticArrays/) |
 
 ## What is available in a fresh clone
@@ -35,12 +35,29 @@ printf '%s  %s\n' 58b525753525f78a25e5867f5f51530c28e81c7b85a2cd5583a721036c416e
 bash "$replay_dir/replay/run.sh" "$replay_dir" "$julia" "$archive" "$replay_dir/first-profile"
 ```
 
-## Replay the cache and remote lookup benchmarks
+## Compare current previews with Julia Pkg
 
-Use the current `rgv` binary for the candidate and the original tag's `jv` binary for the baseline. Historical samples retain their original labels.
+After unpacking the replay bundle and verifying the archive above, run the current CLI against the same local registries as Pkg. One trial checks the StochParticles and JSON selections and the eight-to-seven conflict.
 
 ```bash
 cargo build --release --locked
+mkdir -p "$replay_dir/replay/inputs/general"
+cp "$archive" "$replay_dir/replay/inputs/general/General.tar.zst"
+python3 profiles/2026-12-10/compare.py \
+  --rgv "$PWD/target/release/rgv" --julia "$julia" \
+  --fixtures "$replay_dir/replay/inputs" --trials 1 \
+  --output "$replay_dir/current-previews.json"
+```
+
+## Replay the cache and remote lookup benchmarks
+
+These experiments require the retired solver, registry caches and profiling flags. Build the candidate from the last revision before the switch to resolvo. The [current comparison suite](../tests/README.md) checks resolvo against Julia Pkg.
+
+```bash
+prototype="$replay_dir/prototype"
+mkdir "$prototype"
+git archive 378d99df02328e1e30e32f1e6e8e813fd1027486 | tar -x -C "$prototype"
+cargo build --manifest-path "$prototype/Cargo.toml" --release --locked
 cargo build --manifest-path "$replay_dir/Cargo.toml" --release --locked
 commit=233a5b993488663ac4ff9917fb3d8d965875fab9
 mkdir "$replay_dir/general" "$replay_dir/json"
@@ -48,8 +65,8 @@ curl -fsSL "https://codeload.github.com/JuliaRegistries/General/tar.gz/$commit" 
   | tar -xz --strip-components=1 -C "$replay_dir/general"
 cp "$archive" "$replay_dir/replay/inputs/general/General.tar.zst"
 cp profiles/2026-12-10/JSON.Project.toml "$replay_dir/json/Project.toml"
-python3 profiles/2026-12-10/compare.py \
-  --rgv "$PWD/target/release/rgv" --before "$replay_dir/target/release/jv" \
+python3 "$prototype/profiles/2026-12-10/compare.py" \
+  --rgv "$prototype/target/release/rgv" --before "$replay_dir/target/release/jv" \
   --julia "$julia" --fixtures "$replay_dir/replay/inputs" \
   --github-tree "$replay_dir/general" --json-project "$replay_dir/json" --commit "$commit" \
   --pkg-preview "$PWD/profiles/2026-12-10/pkg_preview.jl" \

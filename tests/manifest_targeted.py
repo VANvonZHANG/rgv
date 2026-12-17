@@ -52,10 +52,10 @@ def check_targeted(root, julia, binary, artifacts, registry, current, url, reque
     assert before["Pinned"][0]["pinned"] and before["Pinned"][0]["version"] == "1.0.0+1"
     env = restore_env(root, url, julia)
     depot = root / "writer-depot"
-    env.update(JULIA_DEPOT_PATH=str(depot), RUST_TEST_NOCAPTURE="1", RGV_TEST_UPGRADE="Reader")
+    env["JULIA_DEPOT_PATH"] = str(depot)
 
     def upgrade(snapshot, core):
-        result = run_writer(binary, native, snapshot, env)
+        result = run_writer(binary, native, snapshot, env, "update", "Reader")
         assert result.returncode == 0, result.stdout
         actual = lock.read_bytes()
         after = tomllib.loads(actual.decode())["deps"]
@@ -69,11 +69,11 @@ def check_targeted(root, julia, binary, artifacts, registry, current, url, reque
         assert (native / "Project.toml").read_bytes() == config and not depot.exists()
         return actual
 
-    def unchanged(snapshot, *details, fails=True, settings=env):
+    def unchanged(snapshot, *details, fails=True, action=("update", "Reader")):
         requests.clear()
         os.utime(lock, (1, 1))
         original = inputs(native)
-        result = run_writer(binary, native, snapshot, settings)
+        result = run_writer(binary, native, snapshot, env, *action)
         assert (result.returncode != 0) == fails, result.stdout
         assert all(detail in result.stdout for detail in details), result.stdout
         assert "~ " not in result.stdout and not requests and not depot.exists(), result.stdout
@@ -102,10 +102,8 @@ def check_targeted(root, julia, binary, artifacts, registry, current, url, reque
     load(1, "pinned")
 
     (native / "Project.toml").write_bytes(project(reader="2"))
-    refresh = env.copy()
-    del refresh["RGV_TEST_UPGRADE"]
     message = unchanged(registry, "no compatible dependency resolution", "Reader", "CoreLib",
-                        "pinned to 1.0.0", settings=refresh)
+                        "pinned to 1.0.0", action=())
     assert "pin blocks upgrading" not in message, message
     (native / "Project.toml").write_bytes(config)
     load(1, "unsatisfiable")

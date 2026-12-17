@@ -2,11 +2,9 @@
 
 <img src="assets/rgv-wordmark.png" alt="A tricolor parcel beside a red R, green G and violet V" width="320">
 
-A uv-inspired CLI for previewing Julia dependency changes and restoring projects from their native Manifests.
+RGV previews Julia dependencies, writes native Manifests and restores the versions you commit. You can review a package upgrade before you install anything.
 
-A Julia developer considering a package upgrade wants to see which other packages would move. The next CI job needs to run the versions the team approved. If StaticArrays is a direct dependency, `rgv resolve --update StaticArrays` shows the proposed version changes without editing the project. With a committed Manifest, `rgv sync --locked` restores the recorded environment and `rgv run script.jl` runs the script in it.
-
-RGV takes its cue from uv's project workflow for Python: synchronize an environment, reuse cached packages across jobs, and run code from the project directory. Rust previews dependency changes and restores supported locked projects without starting Julia. Plain `sync` and `precompile` still use Pkg. Julia loads packages and runs your scripts. [uv project workflow](https://docs.astral.sh/uv/guides/projects/) · [rgv roadmap](ROADMAP.md)
+Rust reads the project and solves it with resolvo. Julia loads packages and runs your scripts. Plain `sync` and `precompile` still use Pkg. The workflow draws on [uv's project commands](https://docs.astral.sh/uv/guides/projects/). See the [roadmap](ROADMAP.md) for planned support.
 
 ## How RGV fits with Pixi
 
@@ -18,33 +16,66 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. For dependency previews, use Julia 1.10 or later. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64). Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. Use Julia 1.13 to write Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64). Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
 
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
-To build and run it from a checkout:
+## Review a dependency change
+
+Build the CLI from a checkout. Choose a project that lists StaticArrays as a direct dependency. Set `julia` to the executable in a Julia 1.13 installation.
 
 ```bash
 cargo build --release --locked
 rgv="$PWD/target/release/rgv"
 project=/path/to/julia/project
+julia=/path/to/julia-1.13/bin/julia
+args=(--project "$project" --julia "$julia")
 
-"$rgv" --project "$project" resolve
-"$rgv" --project "$project" resolve --add 'JSON@0.21'
-"$rgv" --project "$project" resolve --update StaticArrays
+"$rgv" "${args[@]}" resolve
+"$rgv" "${args[@]}" lock
+"$rgv" "${args[@]}" update StaticArrays
+git -C "$project" diff -- Manifest.toml
+"$rgv" "${args[@]}" sync --locked
 ```
 
-`resolve` previews version changes relative to the Manifest. If no solution exists, it prints PubGrub's conflict explanation. By default it reads General from the depot. You can also specify a registry directory, descriptor, gzip archive, or zstd archive.
+| Command | What happens |
+| --- | --- |
+| `resolve` | Print the changes needed for the current project or explain a conflict. Leave Project, Manifest and the depot untouched. |
+| `lock` | Create the selected Manifest or refresh it after a Project edit. Keep compatible selections. A current Manifest keeps its original bytes. |
+| `update StaticArrays` | Try newer compatible versions of this direct dependency. Allow other packages to move when required. |
+| `update` | Seek compatible upgrades across the dependency graph, including indirect dependencies. |
+
+Both forms of `update` require a current Manifest. Run `lock` first if the project changed. Updates respect registered pins, including the build number and source tree. These commands can populate the RGV cache. Only the final `sync --locked` in the example installs packages.
+
+Native writes support registered packages and bundled standard libraries on Linux x86-64 and ARM64 with glibc. Use Julia Pkg for package projects with a local root entry, workspaces, source overrides, local paths or Git dependencies. You can still [restore supported locks](#restore-a-locked-project) for those projects. Check the selected versioned or custom Manifest if your project uses one.
+
+### Reuse a verified registry snapshot
+
+On supported Linux systems, the default is General. RGV reads `/registries` from the Julia package server and prints the snapshot UUID and tree to stderr. For an unpacked local registry, use `--registry /path/to/General`. This reads the directory directly. On other platforms, preview requires a local registry.
+
+To reproduce a solve, use the same registry UUID and Git tree SHA-1 for each command. The example uses the General snapshot from the [Zstd fixture](zstd-smoke/objects.sha256). Choose a snapshot that contains the releases your project needs.
 
 ```bash
-"$rgv" --project "$project" resolve --registry /path/to/General.tar.zst --profile
-
-general_commit=233a5b993488663ac4ff9917fb3d8d965875fab9
-"$rgv" --project "$project" resolve --github-general "$general_commit" --add 'JSON@=0.21.4'
-"$rgv" --project "$project" resolve --github-general "$general_commit" --add 'JSON@=0.21.4' --fetch
+snapshot=(--registry-uuid 23338594-aafe-5451-b93e-139f81909106
+          --registry-tree bb9b0b8800af554b5120a967a38e0f1afe32f7ca)
+export RGV_CACHE_DIR="$PWD/rgv-cache"
+"$rgv" "${args[@]}" resolve "${snapshot[@]}"
+"$rgv" "${args[@]}" lock "${snapshot[@]}"
+"$rgv" "${args[@]}" resolve "${snapshot[@]}" --offline
 ```
 
-`--github-general` pins all metadata reads to the same Git commit. `--fetch` downloads the selected source trees, verifies their hashes, and stores them in the Julia depot for Pkg to reuse. See `rgv resolve --help` for cache, offline, and profiling options. Set `RGV_CACHE_DIR` to select the cache. The older `JV_CACHE_DIR` is also accepted. With neither variable set, RGV uses `$XDG_CACHE_HOME/rgv` (or `~/.cache/rgv`). If only the old `jv` directory exists there, RGV reuses it.
+Offline, specify either `--registry DIR` or both snapshot flags. Use `JULIA_PKG_SERVER` to select a package server for online runs. The first preview needs registry metadata. To write a lock, RGV may also need the selected source trees to read package metadata and extensions. For an offline miss, rerun the same command online to fill the cache, then retry with `--offline`. Use `--cache-dir` to override `RGV_CACHE_DIR`. The default cache lives under `$XDG_CACHE_HOME/rgv` or `~/.cache/rgv`. RGV also recognizes `JV_CACHE_DIR` and an existing `jv` cache directory when the new path is absent. It leaves old registry caches untouched.
+
+### Migrate from the preview prototype
+
+| Retired option | How to proceed |
+| --- | --- |
+| `resolve --update NAME` | Use `resolve` to inspect the current project. Run `update NAME` only when you intend to **write** the Manifest. |
+| `resolve --add NAME` | Edit the dependencies and compatibility entries in Project.toml, then run `resolve`. Use a scratch copy for a trial. |
+| `resolve --fetch` | Review the Manifest and install it with `sync --locked` or `instantiate --locked`. |
+| `--github-general` | Pin a registry UUID and tree as above. A Git commit hash and a registry tree hash identify different objects. |
+| Archive or descriptor passed to `--registry` | Use an unpacked registry directory or a verified server snapshot. |
+| `--no-registry-cache` and `--profile` | Use a fresh `--cache-dir` for a cold run. Stage profiling has been retired. |
 
 ## Restore a locked project
 
@@ -195,7 +226,7 @@ cargo build --release --locked
 python3 tests/resolve.py
 ```
 
-Run the [locked CLI checks](zstd-smoke/README.md#check-the-rust-installer) separately with Julia 1.12.7 and the pinned mirror. The preview checks use a temporary registry and depot. Set `JULIA=/path/to/julia` to select the runtime. The checks cover version preservation, weak dependencies, conflicts, native environment loading, concurrent cache creation, archive updates, and recovery from an unreadable cache.
+Run the [public workflow tests](tests/README.md) with Julia 1.13.5 and the [locked CLI checks](zstd-smoke/README.md#check-the-rust-installer) with Julia 1.12.7. The workflow tests use a local package server and a shared depot. They cover conflicts, cache corruption, offline recovery and project isolation.
 
 Run `cargo test --release --locked --test provision -- --ignored` to install the Zstd runtime in a temporary project and repeat the check with a versioned Manifest. This test downloads packages from conda-forge on Linux x86-64.
 

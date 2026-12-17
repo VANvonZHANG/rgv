@@ -24,11 +24,10 @@ def deps(names):
     return "".join(f'{name} = "{IDS[name]}"\n' for name in names)
 
 
-def fixtures(root):
+def fixtures(root, rid=UUID(int=880)):
     mirror = root / "mirror"
     registry = root / "fixture/registries/Refresh"
     registry.mkdir(parents=True)
-    rid = UUID(int=880)
     index = f'name = "Refresh"\nuuid = "{rid}"\n[packages]\n'
     for name, uuid in IDS.items():
         index += f'{uuid} = {{name = "{name}", path = "{name}"}}\n'
@@ -87,34 +86,34 @@ def check_upgrade(root, julia, binary, artifacts, registry, prior, url, requests
     (native / "Manifest.toml").write_bytes(prior)
     env = restore_env(root, url, julia)
     depot = root / "writer-depot"
-    env.update(JULIA_DEPOT_PATH=str(depot), RUST_TEST_NOCAPTURE="1")
+    env["JULIA_DEPOT_PATH"] = str(depot)
 
-    def unchanged(diagnostic="", *, fails=True, downloads=False, **settings):
+    def unchanged(diagnostic="", *, fails=True, downloads=False, target=None, fail=None):
         requests.clear()
         os.utime(lock, (1, 1))
         original = inputs(native)
-        result = run_writer(binary, native, registry, dict(env, **settings))
+        action = ("update", target) if target else ()
+        result = run_writer(binary, native, registry, env, *action, fail=fail)
         assert (result.returncode != 0) == fails and diagnostic in result.stdout, result.stdout
         assert "~ Other" not in result.stdout, result.stdout
         assert downloads or not requests, requests
         assert inputs(native) == original and lock.stat().st_mtime_ns == 1_000_000_000
         assert not depot.exists()
 
-    unchanged(fails=False, RGV_TEST_REUSE_ONLY="1")
+    unchanged(fails=False)
     for name in ("Missing", "CoreLib"):
-        unchanged(f"{name} is not a direct dependency", RGV_TEST_UPGRADE=name)
-    unchanged("Pinned is pinned to 1.0.0+1", RGV_TEST_UPGRADE="Pinned")
+        unchanged(f"{name} is not a direct dependency", target=name)
+    unchanged("Pinned is pinned to 1.0.0+1", target="Pinned")
     other = f'uuid = "{IDS["Other"]}"'.encode()
     lock.write_bytes(current.replace(b'registries = "Refresh"\n' + other, b'repo-url = "../repo"\n' + other))
-    unchanged("cannot refresh path or Git dependencies", RGV_TEST_UPGRADE="Other")
+    unchanged("cannot refresh path or Git dependencies", target="Other")
     lock.write_bytes(prior)
-    unchanged("requires a current Manifest", RGV_TEST_UPGRADE="Other")
+    unchanged("requires a current Manifest", target="Other")
     lock.write_bytes(current)
-    unchanged("injected replace failure", downloads=True, RGV_TEST_UPGRADE="Other",
-              RGV_TEST_FAIL="replace")
+    unchanged("injected replace failure", downloads=True, target="Other", fail="replace")
 
     original = inputs(native)
-    result = run_writer(binary, native, registry, dict(env, RGV_TEST_UPGRADE="Other"))
+    result = run_writer(binary, native, registry, env, "update", "Other")
     assert result.returncode == 0, result.stdout
     changes = [line for line in result.stdout.splitlines() if line.startswith(("~ ", "+ ", "- "))]
     assert changes == [f'~ Other [{IDS["Other"]}] 1.0.0 -> 2.0.0'], result.stdout
@@ -132,9 +131,9 @@ def check_upgrade(root, julia, binary, artifacts, registry, prior, url, requests
     julia_run(julia, native, strict, 'using Other, Reader, Pinned\n'
               '@assert pkgversion(Other) == v"2.0.0"\n@assert pkgversion(Reader) == v"1.0.0"\n'
               '@assert pkgversion(Pinned) == v"1.0.0+1"')
-    unchanged("Other is already up to date", fails=False, RGV_TEST_UPGRADE="Other")
+    unchanged("Other is already up to date", fails=False, target="Other")
     lock.write_bytes(b"# local notes\n" + actual.replace(b" = ", b"  =  "))
-    unchanged("Other is already up to date", fails=False, RGV_TEST_UPGRADE="Other")
+    unchanged("Other is already up to date", fails=False, target="Other")
     print(f"upgrade Other matched Pkg, {len(actual)} bytes", flush=True)
     return current
 
@@ -157,7 +156,7 @@ def check_refresh(root, julia, binary, artifacts):
             os.utime(lock, (1, 1))
             before = inputs(native)
             for _ in range(2):
-                generate(binary, native, registry, dict(env, RGV_TEST_REUSE_ONLY="1"))
+                generate(binary, native, registry, env)
                 assert not requests and inputs(native) == before, requests
                 assert lock.stat().st_mtime_ns == 1_000_000_000, "rewrote a valid lock"
 

@@ -347,7 +347,6 @@ fn project_metadata(dir: &Path) -> io::Result<ProjectFile> {
     Ok(p)
 }
 
-#[cfg(test)]
 pub(super) fn write_destination(dir: &Path, version: &Release) -> io::Result<PathBuf> {
     let project = read_project(dir, version)?;
     if project.name.is_some() && project.uuid.is_some() {
@@ -415,7 +414,6 @@ pub(super) fn load(
     dir: &Path,
     version: &Release,
     mut registry: Registry,
-    add: Option<&str>,
     update: Option<&str>,
 ) -> io::Result<SolveTask> {
     let p = read_project(dir, version)?;
@@ -437,24 +435,6 @@ pub(super) fn load(
                 spec: ranges(name),
             });
         }
-    }
-    if let Some(add) = add {
-        let (name, spec) = match add.split_once('@') {
-            Some((name, value)) => (name, project_ranges(value)?),
-            None => (add, vec!["*".into()]),
-        };
-        let id = match p.deps.get(name) {
-            Some(id) => id.to_string(),
-            None => registry.find_name(name)?,
-        };
-        if p.name.as_deref() == Some(name) || p.uuid.is_some_and(|u| u.to_string() == id) {
-            return Err(io::Error::other("the project cannot depend on itself"));
-        }
-        reqs.push(Requirement {
-            uuid: id,
-            spec,
-            optional: false,
-        });
     }
     let update = update
         .map(|name| {

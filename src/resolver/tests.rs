@@ -57,13 +57,10 @@ pub(super) fn fixture(root: &Path) -> io::Result<Registry> {
         version: "2.3.0".into(),
         directory,
     };
-    Registry::open(
-        RegistrySource::Snapshot(root),
-        false,
-        false,
+    Registry::local(
+        root,
         HashMap::from([(STDLIB.into(), builtin)]),
-        "1.13.2".into(),
-        &mut Default::default(),
+        &versions::Release::parse("1.13.2")?,
     )
 }
 
@@ -80,14 +77,8 @@ fn preview_returns_shared_dependencies_and_renders_manifest_changes() -> io::Res
     );
     fs::write(root.join("Project.toml"), &project)?;
     fs::write(root.join("Manifest.toml"), &manifest)?;
-    let task = environment::load(
-        root,
-        &versions::Release::parse("1.13.2")?,
-        registry,
-        None,
-        None,
-    )?;
-    let graph = task.solve_pubgrub(false, &mut Profile::default()).unwrap();
+    let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
+    let graph = task.solve_resolvo().unwrap();
     assert_eq!(graph.registry_uuid, REGISTRY);
     assert_eq!(graph.roots.required, [READER, ADAPTER]);
     assert_eq!(graph.roots.weak, [WRITER]);
@@ -108,22 +99,15 @@ fn preview_returns_shared_dependencies_and_renders_manifest_changes() -> io::Res
             dependencies: Links::default(),
         }
     );
-    assert_eq!(
-        graph.selected_sources(),
-        [
-            ("Adapter".into(), ADAPTER.into(), "a".repeat(40)),
-            ("CoreLib".into(), CORE.into(), "b".repeat(40)),
-            ("Reader".into(), READER.into(), "a".repeat(40)),
-        ]
-    );
     let mut output = Vec::new();
-    task.write_changes(&graph, &mut output)?;
+    task.write_report(&graph, &mut output, true)?;
     assert_eq!(
         String::from_utf8(output).unwrap(),
         format!(
             "Preview for project with Julia 1.13.2 and registry ResolverFixture\n\
          + Adapter [{ADAPTER}] 1.0.0\n\
          ~ CoreLib [{CORE}] 2.0.0 -> 1.1.0\n\
+         = Reader [{READER}] 1.0.0\n\
          - Writer [{WRITER}] 1.0.0\n\
          3 package changes; 1 kept at their Manifest versions\n"
         )
@@ -138,11 +122,7 @@ fn resolvo_enforces_weak_compat_only_when_another_package_requires_core() -> io:
     const MISSING: &str = "00000000-0000-0000-0000-000000000099";
     let weak = format!("CoreLib = '{CORE}'\nMissing = '{MISSING}'\n");
     for project_weak in [true, false] {
-        for (add, compat) in [
-            (None, "3.0.0"),
-            (Some("Reader"), "1.0.0"),
-            (Some("Reader"), "2.0.0"),
-        ] {
+        for (reader, compat) in [(false, "3.0.0"), (true, "1.0.0"), (true, "2.0.0")] {
             let dir = tempfile::tempdir()?;
             let root = dir.path();
             let registry = fixture(root)?;
@@ -158,14 +138,14 @@ fn resolvo_enforces_weak_compat_only_when_another_package_requires_core() -> io:
                 )?;
                 format!("[deps]\nAdapter = '{ADAPTER}'\n")
             };
+            let project = if reader {
+                project.replace("[deps]", &format!("[deps]\nReader = '{READER}'"))
+            } else {
+                project
+            };
             fs::write(root.join("Project.toml"), project)?;
-            let task = environment::load(
-                root,
-                &versions::Release::parse("1.13.2")?,
-                registry,
-                add,
-                None,
-            )?;
+            let task =
+                environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
             let result = task.solve_resolvo();
             assert!(!root.join("packages").exists());
             if compat == "2.0.0" {
@@ -181,7 +161,7 @@ fn resolvo_enforces_weak_compat_only_when_another_package_requires_core() -> io:
             assert_eq!(links.weak, [CORE, MISSING]);
             assert!(!links.required.iter().any(|id| id == CORE));
             assert!(!graph.packages.contains_key(MISSING));
-            if add.is_some() {
+            if reader {
                 assert_eq!(graph.packages[READER].dependencies.required, [CORE, STDLIB]);
                 assert_eq!(graph.packages[CORE].version, "1.0.0");
             } else {
@@ -206,13 +186,7 @@ fn resolvo_previews_a_registered_release_without_writes() -> io::Result<()> {
         let manifest = "manifest_format = '2.0'\n";
         fs::write(root.join("Project.toml"), &project)?;
         fs::write(root.join("Manifest.toml"), manifest)?;
-        let task = environment::load(
-            root,
-            &versions::Release::parse("1.13.2")?,
-            registry,
-            None,
-            None,
-        )?;
+        let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
         let result = task.solve_resolvo();
         if let Some((version, tree)) = expected {
             let graph = result.unwrap();
@@ -306,13 +280,7 @@ fn resolvo_backtracks_to_share_one_core_release() -> io::Result<()> {
         let manifest = "manifest_format = '2.0'\n";
         fs::write(root.join("Project.toml"), &project)?;
         fs::write(root.join("Manifest.toml"), manifest)?;
-        let task = environment::load(
-            root,
-            &versions::Release::parse("1.13.2")?,
-            registry,
-            None,
-            None,
-        )?;
+        let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
         let result = task.solve_resolvo();
         if let Err(error) = &result {
             assert_eq!(
@@ -382,43 +350,6 @@ fn resolvo_backtracks_to_share_one_core_release() -> io::Result<()> {
 }
 
 #[test]
-fn name_only_add_rejects_two_registered_core_libs() -> io::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    fs::write(
-        root.join("Registry.toml"),
-        format!(
-            "name = 'TwinFixture'\nuuid = '{REGISTRY}'\n[packages]\n\
-             {CORE} = {{ name = 'CoreLib', path = 'First' }}\n\
-             {WRITER} = {{ name = 'CoreLib', path = 'Second' }}\n"
-        ),
-    )?;
-    let registry = Registry::open(
-        RegistrySource::Snapshot(root),
-        false,
-        false,
-        HashMap::new(),
-        "1.13.2".into(),
-        &mut Default::default(),
-    )?;
-    fs::write(root.join("Project.toml"), "[deps]\n")?;
-    let error = environment::load(
-        root,
-        &versions::Release::parse("1.13.2")?,
-        registry,
-        Some("CoreLib"),
-        None,
-    )
-    .err()
-    .expect("name-only add chose a UUID")
-    .to_string();
-    for part in ["CoreLib", "ambiguous", CORE, WRITER] {
-        assert!(error.contains(part), "{error}");
-    }
-    Ok(())
-}
-
-#[test]
 fn no_candidate_when_releases_are_yanked_or_incompatible_with_the_runtime() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -437,20 +368,7 @@ fn no_candidate_when_releases_are_yanked_or_incompatible_with_the_runtime() -> i
     )?;
     let project = format!("[deps]\nCoreLib = '{CORE}'\n");
     fs::write(root.join("Project.toml"), &project)?;
-    let task = environment::load(
-        root,
-        &versions::Release::parse("1.13.2")?,
-        registry,
-        None,
-        None,
-    )?;
-    let error = task
-        .solve_pubgrub(false, &mut Profile::default())
-        .unwrap_err();
-    assert!(
-        error.contains("no compatible dependency resolution") && error.contains("CoreLib"),
-        "{error}"
-    );
+    let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
     let error = task.solve_resolvo().unwrap_err();
     assert!(matches!(error, resolvo::SolveError::Conflict(_)));
     for part in ["CoreLib", "Julia 2", "Julia 1.13.2"] {
@@ -486,17 +404,20 @@ fn adapter_fixture(root: &Path) -> io::Result<Registry> {
 
 #[test]
 fn resolvo_preserves_the_manifest_before_relaxing() -> io::Result<()> {
-    for (add, core, writer, adapter, selected) in [
-        ("Adapter", "1.0.0", "1.0.0", "1.0.0", "1.0.0"),
-        ("Adapter@2", "1.0.0", "1.0.0", "2.0.0", "2.0.0"),
-        ("Adapter@1", "2.0.0", "1.0.0", "1.0.0", "1.1.0"),
-        ("Adapter", "1.0.0", "3.0.0", "2.0.0", "2.0.0"),
+    for (compat, core, writer, adapter, selected) in [
+        ("*", "1.0.0", "1.0.0", "1.0.0", "1.0.0"),
+        ("2", "1.0.0", "1.0.0", "2.0.0", "2.0.0"),
+        ("1", "2.0.0", "1.0.0", "1.0.0", "1.1.0"),
+        ("*", "1.0.0", "3.0.0", "2.0.0", "2.0.0"),
     ] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let registry = adapter_fixture(root)?;
         fs::write(root.join("Reader/Versions.toml"), "invalid")?;
-        let project = format!("[deps]\nWriter = '{WRITER}'\n");
+        let mut project = format!("[deps]\nWriter = '{WRITER}'\nAdapter = '{ADAPTER}'\n");
+        if compat != "*" {
+            project.push_str(&format!("[compat]\nAdapter = '{compat}'\n"));
+        }
         let manifest = format!(
             "[[CoreLib]]\nuuid = '{CORE}'\nversion = '{core}'\n\
              [[Writer]]\nuuid = '{WRITER}'\nversion = '{writer}'\n\
@@ -504,17 +425,13 @@ fn resolvo_preserves_the_manifest_before_relaxing() -> io::Result<()> {
         );
         fs::write(root.join("Project.toml"), &project)?;
         fs::write(root.join("Manifest-v1.13.toml"), &manifest)?;
-        let task = environment::load(
-            root,
-            &versions::Release::parse("1.13.2")?,
-            registry,
-            Some(add),
-            None,
-        )?;
-        let Preview { graph, report } = task.preview_resolvo().unwrap();
+        let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
+        let graph = task.solve_resolvo().unwrap();
+        let mut report = Vec::new();
+        task.write_report(&graph, &mut report, true)?;
         assert_eq!(
             graph.packages[ADAPTER].version, adapter,
-            "{add} {core} {writer}"
+            "{compat} {core} {writer}"
         );
         assert_eq!(graph.packages[CORE].version, selected);
         assert!(!graph.packages.contains_key(READER));
@@ -552,17 +469,11 @@ fn resolvo_propagates_manifest_attempt_metadata_errors() -> io::Result<()> {
         format!("['1']\nReader = '{READER}'\n"),
     )?;
     fs::write(root.join("Reader/Compat.toml"), "invalid")?;
-    let project = "[deps]\n";
+    let project = format!("[deps]\nAdapter = '{ADAPTER}'\n");
     let manifest = format!("[[CoreLib]]\nuuid = '{CORE}'\nversion = '1.0.0'\n");
-    fs::write(root.join("Project.toml"), project)?;
+    fs::write(root.join("Project.toml"), &project)?;
     fs::write(root.join("Manifest.toml"), &manifest)?;
-    let task = environment::load(
-        root,
-        &versions::Release::parse("1.13.2")?,
-        registry,
-        Some("Adapter"),
-        None,
-    )?;
+    let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
     let resolvo::SolveError::Metadata(error) = task.solve_resolvo().unwrap_err() else {
         panic!("expected malformed registry metadata");
     };
@@ -577,12 +488,12 @@ fn resolvo_propagates_manifest_attempt_metadata_errors() -> io::Result<()> {
 
 #[test]
 fn resolvo_keeps_pins_when_other_locks_relax() -> io::Result<()> {
-    for (pinned, add, version, tree, failure) in [
-        (true, "Adapter@1", "1.0.0", "A", None),
-        (false, "Adapter@2", "1.0.0", "a", None),
-        (true, "Adapter@2", "1.0.0", "a", Some("2.0-2")),
-        (true, "Adapter@1", "1.9.0", "a", Some("release unavailable")),
-        (true, "Adapter@1", "1.0.0", "e", Some("git-tree-sha1")),
+    for (pinned, compat, version, tree, failure) in [
+        (true, "1", "1.0.0", "A", None),
+        (false, "2", "1.0.0", "a", None),
+        (true, "2", "1.0.0", "a", Some("2.0-2")),
+        (true, "1", "1.9.0", "a", Some("release unavailable")),
+        (true, "1", "1.0.0", "e", Some("git-tree-sha1")),
     ] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
@@ -591,7 +502,9 @@ fn resolvo_keeps_pins_when_other_locks_relax() -> io::Result<()> {
             root.join("Adapter/Compat.toml"),
             "['1']\nCoreLib = '1'\n['2']\nCoreLib = '2.0-2'\n",
         )?;
-        let project = format!("[deps]\nWriter = '{WRITER}'\n[compat]\nWriter = '2'\n");
+        let project = format!(
+            "[deps]\nWriter = '{WRITER}'\nAdapter = '{ADAPTER}'\n[compat]\nWriter = '2'\nAdapter = '{compat}'\n"
+        );
         let manifest = format!(
             "manifest_format = '2.0'\n\
              [[deps.CoreLib]]\nuuid = '{CORE}'\nversion = '{version}'\npinned = {pinned}\ngit-tree-sha1 = '{}'\n\
@@ -602,13 +515,7 @@ fn resolvo_keeps_pins_when_other_locks_relax() -> io::Result<()> {
         fs::write(root.join("Project.toml"), &project)?;
         let path = root.join("Manifest-v1.13.toml");
         fs::write(&path, &manifest)?;
-        let task = environment::load(
-            root,
-            &versions::Release::parse("1.13.2")?,
-            registry,
-            Some(add),
-            None,
-        )?;
+        let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
         let result = task.solve_resolvo();
         if let Some(reason) = failure {
             let error = result.unwrap_err();
@@ -645,25 +552,16 @@ fn a_missing_version_table_only_blocks_required_edges() -> io::Result<()> {
     fs::remove_file(root.join("CoreLib/Versions.toml"))?;
     let project = format!("[weakdeps]\nCoreLib = '{CORE}'\n");
     fs::write(root.join("Project.toml"), &project)?;
-    let task = environment::load(
-        root,
-        &versions::Release::parse("1.13.2")?,
-        registry,
-        None,
-        None,
-    )?;
-    for graph in [
-        task.solve_pubgrub(false, &mut Profile::default()).unwrap(),
-        task.solve_resolvo().unwrap(),
-    ] {
-        assert!(graph.packages.is_empty());
-        assert_eq!(graph.roots.weak, [CORE]);
-    }
+    let task = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)?;
+    let graph = task.solve_resolvo().unwrap();
+    assert!(graph.packages.is_empty());
+    assert_eq!(graph.roots.weak, [CORE]);
+    let project = format!("[deps]\nReader = '{READER}'\n{project}");
+    fs::write(root.join("Project.toml"), &project)?;
     let error = environment::load(
         root,
         &versions::Release::parse("1.13.2")?,
         task.registry.into_inner(),
-        Some("Reader"),
         None,
     )?
     .solve_resolvo()
@@ -689,15 +587,9 @@ fn malformed_release_keys_identify_the_registry_table() -> io::Result<()> {
         root.join("Project.toml"),
         format!("[deps]\nCoreLib = '{CORE}'\n"),
     )?;
-    let error = environment::load(
-        root,
-        &versions::Release::parse("1.13.2")?,
-        registry,
-        None,
-        None,
-    )
-    .err()
-    .expect("malformed release");
+    let error = environment::load(root, &versions::Release::parse("1.13.2")?, registry, None)
+        .err()
+        .expect("malformed release");
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert!(error.to_string().contains("CoreLib/Versions.toml"));
     assert!(error.to_string().contains("bad"));

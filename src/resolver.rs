@@ -1,23 +1,16 @@
-use std::cell::{Cell, RefCell};
-use std::cmp::Reverse;
+use anyhow::{Context, ensure};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
-use pubgrub::{
-    DefaultStringReporter, Dependencies, DependencyProvider, PackageResolutionStatistics,
-    PubGrubError, Ranges, Reporter,
-};
 
 #[cfg(test)]
 mod comparison;
 mod compat;
 mod environment;
-mod fetch;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -25,7 +18,6 @@ mod fetch;
 ))]
 pub(crate) mod install;
 #[cfg(all(
-    test,
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
@@ -33,78 +25,76 @@ pub(crate) mod install;
 mod manifest;
 mod provision;
 mod registry;
-#[cfg(test)]
 mod resolvo;
 mod runtime;
 #[cfg(test)]
 mod tests;
 mod versions;
 pub use provision::provision;
-use registry::{Registry, RegistrySource};
+use registry::Registry;
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Preview adding a registered package, optionally with NAME@COMPAT.
-    #[arg(long, conflicts_with = "update")]
-    add: Option<String>,
-
-    /// Prefer a newer version of this existing direct dependency.
-    #[arg(long)]
-    update: Option<String>,
-
-    /// Read this local registry directory, descriptor or archive.
-    #[arg(long, conflicts_with = "github_general")]
+    /// Read an unpacked local registry instead of General from JULIA_PKG_SERVER.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["registry_uuid", "registry_tree"])]
     registry: Option<PathBuf>,
 
-    /// Read General metadata on demand from this full GitHub commit SHA.
-    #[arg(long, value_parser = registry::github_revision)]
-    github_general: Option<String>,
+    /// Pin a server snapshot by registry UUID and --registry-tree.
+    #[arg(long, value_name = "UUID", requires = "registry_tree")]
+    registry_uuid: Option<uuid::Uuid>,
 
-    /// Use local metadata and source caches only.
+    /// Verify this Git tree hash for --registry-uuid.
+    #[arg(long, value_name = "SHA1", requires = "registry_uuid")]
+    registry_tree: Option<gix_hash::ObjectId>,
+
+    /// Use a local registry or a pinned cached snapshot and cached package sources only.
     #[arg(long)]
     offline: bool,
 
-    /// Bypass the persistent registry cache.
-    #[arg(long)]
-    no_registry_cache: bool,
-
-    /// Download the selected package source trees to the Julia depot.
-    #[arg(long)]
-    fetch: bool,
-
-    /// Emit stage timings and metadata traffic as a JSON line on stderr.
-    #[arg(long)]
-    profile: bool,
+    /// Override RGV_CACHE_DIR for registry snapshots and package sources.
+    #[arg(long, value_name = "DIR")]
+    cache_dir: Option<PathBuf>,
 }
 
-#[derive(Default, serde::Serialize)]
-struct Profile {
-    runtime_ms: f64,
-    registry_ms: f64,
-    project_ms: f64,
-    metadata_ms: f64,
-    search_ms: f64,
-    output_ms: f64,
-    fetch_ms: f64,
-    registry_storage: &'static str,
-    registry_preparation: registry::RegistryPreparation,
-    metadata_requests: u64,
-    metadata_response_bytes: u64,
+pub fn retired_flags(command: clap::Command) -> clap::Command {
+    let guidance = [
+        (
+            "add",
+            "Edit [deps] and [compat] in Project.toml, then run `rgv resolve` to preview and `rgv lock` to write the Manifest.",
+        ),
+        (
+            "update",
+            "Use `rgv update NAME` to update one direct dependency and write the Manifest.",
+        ),
+        (
+            "fetch",
+            "Run `rgv lock`, then `rgv sync --locked` to install packages.",
+        ),
+        (
+            "github-general",
+            "Use --registry DIR or pin a Julia package server snapshot with --registry-uuid UUID --registry-tree SHA1.",
+        ),
+        (
+            "no-registry-cache",
+            "Use --registry DIR to read an unpacked local registry directly.",
+        ),
+        ("profile", "Use tests/benchmark.py for solver measurements."),
+    ];
+    command.args(guidance.map(|(name, tip)| {
+        clap::Arg::new(name)
+            .long(name)
+            .hide(true)
+            .num_args(0..=1)
+            .default_missing_value("")
+            .value_parser(clap::builder::UnknownArgumentValueParser::suggest(tip))
+    }))
 }
 
-fn ms(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1000.0
-}
-
-struct MetadataTimer<'a> {
-    start: Instant,
-    total: &'a Cell<Duration>,
-}
-
-impl Drop for MetadataTimer<'_> {
-    fn drop(&mut self) {
-        self.total.set(self.total.get() + self.start.elapsed());
-    }
+#[derive(Clone, Copy)]
+pub enum LockIntent<'a> {
+    Refresh,
+    Upgrade(&'a str),
+    UpgradeAll,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -119,8 +109,6 @@ impl fmt::Display for Package {
     }
 }
 
-// PubGrub works on the sorted release ordinals of the selected Julia registry.
-// Ordinal zero permits a package to remain absent when only weak edges require it.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Version {
     ordinal: usize,
@@ -193,32 +181,6 @@ struct SolveGraph {
     packages: BTreeMap<String, SelectedPackage>,
 }
 
-#[cfg(test)]
-struct Preview {
-    graph: SolveGraph,
-    report: Vec<u8>,
-}
-
-struct PackageVersions {
-    versions: Vec<String>,
-    builtin: bool,
-}
-
-struct Domain {
-    versions: Vec<Version>,
-    builtin: bool,
-}
-
-type Restrictions = Ranges<Version>;
-type PackageDependencies = Dependencies<Package, Restrictions, String>;
-
-struct Resolver<'a> {
-    task: &'a SolveTask,
-    domains: RefCell<HashMap<String, Domain>>,
-    preserve_manifest: Cell<bool>,
-    metadata_time: Option<Cell<Duration>>,
-}
-
 impl SolveTask {
     fn preferred_lock(&self, package: &Package) -> Option<&LockedVersion> {
         self.locked.iter().find(|entry| {
@@ -226,99 +188,7 @@ impl SolveTask {
                 && (entry.kind != LockKind::Ordinary || self.update.as_ref() != Some(&package.uuid))
         })
     }
-}
 
-impl Resolver<'_> {
-    fn dependencies(&self, edges: &[Edge]) -> io::Result<PackageDependencies> {
-        let mut domains = self.domains.borrow_mut();
-        let mut dependencies = Vec::with_capacity(edges.len());
-        for edge in edges {
-            let uuid = &edge.package.uuid;
-            if !domains.contains_key(uuid) {
-                let release = self.task.registry.borrow_mut().versions(uuid)?;
-                let versions = std::iter::once("absent".into())
-                    .chain(release.versions)
-                    .enumerate()
-                    .map(|(ordinal, label)| Version { ordinal, label })
-                    .collect();
-                domains.insert(
-                    uuid.clone(),
-                    Domain {
-                        versions,
-                        builtin: release.builtin,
-                    },
-                );
-            }
-
-            let domain = &domains[uuid];
-            if edge.ranges.is_empty() && !edge.optional {
-                let reason = if domain.builtin {
-                    format!(
-                        "because it requires {} {}, but {} is available",
-                        edge.package, edge.compat, domain.versions[1]
-                    )
-                } else {
-                    format!(
-                        "because it requires {} {}, which has no matching release in the registry",
-                        edge.package, edge.compat
-                    )
-                };
-                return Ok(Dependencies::Unavailable(reason));
-            }
-            let mut allowed = if edge.optional {
-                Ranges::singleton(domain.versions[0].clone())
-            } else {
-                Ranges::empty()
-            };
-            for &[first, last] in &edge.ranges {
-                let span = Ranges::from_range_bounds(
-                    domain.versions[first].clone()..=domain.versions[last].clone(),
-                );
-                allowed = allowed.union(&span);
-            }
-            if self.preserve_manifest.get()
-                && let Some(lock) = self.task.preferred_lock(&edge.package)
-            {
-                let current = &lock.version;
-                let preserve: Restrictions = domain
-                    .versions
-                    .iter()
-                    .filter(|v| v.ordinal == 0 || &v.label == current)
-                    .fold(Ranges::empty(), |range, v| {
-                        range.union(&Ranges::singleton(v.clone()))
-                    });
-                allowed = allowed.intersection(&preserve);
-                if allowed.is_empty() {
-                    return Ok(Dependencies::Unavailable(format!(
-                        "because {} cannot stay at Manifest version {current}",
-                        edge.package
-                    )));
-                }
-            }
-            dependencies.push((edge.package.clone(), allowed));
-        }
-        Ok(Dependencies::Available(dependencies.into_iter().collect()))
-    }
-}
-
-impl SolveGraph {
-    fn selected_sources(&self) -> Vec<(String, String, String)> {
-        let mut rows = self
-            .packages
-            .iter()
-            .filter_map(|(uuid, package)| match &package.source {
-                Source::Registered { tree, .. } => {
-                    Some((package.name.clone(), uuid.clone(), tree.clone()))
-                }
-                Source::Stdlib => None,
-            })
-            .collect::<Vec<_>>();
-        rows.sort();
-        rows
-    }
-}
-
-impl SolveTask {
     fn graph(&self, selected: BTreeMap<String, usize>) -> io::Result<SolveGraph> {
         let mut registry = self.registry.borrow_mut();
         let mut packages = BTreeMap::new();
@@ -333,91 +203,6 @@ impl SolveTask {
             roots: self.dependencies.links.clone(),
             packages,
         })
-    }
-
-    fn solve_pubgrub(
-        &self,
-        profile_enabled: bool,
-        profile: &mut Profile,
-    ) -> Result<SolveGraph, String> {
-        if let Some(lock) = self
-            .locked
-            .iter()
-            .find(|lock| lock.kind != LockKind::Ordinary)
-        {
-            return Err(format!(
-                "{} ({}) uses an unsupported pin",
-                lock.package, lock.package.uuid
-            ));
-        }
-        let root = Package {
-            uuid: String::new(),
-            name: self.project.clone(),
-        };
-        let version = Version {
-            ordinal: 1,
-            label: "0.0.0".into(),
-        };
-        let root_domain = Domain {
-            versions: vec![version.clone()],
-            builtin: true,
-        };
-        let resolver = Resolver {
-            task: self,
-            domains: RefCell::new(HashMap::from([(root.uuid.clone(), root_domain)])),
-            preserve_manifest: Cell::new(!self.locked.is_empty()),
-            metadata_time: profile_enabled.then(Cell::default),
-        };
-        let start = Instant::now();
-        let first = pubgrub::resolve(&resolver, root.clone(), version.clone());
-        let solution = match first {
-            Err(PubGrubError::NoSolution(_)) if resolver.preserve_manifest.replace(false) => {
-                pubgrub::resolve(&resolver, root, version)
-            }
-            result => result,
-        };
-        let metadata = resolver
-            .metadata_time
-            .as_ref()
-            .map_or(Duration::ZERO, Cell::get);
-        profile.search_ms = ms(start.elapsed().saturating_sub(metadata));
-        profile.metadata_ms = ms(metadata);
-        (profile.metadata_requests, profile.metadata_response_bytes) =
-            self.registry.borrow().traffic();
-
-        let start = Instant::now();
-        let result = match solution {
-            Ok(solution) => {
-                let selected = solution
-                    .into_iter()
-                    .filter(|(package, version)| !package.uuid.is_empty() && version.ordinal != 0)
-                    .map(|(package, version)| (package.uuid, version.ordinal))
-                    .collect();
-                self.graph(selected).map_err(|error| error.to_string())
-            }
-            Err(PubGrubError::NoSolution(tree)) => {
-                let explanation = DefaultStringReporter::report(&tree);
-                Err(format!(
-                    "no compatible dependency resolution\n{explanation}"
-                ))
-            }
-            Err(error) => Err(format!("dependency resolution stopped: {error}")),
-        };
-        profile.output_ms = ms(start.elapsed());
-        result
-    }
-
-    #[cfg(test)]
-    fn preview_resolvo(&self) -> Result<Preview, resolvo::SolveError> {
-        let graph = self.solve_resolvo()?;
-        let mut report = Vec::new();
-        self.write_report(&graph, &mut report, true)
-            .expect("writing to a Vec cannot fail");
-        Ok(Preview { graph, report })
-    }
-
-    fn write_changes(&self, graph: &SolveGraph, out: impl io::Write) -> io::Result<()> {
-        self.write_report(graph, out, false)
     }
 
     fn write_report(
@@ -450,7 +235,8 @@ impl SolveTask {
 
         writeln!(
             out,
-            "Preview for {} with Julia {} and registry {}",
+            "{} for {} with Julia {} and registry {}",
+            if show_kept { "Preview" } else { "Changes" },
             self.project,
             self.julia,
             self.registry.borrow().name()
@@ -477,74 +263,6 @@ impl SolveTask {
             out,
             "{changed} package changes; {unchanged} kept at their Manifest versions"
         )
-    }
-}
-
-impl DependencyProvider for Resolver<'_> {
-    type P = Package;
-    type V = Version;
-    type VS = Restrictions;
-    type Priority = (bool, Reverse<usize>);
-    type M = String;
-    type Err = io::Error;
-
-    fn prioritize(
-        &self,
-        package: &Package,
-        range: &Restrictions,
-        _: &PackageResolutionStatistics,
-    ) -> Self::Priority {
-        let domains = self.domains.borrow();
-        let compatible = domains[&package.uuid]
-            .versions
-            .iter()
-            .filter(|v| range.contains(v))
-            .count();
-        (
-            self.task.update.as_ref() == Some(&package.uuid),
-            Reverse(compatible),
-        )
-    }
-
-    fn choose_version(
-        &self,
-        package: &Package,
-        range: &Restrictions,
-    ) -> io::Result<Option<Version>> {
-        let domains = self.domains.borrow();
-        let candidates = &domains[&package.uuid].versions;
-        if range.contains(&candidates[0]) {
-            return Ok(Some(candidates[0].clone()));
-        }
-        let allowed = candidates[1..].iter().rev().filter(|v| range.contains(v));
-        let preferred = self
-            .task
-            .preferred_lock(package)
-            .and_then(|lock| allowed.clone().find(|v| v.label == lock.version));
-        Ok(preferred.or_else(|| allowed.into_iter().next()).cloned())
-    }
-
-    fn get_dependencies(
-        &self,
-        package: &Package,
-        version: &Version,
-    ) -> io::Result<PackageDependencies> {
-        let _timer = self.metadata_time.as_ref().map(|total| MetadataTimer {
-            start: Instant::now(),
-            total,
-        });
-        if package.uuid.is_empty() {
-            return self.dependencies(&self.task.dependencies.edges);
-        }
-        if version.ordinal == 0 {
-            return Ok(Dependencies::Available(Default::default()));
-        }
-        let requirements = self
-            .task
-            .registry
-            .borrow_mut()
-            .dependencies(&package.uuid, version.ordinal)?;
-        self.dependencies(&requirements.edges)
     }
 }
 
@@ -591,8 +309,6 @@ pub fn restore(
     depot_path: Option<&OsStr>,
     options: &crate::Restore,
 ) -> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
-
     let runtime =
         runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), depot_path)?;
     let lock = environment::locked::read_for(directory, &runtime.version)?
@@ -602,23 +318,7 @@ pub fn restore(
         .clone()
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
-    let server = match env::var("JULIA_PKG_SERVER") {
-        Ok(value) => Some(value),
-        Err(env::VarError::NotPresent) => None,
-        Err(error) => return Err(error).context("read JULIA_PKG_SERVER"),
-    };
-    let offline = options.offline || enabled("JULIA_PKG_OFFLINE") || server.as_deref() == Some("");
-    let server = reqwest::Url::parse(
-        server
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("https://pkg.julialang.org"),
-    )
-    .context("invalid JULIA_PKG_SERVER")?;
-    ensure!(
-        matches!(server.scheme(), "https" | "http"),
-        "JULIA_PKG_SERVER must use HTTP or HTTPS"
-    );
+    let (server, offline) = package_server(options.offline)?;
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let target = install::Target {
@@ -662,75 +362,112 @@ pub fn restore(
     anyhow::bail!("native restore requires Linux x86-64 or ARM64 with glibc")
 }
 
+fn package_server(offline: bool) -> anyhow::Result<(reqwest::Url, bool)> {
+    let server = match env::var("JULIA_PKG_SERVER") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error).context("read JULIA_PKG_SERVER"),
+    };
+    let offline = offline || enabled("JULIA_PKG_OFFLINE") || server.as_deref() == Some("");
+    let server = reqwest::Url::parse(
+        server
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://pkg.julialang.org"),
+    )
+    .context("invalid JULIA_PKG_SERVER")?;
+    ensure!(
+        matches!(server.scheme(), "https" | "http"),
+        "JULIA_PKG_SERVER must use HTTP or HTTPS"
+    );
+    Ok((server, offline))
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
 pub fn run(
     cli: &crate::Cli,
     directory: &Path,
-    depot_path: Option<&OsStr>,
     options: &Options,
-) -> Result<(), String> {
-    let mut profile = Profile::default();
-    let start = Instant::now();
-    let runtime = runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), depot_path)
-        .map_err(|error| error.to_string())?;
-    profile.runtime_ms = ms(start.elapsed());
+    intent: Option<LockIntent<'_>>,
+) -> anyhow::Result<()> {
+    use registry::snapshot::{Snapshot, Source};
 
-    let offline = options.offline || enabled("JULIA_PKG_OFFLINE");
-    let source = if let Some(commit) = options.github_general.as_deref() {
-        RegistrySource::Github { commit, offline }
-    } else if let Some(path) = options.registry.as_deref() {
-        RegistrySource::Snapshot(path)
-    } else {
-        let packed = std::env::var_os("JULIA_PKG_SERVER").is_none_or(|value| !value.is_empty())
-            && !enabled("JULIA_PKG_UNPACK_REGISTRY");
-        RegistrySource::Installed {
-            depots: &runtime.depots,
-            packed,
+    let runtime = runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), None)?;
+    let version = &runtime.version;
+    let (server, offline) = package_server(options.offline)?;
+    let cache = options
+        .cache_dir
+        .clone()
+        .or_else(cache_root)
+        .context("cannot locate the cache, pass --cache-dir")?;
+    let open_registry = || -> anyhow::Result<Registry> {
+        if let Some(dir) = &options.registry {
+            return Ok(Registry::local(dir, runtime.stdlibs, version)?);
         }
-    };
-    let start = Instant::now();
-    let registry = Registry::open(
-        source,
-        !options.no_registry_cache,
-        runtime.version.core < [1, 13, 0],
-        runtime.stdlibs,
-        runtime.version.to_string(),
-        &mut profile.registry_preparation,
-    )
-    .map_err(|error| error.to_string())?;
-    profile.registry_ms = ms(start.elapsed());
-    profile.registry_storage = registry.storage();
-
-    let start = Instant::now();
-    let task = environment::load(
-        directory,
-        &runtime.version,
-        registry,
-        options.add.as_deref(),
-        options.update.as_deref(),
-    )
-    .map_err(|error| error.to_string())?;
-    profile.project_ms = ms(start.elapsed());
-    let result = task
-        .solve_pubgrub(options.profile, &mut profile)
-        .and_then(|graph| {
-            let start = Instant::now();
-            let sources = options.fetch.then(|| graph.selected_sources());
-            task.write_changes(&graph, io::stdout().lock())
-                .map_err(|error| error.to_string())?;
-            profile.output_ms += ms(start.elapsed());
-            if let Some(sources) = sources {
-                let start = Instant::now();
-                let result = fetch::sources(&runtime.binary, depot_path, offline, &sources);
-                profile.fetch_ms = ms(start.elapsed());
-                result.map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        });
-    if options.profile {
+        let snapshot = match options.registry_uuid.zip(options.registry_tree) {
+            Some((uuid, tree)) => Snapshot { uuid, tree },
+            None if offline => anyhow::bail!(
+                "offline resolution requires --registry DIR or a cached snapshot pinned with --registry-uuid UUID --registry-tree SHA1"
+            ),
+            None => Snapshot::general(&server)?,
+        };
         eprintln!(
-            "rgv-profile {}",
-            serde_json::to_string(&profile).expect("serializable profile")
+            "rgv: registry snapshot --registry-uuid {} --registry-tree {}",
+            snapshot.uuid, snapshot.tree
         );
+        let source = if offline {
+            Source::Offline
+        } else {
+            Source::Server(&server)
+        };
+        snapshot.open(&cache, source, runtime.stdlibs, version)
+    };
+
+    if let Some(intent) = intent {
+        let sources = install::package_sources(&cache, &server, offline);
+        manifest::write(directory, version, open_registry, intent, sources, |_| {
+            Ok(())
+        })
+    } else {
+        preview(directory, version, open_registry()?)
     }
-    result
+}
+
+fn preview(
+    directory: &Path,
+    version: &versions::Release,
+    registry: Registry,
+) -> anyhow::Result<()> {
+    let task = environment::load(directory, version, registry, None)?;
+    let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
+    task.write_report(&graph, io::stdout().lock(), true)?;
+    Ok(())
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+)))]
+pub fn run(
+    cli: &crate::Cli,
+    directory: &Path,
+    options: &Options,
+    intent: Option<LockIntent<'_>>,
+) -> anyhow::Result<()> {
+    ensure!(
+        intent.is_none(),
+        "Manifest generation requires Linux x86-64 or ARM64 with glibc"
+    );
+    let dir = options
+        .registry
+        .as_deref()
+        .context("pass --registry DIR on this platform")?;
+    let runtime = runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), None)?;
+    let registry = Registry::local(dir, runtime.stdlibs, &runtime.version)?;
+    preview(directory, &runtime.version, registry)
 }

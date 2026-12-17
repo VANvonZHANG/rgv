@@ -8,14 +8,13 @@ import select
 import subprocess
 
 from locked import inputs, mirror_server, restore, restore_env
-from manifest import INSTANTIATE, compare, generate, julia_run, run_writer
+from manifest import INSTANTIATE, compare, fault_writer, generate, julia_run, run_writer
 from manifest_refresh import RESOLVE, fixtures, project
 
 
 @contextmanager
-def paused(binary, directory, registry, env, point):
-    command = [binary, "--ignored", "--exact", "resolver::manifest::tests::generate", "--nocapture"]
-    settings = dict(env, RGV_TEST_REGISTRY=str(registry), RGV_TEST_PAUSE=point)
+def paused(binary, directory, registry, env, point, *action):
+    command, settings = fault_writer(binary, registry, env, action, RGV_TEST_PAUSE=point)
     with subprocess.Popen(command, cwd=directory, env=settings, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         try:
@@ -60,7 +59,7 @@ def check_publish(root, julia, binary, artifacts):
         def failures():
             before = inputs(native)
             for phase in ("write", "replace"):
-                result = run_writer(binary, native, registry, dict(env, RGV_TEST_FAIL=phase))
+                result = run_writer(binary, native, registry, env, fail=phase)
                 assert result.returncode != 0 and f"injected {phase}" in result.stdout, result
                 assert inputs(native) == before
             with writer("staged") as proc:

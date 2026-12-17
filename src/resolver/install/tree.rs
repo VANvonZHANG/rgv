@@ -106,7 +106,6 @@ pub(in crate::resolver) fn tree_id(root: &Path, directory: &Path) -> Result<Obje
 }
 
 impl VerifiedTree {
-    #[cfg(test)]
     pub(super) fn into_path(self) -> PathBuf {
         self.path
     }

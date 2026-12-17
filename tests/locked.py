@@ -98,6 +98,12 @@ def check_dispatch(root, env):
         result = subprocess.run([*cli, *args], env=env, text=True, capture_output=True)
         assert result.returncode == 2 and "--locked" in result.stderr, result.stderr
         assert not log.exists()
+    before = inputs(project)
+    for command in ("lock", "update"):
+        result = subprocess.run([*cli, command, "--offline"], env=env, text=True, capture_output=True)
+        assert result.returncode == 1 and "requires Julia 1.13" in result.stderr, result.stderr
+        assert inputs(project) == before and not log.exists()
+        assert not (root / "depot").exists() and not Path(env["RGV_CACHE_DIR"]).exists()
     plain = subprocess.run([*cli, "sync"], env=env, text=True, capture_output=True)
     assert plain.returncode == 42 and "Pkg" in plain.stderr, plain.stderr
     assert "Pkg.instantiate" in log.read_text()

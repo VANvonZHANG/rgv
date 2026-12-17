@@ -51,19 +51,18 @@ def check_full(root, julia, binary, artifacts):
 
         depot = root / "writer-depot"
         env = restore_env(root, url, julia)
-        env.update(JULIA_DEPOT_PATH=str(depot), RUST_TEST_NOCAPTURE="1", RGV_TEST_UPGRADE_ALL="1")
+        env["JULIA_DEPOT_PATH"] = str(depot)
 
-        def unchanged(message, *, success=False, downloads=False, **settings):
+        def unchanged(message, *, success=False, downloads=False, fail=None, **settings):
             requests.clear()
             os.utime(lock, (1, 1))
             original = inputs(native)
-            result = run_writer(binary, native, registry, dict(env, **settings))
+            result = run_writer(binary, native, registry, dict(env, **settings), "update", fail=fail)
             assert (result.returncode == 0) == success and message in result.stdout, result.stdout
             assert not changes(result) and not depot.exists(), result.stdout
             assert inputs(native) == original and lock.stat().st_mtime_ns == 1_000_000_000
             assert downloads or not requests, requests
 
-        unchanged("either a named or a full upgrade", RGV_TEST_UPGRADE="Reader")
         (native / "Project.toml").write_bytes(project())
         unchanged("requires a current Manifest")
         (native / "Project.toml").write_bytes(config)
@@ -83,16 +82,16 @@ def check_full(root, julia, binary, artifacts):
                                              trees["1.0.0"]["git-tree-sha1"]))
         unchanged("source version mismatch for Other", downloads=True)
         versions.write_text(original)
-        unchanged("injected replace failure", downloads=True, RGV_TEST_FAIL="replace")
+        unchanged("injected replace failure", downloads=True, fail="replace")
 
         restore("sync", native, root / "prior-depot", dict(env, RGV_CACHE_DIR=str(root / "prior-cache")))
         original = inputs(native)
-        with paused(binary, native, registry, env, "staged") as proc:
+        with paused(binary, native, registry, env, "staged", "update") as proc:
             proc.kill()
             assert proc.wait(timeout=10) < 0
         assert lock.read_bytes() == prior and not depot.exists()
         assert list(native.glob(".rgv-manifest-*.tmp"))
-        result = run_writer(binary, native, registry, env)
+        result = run_writer(binary, native, registry, env, "update")
         assert result.returncode == 0, result.stdout
         assert changes(result) == [f"~ {name} [{IDS[name]}] 1.0.0 -> 2.0.0" for name in moved]
         actual = lock.read_bytes()
@@ -141,15 +140,13 @@ def check_constraints(root, binary, mirror, registry, env, prior):
     (root / "Project.toml").write_bytes(config)
     lock = root / "Manifest.toml"
     lock.write_bytes(prior)
-    refresh = env.copy()
-    del refresh["RGV_TEST_UPGRADE_ALL"]
-    initial = generate(binary, root, registry, refresh)
+    initial = generate(binary, root, registry, env)
     before = tomllib.loads(initial.decode())["deps"]
 
     release("Codec_jll", codec, "1.0.0+10")
     release("Codec_jll", codec, "1.0.0+11", yanked=True)
     (registry / "Other/Compat.toml").write_text('["2"]\njulia = "1.14"\n')
-    result = run_writer(binary, root, registry, env)
+    result = run_writer(binary, root, registry, env, "update")
     assert result.returncode == 0, result.stdout
     assert changes(result) == [f"~ Codec_jll [{codec}] 1.0.0+2 -> 1.0.0+10"], result.stdout
     built = tomllib.loads(lock.read_text())["deps"]
@@ -162,7 +159,7 @@ def check_constraints(root, binary, mirror, registry, env, prior):
     for version in ("2.0.0", "3.0.0"):
         release("Shared", IDS["Shared"], version, "[weakdeps]\n" + weak)
 
-    result = run_writer(binary, root, registry, env)
+    result = run_writer(binary, root, registry, env, "update")
     assert result.returncode == 0, result.stdout
     assert changes(result) == [f'~ Shared [{IDS["Shared"]}] 1.0.0 -> 2.0.0'], result.stdout
     after = tomllib.loads(lock.read_text())["deps"]
