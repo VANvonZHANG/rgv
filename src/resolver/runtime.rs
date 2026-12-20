@@ -207,24 +207,24 @@ fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf
         .or(config.default.as_deref())
         .ok_or_else(|| io::Error::other("no default Juliaup channel"))?;
     let mut seen = HashSet::new();
-    loop {
+    let path = loop {
         if !seen.insert(name) {
             return Err(io::Error::other("cycle in Juliaup channel aliases"));
         }
         match config.installed_channels.get(name) {
             Some(Channel::System { version }) => {
-                return config
+                break config
                     .installed_versions
                     .get(version)
                     .map(|v| v.binary(&root))
                     .ok_or_else(|| {
-                        io::Error::other(format!("missing Juliaup installation {version}"))
-                    });
+                        io::Error::other(format!(
+                            "Juliaup channel {name} refers to missing installation {version}"
+                        ))
+                    })?;
             }
-            Some(Channel::Direct(install)) => return Ok(install.binary(&root)),
-            Some(Channel::Linked { command, args }) if args.is_empty() => {
-                return executable(command);
-            }
+            Some(Channel::Direct(install)) => break install.binary(&root),
+            Some(Channel::Linked { command, args }) if args.is_empty() => break command.clone(),
             Some(Channel::Alias { target, args }) if args.is_empty() => name = target,
             Some(_) => {
                 return Err(io::Error::other(
@@ -237,7 +237,16 @@ fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf
                 )));
             }
         }
+    };
+    let binary = executable(&path)
+        .map_err(|e| io::Error::new(e.kind(), format!("Juliaup channel {name}: {e}")))?;
+    if is_launcher(&binary) {
+        return Err(io::Error::other(format!(
+            "Juliaup channel {name} points to a launcher at {}. Select an installed Julia",
+            binary.display()
+        )));
     }
+    Ok(binary)
 }
 
 fn home() -> io::Result<PathBuf> {
@@ -258,23 +267,15 @@ pub(crate) fn julia_command(
 ) -> anyhow::Result<Command> {
     use anyhow::Context;
 
-    let binary = executable(Path::new(&cli.julia))?;
-    let direct = if cli.channel.is_some() || is_launcher(&binary) {
-        None
-    } else {
-        let runtime = Runtime::from_binary(binary, depot_path)?;
-        super::environment::locked::check_julia(project, &runtime.version).with_context(|| {
-            format!("check Julia compatibility for {}", runtime.binary.display())
-        })?;
-        Some(runtime)
-    };
-    let program = direct
-        .as_ref()
-        .map_or(cli.julia.as_os_str(), |runtime| runtime.binary.as_os_str());
-    let mut command = Command::new(program);
-    if let Some(channel) = &cli.channel {
-        command.arg(format!("+{channel}"));
-    }
+    let runtime = Runtime::read(project, &cli.julia, cli.channel.as_deref(), depot_path)?;
+    super::environment::locked::check_julia(project, &runtime.version).with_context(|| {
+        let path = runtime.binary.display();
+        match &cli.channel {
+            Some(name) => format!("Juliaup channel {name} ({path})"),
+            None => format!("check Julia compatibility for {path}"),
+        }
+    })?;
+    let mut command = Command::new(&runtime.binary);
     let mut project_arg = OsString::from("--project=");
     project_arg.push(project);
     command
@@ -293,9 +294,7 @@ pub(crate) fn julia_command(
     if matches!(
         cli.action,
         crate::Action::Run { .. } | crate::Action::Precompile { .. }
-    ) && let Some(runtime) = direct
-        .or_else(|| Runtime::read(project, &cli.julia, cli.channel.as_deref(), depot_path).ok())
-    {
+    ) {
         super::install::builds::activate(&mut command, project, &runtime)
             .context("load Julia builds")?;
     }
@@ -390,14 +389,10 @@ impl Runtime {
     ) -> io::Result<Self> {
         let mut binary = executable(Path::new(command))?;
         if is_launcher(&binary) {
-            binary = juliaup_binary(channel, project)?.canonicalize()?;
+            binary = juliaup_binary(channel, project)?;
         } else if channel.is_some() {
             return Err(io::Error::other("--channel requires a Juliaup launcher"));
         }
-        Self::from_binary(binary, depot_path)
-    }
-
-    fn from_binary(binary: PathBuf, depot_path: Option<&OsStr>) -> io::Result<Self> {
         let root = binary
             .parent()
             .and_then(Path::parent)

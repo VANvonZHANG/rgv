@@ -88,6 +88,7 @@ const TARGET: Target<'_> = Target {
     arch: "x86_64",
     os: "linux",
     libc: "glibc",
+    julia_version: "1.12.7",
     tags: &|| panic!("basic platform matching must not query Julia"),
     allow_build_scripts: false,
     selector: None,

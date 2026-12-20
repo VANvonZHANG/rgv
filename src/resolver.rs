@@ -328,6 +328,7 @@ pub fn restore(
         arch: env::consts::ARCH,
         os: env::consts::OS,
         libc: "glibc",
+        julia_version: &runtime.version.to_string(),
         tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
         allow_build_scripts: options.allow_build_scripts,
         selector: if options.allow_artifact_hooks {
