@@ -17,9 +17,9 @@ struct Cli {
     #[arg(long, global = true, default_value = ".")]
     project: PathBuf,
 
-    /// Julia executable or Juliaup launcher.
-    #[arg(long, global = true, default_value = "julia")]
-    julia: OsString,
+    /// Julia executable or Juliaup launcher. Defaults to Julia in the active Pixi environment or on PATH.
+    #[arg(long, global = true)]
+    julia: Option<OsString>,
 
     /// Installed Juliaup channel, for example 1.13.2 or lts. Requires a Juliaup launcher.
     #[arg(long, global = true)]
@@ -187,7 +187,7 @@ impl Cli {
         }
 
         if let Action::Provision = self.action {
-            if self.julia != "julia" || self.channel.is_some() || self.depot.is_some() {
+            if self.julia.is_some() || self.channel.is_some() || self.depot.is_some() {
                 return Err(
                     "provision does not accept a Julia executable, channel or depot".into(),
                 );
