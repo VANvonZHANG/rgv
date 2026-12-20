@@ -21,7 +21,7 @@ struct Cli {
     #[arg(long, global = true, default_value = "julia")]
     julia: OsString,
 
-    /// Juliaup channel, for example 1.13.2 or lts.
+    /// Installed Juliaup channel, for example 1.13.2 or lts. Requires a Juliaup launcher.
     #[arg(long, global = true)]
     channel: Option<String>,
 
@@ -269,7 +269,7 @@ impl Cli {
         let start = Instant::now();
         let status = julia
             .status()
-            .map_err(|error| format!("launch {:?}: {error}", self.julia))?;
+            .map_err(|error| format!("launch {:?}: {error}", julia.get_program()))?;
         eprintln!(
             "rgv: {phase} {:.3} s ({status})",
             start.elapsed().as_secs_f64()

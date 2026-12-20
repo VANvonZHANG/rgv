@@ -19,6 +19,7 @@ pub(crate) struct Target<'a> {
     pub(crate) arch: &'a str,
     pub(crate) os: &'a str,
     pub(crate) libc: &'a str,
+    pub(crate) julia_version: &'a str,
     pub(crate) tags: &'a dyn Fn() -> Result<&'a Tags>,
     pub(crate) allow_build_scripts: bool,
     pub(crate) selector: Option<&'a Selector<'a>>,
@@ -139,19 +140,22 @@ fn select_variant(rows: Vec<Value>, target: Target<'_>) -> Result<Binding> {
         }
         let (tags, binding) = variant.split()?;
         let mut score = 0;
-        if !tags.is_empty() {
-            let platform = (target.tags)()?;
-            host = Some(platform);
-            // Relative to a generic build, each shared tag removes one mismatch.
-            for (key, value) in &tags {
-                if let Some(actual) = platform.get(key) {
-                    if !compatible(key, value, actual).with_context(|| format!("compare {key}"))? {
-                        continue 'candidate;
-                    }
-                    score += 1;
-                } else {
-                    score -= 1;
+        // Relative to a generic build, each shared tag removes one mismatch.
+        for (key, value) in &tags {
+            let actual = if key == "julia_version" {
+                Some(target.julia_version)
+            } else {
+                let platform = (target.tags)()?;
+                host = Some(platform);
+                platform.get(key).map(String::as_str)
+            };
+            if let Some(actual) = actual {
+                if !compatible(key, value, actual).with_context(|| format!("compare {key}"))? {
+                    continue 'candidate;
                 }
+                score += 1;
+            } else {
+                score -= 1;
             }
         }
         let (lower, upper) = triplet_bounds(&tags)?;
@@ -159,7 +163,10 @@ fn select_variant(rows: Vec<Value>, target: Target<'_>) -> Result<Binding> {
     }
     let ((score, lower, _), binding) = candidates.pop_last().with_context(|| match host {
         Some(tags) => format!("no matching platform for target tags {tags:?}"),
-        None => "no matching platform".to_owned(),
+        None => format!(
+            "no matching platform (julia_version={})",
+            target.julia_version
+        ),
     })?;
     ensure!(
         !candidates
@@ -315,6 +322,7 @@ mod tests {
         arch: "x86_64",
         os: "linux",
         libc: "glibc",
+        julia_version: "1.12.7",
         tags: &|| unreachable!("a basic match does not require a Julia probe"),
         allow_build_scripts: false,
         selector: None,
@@ -354,7 +362,6 @@ mod tests {
     #[test]
     fn selects_compatible_tags_and_breaks_ties_like_julia() -> Result<()> {
         let host = Tags::from([
-            ("julia_version".into(), "1.12.7".into()),
             ("libstdcxx_version".into(), "3.4.30".into()),
             ("libgfortran_version".into(), "5.0.0".into()),
             ("cxxstring_abi".into(), "cxx11".into()),

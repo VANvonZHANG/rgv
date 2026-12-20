@@ -16,7 +16,9 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. Use Julia 1.13 to write Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64). Use `--channel` to select an installed Juliaup channel or `--julia` to point to a Julia executable.
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. Use Julia 1.13 to write Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64).
+
+Use `--julia /path/to/bin/julia` to select an installed Julia. If `julia` on `PATH` is a Juliaup launcher, use `--channel` to select an installed channel. You can also pass the launcher path with `--julia`. An explicit channel takes precedence over `JULIAUP_CHANNEL` and the default. RGV reads the local Juliaup configuration and runs the selected Julia directly. A missing channel stops the command without a download.
 
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
@@ -92,7 +94,7 @@ Use `sync --locked` or `instantiate --locked` with a current Manifest (format 2.
 
 The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same Manifest with an external Julia 1.12.7 on Linux x86-64 and ARM64 with glibc. RGV installs registered source trees and static, eager Artifacts by default. Set `JULIA_PKG_SERVER` to select a package server. RGV reports unsupported inputs such as absolute development paths. A native error stops the command.
 
-For static Artifacts, RGV first checks the CPU architecture, operating system, and libc. If a candidate also specifies ABI or extended tags, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
+For static Artifacts, RGV checks the CPU architecture, operating system, libc and `julia_version` without starting Julia. For other tags, such as the C++ string ABI, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
 
 To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
 
