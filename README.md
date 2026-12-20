@@ -10,6 +10,8 @@ Rust reads the project and solves it with resolvo. Julia loads packages and runs
 
 You can use RGV with an existing Julia installation. In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. RGV uses that executable to restore Julia packages from `Manifest.toml` into a Julia depot. For standalone projects, [provision Julia with Rattler](#install-julia-for-a-project) in the project's `.rgv/env/` directory. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
 
+[Run the Pixi Zstd example](examples/pixi-zstd/README.md) to restore a Julia subproject in a named environment, check the loaded library and pass arguments to a Julia script.
+
 ## Why RGV?
 
 R and G stand for red and green in Julia's three-dot icon. We chose V for *violet*, a nod to the purple dot and to *ultraviolet*, the inspiration for uv's name. The project was previously called `jv`. [Naming notes](docs/notes/naming.md)
