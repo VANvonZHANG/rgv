@@ -249,6 +249,19 @@ fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf
     Ok(binary)
 }
 
+fn requested_binary(project: &Path, command: &OsStr, channel: Option<&str>) -> io::Result<PathBuf> {
+    let binary = executable(Path::new(command))?;
+    if is_launcher(&binary) {
+        return juliaup_binary(channel, project);
+    }
+    if let Some(channel) = channel {
+        return Err(io::Error::other(format!(
+            "--channel {channel} requires a Juliaup launcher"
+        )));
+    }
+    Ok(binary)
+}
+
 fn home() -> io::Result<PathBuf> {
     env::home_dir().ok_or_else(|| io::Error::other("cannot locate home directory"))
 }
@@ -267,7 +280,7 @@ pub(crate) fn julia_command(
 ) -> anyhow::Result<Command> {
     use anyhow::Context;
 
-    let runtime = Runtime::read(project, &cli.julia, cli.channel.as_deref(), depot_path)?;
+    let runtime = Runtime::for_cli(cli, project, depot_path)?;
     super::environment::locked::check_julia(project, &runtime.version).with_context(|| {
         let path = runtime.binary.display();
         match &cli.channel {
@@ -381,18 +394,69 @@ impl Runtime {
         Ok(tags)
     }
 
+    pub(super) fn for_cli(
+        cli: &crate::Cli,
+        project: &Path,
+        depot_path: Option<&OsStr>,
+    ) -> anyhow::Result<Self> {
+        use anyhow::{Context, ensure};
+
+        let command = cli.julia.as_deref().unwrap_or(OsStr::new("julia"));
+        let channel = cli.channel.as_deref();
+        let Some(name) = env::var_os("PIXI_ENVIRONMENT_NAME").filter(|s| !s.is_empty()) else {
+            return Ok(Self::read(project, command, channel, depot_path)?);
+        };
+        let environment = format!("Pixi environment {}", name.to_string_lossy());
+        let prefix = env::var_os("CONDA_PREFIX")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .with_context(|| format!("{environment} requires an absolute CONDA_PREFIX"))?;
+        let prefix = prefix
+            .canonicalize()
+            .with_context(|| format!("locate {environment} at {}", prefix.display()))?;
+        let binary = if cli.julia.is_none() && channel.is_none() {
+            let path = prefix
+                .join("bin")
+                .join(format!("julia{}", env::consts::EXE_SUFFIX));
+            path.canonicalize()
+                .with_context(|| format!("missing Julia in {environment} at {}", path.display()))?
+        } else {
+            requested_binary(project, command, channel)
+                .with_context(|| format!("select Julia for {environment}"))?
+        };
+        ensure!(
+            binary.starts_with(&prefix),
+            "{} at {} is outside {environment} at {}",
+            channel.map_or_else(|| "Julia".to_owned(), |c| format!("Juliaup channel {c}")),
+            binary.display(),
+            prefix.display()
+        );
+        ensure!(
+            binary.is_file() && !is_launcher(&binary),
+            "expected an installed Julia in {environment} at {}",
+            binary.display()
+        );
+        #[cfg(unix)]
+        rustix::fs::access(&binary, rustix::fs::Access::EXEC_OK).with_context(|| {
+            format!(
+                "cannot execute Julia in {environment} at {}",
+                binary.display()
+            )
+        })?;
+        Self::from_binary(binary, depot_path)
+            .with_context(|| format!("read Julia in {environment}"))
+    }
+
     pub fn read(
         project: &Path,
         command: &OsStr,
         channel: Option<&str>,
         depot_path: Option<&OsStr>,
     ) -> io::Result<Self> {
-        let mut binary = executable(Path::new(command))?;
-        if is_launcher(&binary) {
-            binary = juliaup_binary(channel, project)?;
-        } else if channel.is_some() {
-            return Err(io::Error::other("--channel requires a Juliaup launcher"));
-        }
+        Self::from_binary(requested_binary(project, command, channel)?, depot_path)
+    }
+
+    fn from_binary(binary: PathBuf, depot_path: Option<&OsStr>) -> io::Result<Self> {
         let root = binary
             .parent()
             .and_then(Path::parent)

@@ -81,6 +81,7 @@ def check_channels(root, default, selected, env):
         (channel, env),
         (["--julia", launcher, *channel], env),
         ([], dict(env, JULIAUP_CHANNEL="chosen")),
+        (channel, dict(env, CONDA_PREFIX=str(default.parents[1]))),
     ]:
         output = subprocess.check_output([*cli, *flags, "run", script, marker],
                                          env=settings, text=True, timeout=60)
@@ -91,6 +92,88 @@ def check_channels(root, default, selected, env):
     check_platform(root, old, selected, guard, channel)
     check_builds(root, default, selected, env, channel)
     assert not log.exists(), log.read_text()
+
+
+def check_pixi(root, default, selected, env):
+    env = dict(env, RGV_CACHE_DIR=str(root / "cache"))
+    workspace = root / "workspace"
+    project = workspace / "app"
+    project.mkdir(parents=True)
+    (project / "Project.toml").write_text("")
+    script = project / "show.jl"
+    script.write_text('println(VERSION, " ", realpath(Sys.BINDIR), " ", Base.active_project())\n')
+    cli = [RGV, "--project", "app", "--depot", root / "depot"]
+    conda = dict(env, CONDA_PREFIX=str(selected.parents[1]))
+    pixi = dict(conda, PIXI_ENVIRONMENT_NAME="analysis", PIXI_WORKSPACE_ROOT=str(workspace))
+    launcher = juliaup(root / "launcher", default, selected)
+    channels = dict(pixi, JULIAUP_DEPOT_PATH=str(launcher.parent), JULIA_LOG=str(root / "log"),
+                    PATH=f"{launcher.parent}:{env['PATH']}")
+    alias = root / "alias"
+    alias.symlink_to(selected)
+    for settings, flags, version, binary in [
+        (conda, [], "1.12.7", default),
+        (pixi, [], "1.13.2", selected),
+        (pixi, ["--julia", alias], "1.13.2", selected),
+        (channels, ["--channel", "chosen"], "1.13.2", selected),
+    ]:
+        output = subprocess.check_output([*cli, *flags, "run", script], cwd=workspace,
+                                         env=settings, text=True, timeout=60)
+        assert output.strip() == f"{version} {binary.parent} {project / 'Project.toml'}", output
+
+    app, restore_cli = stdlib_project(root, pixi, [])
+    guard = restore_env(root / "selected", "", selected)
+    competitor = restore_env(root / "competitor", "", default)
+    trapped = dict(pixi, CONDA_PREFIX=str(Path(guard["JULIA"]).parents[1]),
+                   PATH=competitor["PATH"], JULIA_LOG=guard["JULIA_LOG"])
+    incompatible = dict(pixi, CONDA_PREFIX=str(default.parents[1]))
+    before = inputs(app)
+    for command in COMMANDS:
+        args = [*restore_cli, command, "--locked", "--offline"]
+        subprocess.run(args, env=trapped, check=True, timeout=60)
+        result = subprocess.run(args, env=incompatible, text=True, capture_output=True, timeout=60)
+        assert result.returncode == 1 and "compat" in result.stderr, result
+        assert "1.12.7" in result.stderr and inputs(app) == before
+        assert not Path(guard["JULIA_LOG"]).exists()
+
+    Path(guard["JULIA"]).chmod(0o644)
+    for command in COMMANDS:
+        result = subprocess.run([*restore_cli, command, "--locked", "--offline"], env=trapped,
+                                text=True, capture_output=True, timeout=60)
+        assert result.returncode == 1 and guard["JULIA"] in result.stderr, result
+
+    escape = root / "escaped/bin/julia"
+    escape.parent.mkdir(parents=True)
+    escape.symlink_to(default)
+    escaped = dict(pixi, CONDA_PREFIX=str(escape.parents[1]))
+    marker = root / "ran"
+    script.write_text('touch(only(ARGS))\n')
+    for settings, flags, detail in [
+        (dict(pixi, CONDA_PREFIX=""), [], "CONDA_PREFIX"),
+        (trapped, [], guard["JULIA"]),
+        (dict(pixi, CONDA_PREFIX=str(workspace)), [], str(workspace)),
+        (escaped, [], str(default)),
+        (escaped, ["--julia", escape], str(default)),
+        (pixi, ["--julia", default], str(default)),
+        (pixi, ["--julia", "julia"], str(default)),
+        (pixi, ["--channel", "old"], "old"),
+        (channels, ["--channel", "old"], "old"),
+        (channels, ["--julia", launcher, "--channel", "old"], "old"),
+    ]:
+        for action in (["run", script, marker], ["sync", "--locked"], ["instantiate", "--locked"]):
+            result = subprocess.run([*cli, *flags, *action], env=settings, cwd=workspace,
+                                    text=True, capture_output=True, timeout=60)
+            assert result.returncode == 1 and detail in result.stderr, result
+            assert "analysis" in result.stderr and not marker.exists(), result
+    assert not Path(channels["JULIA_LOG"]).exists()
+    assert escape.resolve() == default
+    assert not (workspace / "bin").exists()
+    (project / "Project.toml").write_text('[compat]\njulia = "~1.12"\n')
+    for action in (["run", script, marker], ["precompile"], ["sync"]):
+        result = subprocess.run([*cli, *action], env=pixi, cwd=workspace,
+                                text=True, capture_output=True, timeout=60)
+        assert result.returncode == 1 and "1.13.2" in result.stderr, result
+        assert "compat" in result.stderr and not marker.exists(), result
+    check_builds(root, default, selected, pixi, [], baseline=env)
 
 
 def check_run(root, default, selected, env, guard):
@@ -131,7 +214,7 @@ exit(23)
         assert not Path(guard["JULIA_LOG"]).exists()
 
 
-def check_commands(root, executable, env, guard, channel=()):
+def stdlib_project(root, env, selection):
     registry = root / "shared/registries/Fixture"
     registry.mkdir(parents=True)
     registry_at(registry)
@@ -140,7 +223,7 @@ def check_commands(root, executable, env, guard, channel=()):
     (project / "Project.toml").write_text(
         '[deps]\nSHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"\n[compat]\njulia = "~1.13"\n')
     depot = root / "depot"
-    cli = [RGV, "--project", project, "--depot", depot, "--julia", executable, *channel]
+    cli = [RGV, "--project", project, "--depot", depot, *selection]
     for command in ("resolve", "lock", "update"):
         output = subprocess.check_output([*cli, command, "--registry", registry, "--offline"],
                                          env=env, text=True, timeout=60)
@@ -151,6 +234,14 @@ def check_commands(root, executable, env, guard, channel=()):
     assert 'julia_version = "1.13.2"' in manifest and 'version = "1.0.0"' in manifest
     other = manifest.replace("1.13.2", "1.12.7").replace('"2.1"', '"2.0"').replace("1.0.0", "0.7.0")
     (project / "Manifest-v1.12.toml").write_text(other)
+    return project, cli
+
+
+def check_commands(root, executable, env, guard, channel=()):
+    project, cli = stdlib_project(root, env, ["--julia", executable, *channel])
+    depot = root / "depot"
+    lock = project / "Manifest-v1.13.toml"
+    manifest = lock.read_text()
     for command in COMMANDS:
         restore(command, project, depot, guard, "--offline", *channel)
         result = subprocess.run([RGV, "--project", project, "--depot", depot,
@@ -200,7 +291,7 @@ def check_platform(root, default, selected, env, selection):
         assert inputs(app.parent) == before
 
 
-def check_builds(root, default, selected, env, selection):
+def check_builds(root, default, selected, env, selection, *, baseline=None):
     app, _ = prepare(root, script=r'''
 write("deps.jl", "value() = " * repr(VERSION) * "\n" * raw"""
 open(ENV["TRACE"], "w") do io
@@ -220,8 +311,8 @@ end
     depot, shared, trace = root / "depot", root / "shared", root / "trace"
     cli = [RGV, "--project", app, "--depot", depot, "--reuse-depot", shared]
     with mirror_server(root / "mirror") as (url, requests):
-        online = dict(env, JULIA_PKG_SERVER=url, JULIA_PKG_OFFLINE="false")
-        for flags in (["--julia", default], selection):
+        for flags, settings in [(["--julia", default], baseline or env), (selection, env)]:
+            online = dict(settings, JULIA_PKG_SERVER=url, JULIA_PKG_OFFLINE="false")
             subprocess.run([*cli, *flags, "sync", "--locked", "--allow-build-scripts"],
                            check=True, env=online, timeout=90)
         assert len(requests) == 1, requests
@@ -247,8 +338,10 @@ if __name__ == "__main__":
     default, selected = args.julia12.resolve(), args.julia13.resolve()
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
+        os.environ.pop("PIXI_ENVIRONMENT_NAME", None)
         env = dict(os.environ, PATH=f"{default.parent}:{os.environ['PATH']}", JULIA_PKG_SERVER="",
                    JULIA_PKG_OFFLINE="true", RGV_CACHE_DIR=str(root / "cache"))
+        check_pixi(root / "pixi", default, selected, env)
         check_channels(root / "channels", default, selected, env)
         guard = restore_env(root / "selected", "", selected)
         guard["PATH"] = restore_env(root / "default", "", default)["PATH"]

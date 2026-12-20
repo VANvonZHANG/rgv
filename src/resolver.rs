@@ -312,8 +312,7 @@ pub fn restore(
     depot_path: Option<&OsStr>,
     options: &crate::Restore,
 ) -> anyhow::Result<()> {
-    let runtime =
-        runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), depot_path)?;
+    let runtime = runtime::Runtime::for_cli(cli, directory, depot_path)?;
     let lock = environment::locked::read_for(directory, &runtime.version)?
         .validate(&runtime.version, &runtime.stdlibs)?;
     let cache = options
@@ -400,7 +399,7 @@ pub fn run(
 ) -> anyhow::Result<()> {
     use registry::snapshot::{Snapshot, Source};
 
-    let runtime = runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), None)?;
+    let runtime = runtime::Runtime::for_cli(cli, directory, None)?;
     let version = &runtime.version;
     let (server, offline) = package_server(options.offline)?;
     let cache = options
@@ -471,7 +470,7 @@ pub fn run(
         .registry
         .as_deref()
         .context("pass --registry DIR on this platform")?;
-    let runtime = runtime::Runtime::read(directory, &cli.julia, cli.channel.as_deref(), None)?;
+    let runtime = runtime::Runtime::for_cli(cli, directory, None)?;
     let registry = Registry::local(dir, runtime.stdlibs, &runtime.version)?;
     preview(directory, &runtime.version, registry)
 }
