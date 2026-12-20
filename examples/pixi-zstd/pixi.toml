@@ -5,10 +5,12 @@ platforms = ["linux-64"]
 
 [environments]
 zstd = ["julia"]
+shared = ["julia"]
 
 [feature.julia.dependencies]
 julia = "==1.12.7"
 
 [feature.julia.tasks]
 restore = "rgv --project app --depot .julia sync --locked"
+instantiate = "rgv --project app --depot .julia instantiate --locked"
 roundtrip = "rgv --project app --depot .julia run app/roundtrip.jl"

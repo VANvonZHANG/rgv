@@ -40,5 +40,21 @@ echo "$?"
 ```
 
 The script prints `ARGS = ["--exit", "23", "two words"]` and the shell prints
-`23`. To repeat both checks with a fresh depot, run `python3 tests/pixi.py`
-from the repository root with the same `PATH`.
+`23`.
+
+## Replay with a read-only environment
+
+Run `python3 tests/pixi.py` from the repository root as an unprivileged user
+with Python 3.11 or later and the same `PATH`. The test copies this example
+and installs `zstd` with `pixi install --locked`. It breaks hard links to
+Pixi's package cache before it runs the tasks with a writable prefix and
+then a read-only prefix. It moves the workspace and repeats the read-only
+test with the `shared` environment installed outside the workspace.
+
+Each pass runs both `restore` and `instantiate` with an empty depot and a new
+RGV cache. The latter task runs `rgv instantiate --locked`. After each restore,
+a fresh Julia process runs the byte check from the workspace root. The test
+compares the project files, both locks and the contents of the entire prefix,
+including `conda-meta/`, after every RGV command. It checks file bytes, modes
+and symlink targets. Julia can update the timestamps of existing compiled
+files in a writable prefix.
