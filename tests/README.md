@@ -12,6 +12,19 @@ The workflow serves a small registry and package archives locally. It checks the
 
 The preview checks cover UUIDs, weak dependencies, retained versions and conflicts. They compare project files before and after each call and check that the depot stays empty. The workflow also verifies migration tips and rejects retired flags before any network request, installation or lock change.
 
+## Select an installed Julia
+
+Pass the executables for Julia 1.12.7 and 1.13.2 in that order.
+
+```bash
+RGV="$PWD/target/release/rgv" python3 tests/runtime.py /path/to/1.12.7/bin/julia /path/to/1.13.2/bin/julia
+```
+
+The test puts Julia 1.12 first on `PATH` and selects Julia 1.13 with `--julia`.
+It checks both locked commands, then compares the installation, project and
+depot order during precompilation and script execution. It also checks that
+an incompatible or missing Julia cannot run the script.
+
 ## Compare JSON 0.21.4 with Julia Pkg
 
 Use the Julia 1.13.2 distribution's `bin/julia` and the [pinned General archive](../profiles/README.md#restore-the-baseline).
