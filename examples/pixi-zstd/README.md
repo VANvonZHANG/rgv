@@ -32,7 +32,25 @@ the path and version from the loaded library handle. The conda-forge build of
 Julia 1.13.4 bundles `Zstd_jll`, so this example pins Julia 1.12.7 to test
 the separate Artifact.
 
-To check the exit status, run the following commands in an interactive shell.
+## Check stale locks
+
+From the repository root, run `python3 tests/pixi_locks.py` with the same
+`PATH`, Python 3.11 or later and GNU tar. The test restores the example and
+runs the byte check, then uses a fresh copy for each failure.
+
+- Pinning Julia to 1.13.4 in `pixi.toml` excludes the locked build. The
+  `pixi install --locked` command exits with status 1 before RGV starts.
+- Tightening the CodecZstd compatibility range to `0.8.7` in `app/Project.toml`
+  keeps Julia and the locked package compatible but changes the project hash.
+  Pixi accepts its lock. Both `rgv sync --locked` and `rgv instantiate --locked`
+  exit with status 1 and report `stale project_hash` before any package request.
+
+Each failure must leave both locks, both project files and the installed Pixi
+environment unchanged. The test also checks that no Julia package appears.
+
+## Check the exit status
+
+Run the following commands in an interactive shell from this example directory.
 
 ```sh
 pixi run --as-is -e zstd roundtrip --exit 23 "two words"

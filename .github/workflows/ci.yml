@@ -34,6 +34,8 @@ jobs:
           run-install: false
       - name: Run the Pixi Zstd example with an empty Julia depot
         run: PATH="$PWD/target/release:$PATH" python3 tests/pixi.py
+      - name: Check stale Pixi and Julia locks separately
+        run: PATH="$PWD/target/release:$PATH" python3 tests/pixi_locks.py
       - name: Exercise dependency previews
         env:
           RUSTUP_TOOLCHAIN: '1.92.0'
