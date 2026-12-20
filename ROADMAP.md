@@ -2,9 +2,9 @@
 
 [简体中文](ROADMAP.zh-CN.md)
 
-**After C7, start with [D1](#d-rebuild-the-standalone-runtime-from-a-lock).** [Named updates now follow dependency identities](https://github.com/VANvonZHANG/rgv/pull/93). Today `rgv provision` installs Julia on a machine without it, but solves Conda dependencies on every run. The next test is to delete the environment and get every original build back, even after the channel publishes newer builds.
+**Start with [D1](#d-manage-julia-runtimes).** On a machine with several Julia installations, prove that restore, warm-up and execution use the same Julia. Prioritize the Pixi task next. Download and verification of official Julia releases can proceed in parallel.
 
-**Design goal.** A Julia developer should only have to maintain `Project.toml`. The selected Manifest locks Julia packages. For a standalone runtime, RGV uses Rattler to lock the Julia distribution and its Conda dependencies. In an existing Pixi workspace, Pixi manages the environment. All three paths keep native JLLs by default. Users need no JLL-to-Conda lookup table.
+**Design goal.** A standalone Julia project maintains `Project.toml`. RGV manages Julia and its packages. The selected Manifest locks Julia dependencies. Projects that need Conda let Pixi manage the environment and its `pixi.lock`. Both modes keep native JLLs by default. Users need no JLL-to-Conda lookup table.
 
 See the [current architecture](docs/architecture.md) for today's CLI. Commands after the baseline describe **target behavior**.
 
@@ -19,7 +19,7 @@ See the [current architecture](docs/architecture.md) for today's CLI. Commands a
 | Experiment only | On Linux x86-64 with Julia 1.13.2, the fixed StochParticles snapshot produced the same 304 non-stdlib UUID/version pairs as Pkg. A JSON trial reused four source trees offline. StaticArrays has five paired cold/warm trials with an assertion on the computed result. | [Registry report](profiles/2026-12-10/report.md) · [Replay materials](profiles/README.md) · [Precompile trials](profiles/precompile/README.md) |
 | Experiment only | A Linux Zstd probe identified the library actually loaded from an Artifact and from a manually mapped Conda prefix. A separate Pixi task ran CodecZstd using a warm depot. The observations and test conditions are recorded here. The [Zstd fixture](zstd-smoke/README.md) now supplies the locked inputs for native installation. | [Reference probes](docs/native-design.md#observations-used-to-design-acceptance-tests) |
 | Implemented | `sync --locked` and `instantiate --locked` restore the Zstd project in Rust on Linux x86-64 and ARM64 with glibc. The installer reads the verified wrapper, selects eager Artifacts and reuses verified trees offline. | [Installer](src/resolver/install.rs) · [Julia smoke test](zstd-smoke/README.md#check-the-rust-installer) |
-| Planned | Native plain `instantiate` and `sync`, Conda lock replay, Pixi integration and Pkg-free warm-up. Today `instantiate` requires `--locked`. | [Cargo manifest](Cargo.toml) · [Current commands](src/main.rs) · [Target contracts](docs/native-design.md#commands-and-locks) |
+| Planned | Native plain `instantiate` and `sync`, official Julia installation and offline reuse, Pixi environment detection and Pkg-free warm-up. Today `instantiate` requires `--locked`. | [Cargo manifest](Cargo.toml) · [Current commands](src/main.rs) · [Target contracts](docs/native-design.md#commands-and-locks) |
 
 **First checkout.** Follow the README to build the release binary and run the Rust and Python checks. The Python registry uses placeholder tree hashes. Use it to test selection policy. Use the [Zstd fixture](zstd-smoke/README.md#check-the-rust-installer) to check both locked commands. Ordinary development does not require the historical General archive used for the extraction benchmark. [Build and checks](README.md) · [Preview fixture](tests/resolve.py) · [Benchmark inputs](profiles/README.md)
 
@@ -57,7 +57,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. Milestones and dependencies
 
-A–C describe the acceptance criteria for native installation, resolution and updates. C7 is complete. Plain restore and resolution of more complex sources still have work outstanding. D starts with an existing Manifest. E1 can proceed independently in an existing Pixi environment. All paths pass the same runtime, platform, project root and ordered depots to the installer. [Runtime ownership and alternatives](docs/native-design.md#runtime-ownership)
+A–C describe the acceptance criteria for native installation, resolution and updates. C7 is complete. Plain restore and resolution of more complex sources still have work outstanding. D1 unifies selection of existing Julia installations. Prioritize E1 next, with D2 in parallel. All paths pass the same runtime, platform, project root and ordered depots to the installer. [Runtime ownership and alternatives](docs/native-design.md#runtime-ownership)
 
 ### A. Restore more Julia sources and Artifacts
 
@@ -71,7 +71,7 @@ A Julia-only user can preview changes with `rgv resolve` and write the selected 
 
 Store raw General or private registry snapshots by registry UUID and tree. Supply generic resolvo with Julia UUIDs, versions including JLL build numbers, target stdlibs, compat predicates, weak dependencies and candidate ordering. Extend the existing [registry rules](src/resolver/registry.rs), [version ordering](src/resolver/versions.rs) and [compat parsing](src/resolver/compat.rs). The writer must preserve source identity, pins, dependencies, weakdeps/extensions and workspace relationships.
 
-**Done when** fixed Julia/Pkg and registry inputs agree on the expected UUIDs, versions and trees for reference cases. Cover same-name/different-UUID packages, optional weak dependencies, activated extensions, path declaration changes, Git, pins, workspace and unsatisfiable cases with a conflict chain. Preview may cache solver metadata. It writes no project files, locks, package sources or Artifacts. Repeated lock on a current graph keeps original bytes. Julia loads from the result and Pkg reads and restores a copy. Serialize competing writers and inject interruption during lock replacement. A retry must yield a consistent set of required locks.
+**Done when** fixed Julia/Pkg and registry inputs agree on the expected UUIDs, versions and trees for reference cases. Cover same-name/different-UUID packages, optional weak dependencies, activated extensions, path declaration changes, Git, pins, workspace and unsatisfiable cases with a conflict chain. Preview may cache solver metadata. It writes no project files, locks, package sources or Artifacts. Repeated lock on a current graph keeps original bytes. Julia loads from the result and Pkg reads and restores a copy. Serialize competing writers and inject interruption during lock replacement. A retry must yield a complete Manifest for the current project.
 
 ### C. Update selected packages and retire the prototype solver
 
@@ -79,39 +79,44 @@ Store raw General or private registry snapshots by registry UUID and tree. Suppl
 
 Keep the [preview](tests/resolve.py) and [public workflow](tests/workflow.py) regressions. Check renames, shared indirect dependencies, pins and conflicts. Failed updates leave the previous lock usable. Test recovery from an offline miss, migration diagnostics for retired flags and absence of legacy caches.
 
-### D. Rebuild the standalone runtime from a lock
+### D. Manage Julia runtimes
 
-**Goal.** Start with the existing [Zstd project](zstd-smoke/README.md) and Julia 1.12.7 on Linux x86-64 with glibc. On a machine with only RGV installed, populate the caches online. Move the project, rebuild the runtime and Julia packages offline and run the same script. The current writer targets Julia 1.13 and Manifest 2.1. D consumes an existing Manifest 2.0. Fresh resolution and additional platforms have separate acceptance tests.
+**Goal.** Start on Linux x86-64 with glibc and only RGV installed. Run the existing [Zstd project](zstd-smoke/README.md) with official Julia 1.12.7. Keep support for external Julia and Juliaup. The existing Manifest 2.0 covers this acceptance test. Writing Manifest 2.1 still uses Julia 1.13.
 
-| Mode | User maintains | Reproduction inputs | Who installs Julia |
-| --- | --- | --- | --- |
-| External Julia | `Project.toml` | Selected Manifest | User supplies Julia, RGV checks compatibility |
-| Standalone | Same Project, optionally declaring directly used Conda packages | Manifest and generated `rgv.lock` | Rattler installs into `.rgv/env/` |
-| Existing Pixi workspace | Julia project and existing Pixi configuration | Manifest and `pixi.lock` | Pixi installs the named environment, RGV reads it |
+| Mode | Julia source | Dependencies and locks |
+| --- | --- | --- |
+| Standalone | Explicit executable, installed Juliaup channel, system Julia or an official release cached by RGV | `Project.toml` and the selected Manifest. No Pixi or Conda required. |
+| Pixi | Named environment installed and activated by Pixi | RGV reads the Julia project and Manifest. Pixi owns Conda declarations, `pixi.lock` and the prefix. |
 
-**Why keep two locks initially?** The Manifest already pins Julia packages. RGV uses `julia_version` to select a release, which leaves the Conda build unspecified. Record only the missing runtime information in standalone mode. Preserve the [provisioning contract](tests/provision.rs) that keeps Julia files intact. No `pixi.toml` is required. Embedding runtime data in the Manifest would require both Pkg and RGV to maintain it through updates, rewrites and restores. [Alternatives and compatibility tests](docs/native-design.md#runtime-ownership)
+Neither mode introduces `rgv.lock`. The Manifest's Julia version can guide release selection. Verify the official archive digest for the target platform separately. Pixi locks Conda builds. [Runtime ownership and selection](docs/native-design.md#runtime-ownership)
 
 | Delivery | Requires | Independently testable result |
 | --- | --- | --- |
-| D1. Record and replay one installation | Ready now | Capture the full Conda solution on first online install. Delete the environment and start with an empty package cache. Allow only locked package URLs. Strict replay skips channel indexes and solving. Compare every installed record and check Julia's path, version, stdlibs and `6 × 7 = 42`. |
-| D2. Rebuild the runtime offline | D1 | Keep only project files and a prepared Rattler package cache. Rebuild an empty environment with networking disabled and zero requests. A missing or corrupt package identifies the build. Refill and retry. |
-| D3. Declare a tool in Project | D1 | Declare a directly used tool such as `jq` at the project root. Solve and lock it with Julia. Invoke it from a rebuilt environment and check its path and output. Report unsatisfiable constraints and preserve the old lock. |
-| D4. Refresh the runtime lock safely | D3 | Change the Manifest, tool constraints or channel order. Strict replay identifies drift before install. Explicit refresh enables replay. If only Julia packages changed and runtime inputs still match, reuse builds and renew the Manifest binding. |
-| D5. Restore the whole project in one step | D2, D4 | Share runtime replay and Julia installation between `sync --locked` and `instantiate --locked`. Move the project offline, clear both the environment and depot, and keep both caches. Use the restored Julia for `run` and pass the checks below. |
+| D1. Select Julia consistently | Ready now | Put Julia A on `PATH`. Select Julia B via `--julia` or `--channel`. Check the actual executable, version, stdlibs and Manifest across strict restore, warm-up and execution. Fail on a missing or incompatible explicit target without switching or downloading. |
+| D2. Install official Julia | D1 | Without a local Julia, fetch the official archive for the selected release and platform. Verify SHA-256, extract and check the runtime. Tampering, target mismatch or interruption leaves no partial install visible. Retry successfully. |
+| D3. Share multiple versions | D2 | Two projects reuse one release without a second download. Install a second version alongside it and switch projects correctly. Concurrent requests publish one complete installation. |
+| D4. Pin releases and reuse offline | D3 | Pin an exact release. Disconnect and reuse a verified installation or rebuild it from a cached archive. Report missing or damaged inputs and incompatible constraints without substituting versions. |
+| D5. Run from a clean machine | D4 | Start with empty caches, obtain Julia online and restore the locked project. Move the project, clear the installation and depot, and keep only the prepared archive, verification metadata and Julia object cache. Rebuild offline with each strict command and run the same script. |
 
-**D1 acceptance.** Use `rattler_lock` to represent the versioned Conda lock. Bind it to the selected Manifest's relative path and digest. Record platform, ordered channels, host constraints, exact builds, URLs and checksums. Reject a missing, stale, unsupported or incompatible lock before installation. Stop on corrupt packages. Never rewrite inputs or switch to a system Julia during strict replay. [Current installer](src/resolver/provision.rs) · [Publication and validation](docs/native-design.md#standalone-replay)
+**Acceptance.** For D5 remove Julia, Pixi and Conda from `PATH`. Verify `sync --locked`, `instantiate --locked` and `run` use the same release. The loaded `libzstd` and executable come from the native Artifact, the version function returns 10507 and all 256 bytes round-trip. Record zero offline requests and byte-identical project files.
 
-**D5 acceptance.** Remove Julia, Pixi and Conda from `PATH`. Check that the loaded `libzstd` and executable both come from the native Artifact, the version function returns 10507 and all 256 bytes round-trip. Compare Project, Manifest and runtime lock bytes. Exercise a missing object in each cache separately. Also test explicit external Julia selection. D requires no JLL mapping.
+**Transition.** Today's [`rgv provision`](src/resolver/provision.rs) uses Rattler to install Conda Julia into `.rgv/env/`. Keep the command and its [regressions](tests/provision.rs) until D5 passes, then evaluate migration and retirement. Keep useful download, verification and cache components. Pause work on standalone Conda solving, lock generation and refresh.
 
-### E. Integrate Pixi and reuse external libraries
+### E. Integrate directly with Pixi
 
-- **E1. Run inside Pixi.** Reproduce the [task experiment](docs/native-design.md#observations-used-to-design-acceptance-tests) with the read-only checks in section 4. Pixi installs and activates the environment. RGV takes the actual Julia and independent project root and installs only into its cache and Julia depot. Ordinary projects need no third lock. Consider a separate `pixi-rgv` entry point once the task interface is stable.
-- **E2. Propagate Conda requirements (experiment after D3).** Package authors can declare libraries their code uses directly. Test two Julia packages sharing a library. The application declares only Julia packages. Combine constraints, install once and check both packages load the pinned library. Report both dependency chains on conflict. Document the path for plain Pkg users before release. In Pixi mode only validate the supplied environment.
-- **E3. Reuse installed binaries (optional).** Once D1 or E1 supplies a locked environment, keep the JLL wrapper and search the locked environment for all its required products. For Zstd check the library, `zstd` and `zstdmt`. Filenames alone cannot establish compatibility. Verify a specific build on its platform before enabling an override. Test paths, versions and round trips separately for native and mapped runs. A cold mapped restore makes zero requests for the original Artifact. Strict restore fails on mapping drift. [Verification rules](docs/native-design.md#native-libraries-and-jlls)
+| Delivery | Requires | Independently testable result |
+| --- | --- | --- |
+| E1. Identify Pixi's runtime | D1 | Locate Julia in the activated named environment with a competing system Julia available. Verify the path belongs to the environment and fail when a matching Julia is missing. |
+| E2. Ship a task template | E1 | Provide a reproducible Pixi workspace and specify how it obtains RGV. Restore and run Zstd in a Julia subproject. Forward arguments and exit status. |
+| E3. Test both locks together | E2 | Pixi installs from its lock and RGV restores from the Manifest. Pass section 4's read-only prefix checks. Make each lock stale separately and observe the owning tool's error. |
+| E4. Reuse binaries optionally | E3 | Keep the JLL wrapper. Try overrides only for verified Pixi builds. Test native and mapped Zstd separately, checking the library, `zstd`, `zstdmt`, versions and round trips. A cold mapped restore makes no request for the original Artifact. |
+| E5. Evaluate deeper integration | E3 | Document gaps in the task template before deciding on `pixi-rgv` or a plugin. Demonstrate any benefit on the same project and retain the task entry point. |
+
+**Ownership.** Declare Conda requirements only in the Pixi workspace. RGV neither installs into the Pixi prefix nor collects a second set of Conda constraints from Julia dependencies. Existing JLLs use native Artifacts by default. Matching names, files or versions alone cannot establish compatibility. [Binary reuse criteria](docs/native-design.md#native-libraries-and-jlls)
 
 ### F. Warm with Julia and remove Pkg from production
 
-Warm-up needs an installed environment. Pkg removal requires the core paths in A–D, plain native restore and E1. E2 and E3 can proceed independently.
+Warm-up needs an installed environment. Pkg removal requires the core paths in A–D, plain native restore and E1–E3. E4 and E5 do not block Pkg removal.
 
 Users can run directly or warm explicitly with `precompile --jobs N`. Reuse [process and exit-code handling](src/main.rs) and the [StaticArrays assertions](profiles/precompile/StaticArrays/smoke.jl). Rust schedules package identities, applicable extensions and required build steps. The target Julia produces and validates compiled caches. Test module initialization, triggered extensions, failed builds, precompile failures and invalidation after source or compile-time preferences change.
 
@@ -127,7 +132,7 @@ Use isolated project roots, a fresh first writable depot and explicitly named ca
 | Shared sources | A and B use separate first depots and a read-only shared depot. The same locked UUID/tree gives the same `pathof` in two processes. Put a different tree in B's lock and check a different slug while A retains its path and lock. | Add two real trees and projects. Use pre-generated locks for the first release and a directed update after C. [Earlier sharing probe](docs/native-design.md#observations-used-to-design-acceptance-tests) |
 | Relative path dependency | Move the project together with sibling `../LocalPkg`. Start from another directory, check `pathof` and observe a source edit in a fresh process. Missing paths name the dependency. Changing its declared dependencies makes strict restore fail until the lock is refreshed. | Reuse the locked [path](tests/locked_paths.py), [pinned Git](tests/locked_git.py) and [workspace](tests/locked_workspace.py) cases. Test fresh resolution of these sources separately. |
 | Artifact platform and integrity | Check the Linux/glibc tree and actual handle first. Add another target for the same Artifact name, compare selections against Julia and load on each claimed runner. Missing matches identify target tags. Corrupt an archive, executable bit or link target. Concurrent and interrupted installs publish only complete verified trees and permit retry. | Run on each additional target before claiming support. Keep [integrity and retry checks](src/resolver/install/tests/artifacts.rs) and exercise concurrent installs across filesystems. [Linux reference](docs/native-design.md#observations-used-to-design-acceptance-tests) |
-| Strict lock preservation | Provide ordinary and versioned Manifests selecting different trees, then try the ordinary one alone. Compare selection with target Julia. Save Project and every applicable lock and compare bytes with `cmp` after both strict commands. Missing required locks, changed compat, wrong platform or a broken additional binding fail before solving, writing locks or placing packages. | Extend [selection tests](tests/resolve.py) and [real Manifest](profiles/precompile/StaticArrays/Manifest.toml) with two distinct trees and drift cases. |
+| Strict lock preservation | Provide ordinary and versioned Manifests selecting different trees, then try the ordinary one alone. Compare selection with target Julia. Save Project and every applicable lock and compare bytes with `cmp` after both strict commands. Missing required locks, changed compat or an incompatible runtime fail before solving, writing locks or placing packages. | Extend [selection tests](tests/resolve.py) and [real Manifest](profiles/precompile/StaticArrays/Manifest.toml) with two distinct trees and drift cases. |
 | Pixi prefix ownership | Run `pixi install --locked`. Snapshot `pixi.lock`, prefix file list and digests including `conda-meta/`. Use `pixi run --as-is` for the rgv task. Check `Sys.BINDIR`, active project, actual library and exit status. Repeat with read-only, named and relocated prefixes and a different task directory. Only Pixi installs into its prefix. | Add a replayable task and cold-cache test. [Warm Linux probe](docs/native-design.md#observations-used-to-design-acceptance-tests) |
 | Precompile reuse | Time sync, warm-up and first correct result separately. Alternate cold and warm ordering with fresh writable depots. Record Julia build, CPU target, preferences, compiler options, workers and cache writes. For cross-machine transfer, measure transport, extraction and recompilation. | Use the [StaticArrays steps](profiles/precompile/README.md) and [five paired samples](profiles/precompile/samples.csv). The recorded run used Julia 1.13.2, generic CPU target and four workers on one Linux host. |
 
