@@ -28,6 +28,12 @@ jobs:
         run: cargo +1.92.0 build --release --locked
       - name: Select Julia 1.13 with Julia 1.12 first on PATH
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+      - name: Run the Pixi Zstd example with an empty Julia depot
+        run: PATH="$PWD/target/release:$PATH" python3 tests/pixi.py
       - name: Exercise dependency previews
         env:
           RUSTUP_TOOLCHAIN: '1.92.0'

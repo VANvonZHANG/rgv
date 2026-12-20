@@ -1,0 +1,44 @@
+# Run a Julia Zstd project with Pixi
+
+This example was tested on Linux x86-64 with glibc, Pixi 0.86.0, RGV 0.1.0
+and Julia 1.12.7. The first run needs access to conda-forge and the Julia
+package server.
+
+## Run the example
+
+Install [Pixi](https://pixi.sh/). From the RGV repository root, build the CLI
+with Rust 1.92 or later and put that build first on `PATH`.
+
+```sh
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+command -v rgv
+cd examples/pixi-zstd
+pixi install --locked -e zstd
+pixi run --as-is -e zstd restore
+pixi run --as-is -e zstd roundtrip "two words" sample
+```
+
+Pixi checks [pixi.lock](pixi.lock) and installs Julia. The `--as-is` flag reuses
+that environment without updating it. Both tasks run in the workspace root.
+The `restore` task runs `rgv sync --locked` for [app](app) and installs
+the packages and Artifact from [Manifest.toml](app/Manifest.toml) into
+`.julia/` outside the Pixi environment. The `roundtrip` task runs the
+[Julia script](app/roundtrip.jl) with the same project and depot.
+
+Look for CodecZstd 0.8.7 under `.julia/packages/`, Zstd 10507 under
+`.julia/artifacts/` and `Round trip matched all 256 bytes`. The script reads
+the path and version from the loaded library handle. The conda-forge build of
+Julia 1.13.4 bundles `Zstd_jll`, so this example pins Julia 1.12.7 to test
+the separate Artifact.
+
+To check the exit status, run the following commands in an interactive shell.
+
+```sh
+pixi run --as-is -e zstd roundtrip --exit 23 "two words"
+echo "$?"
+```
+
+The script prints `ARGS = ["--exit", "23", "two words"]` and the shell prints
+`23`. To repeat both checks with a fresh depot, run `python3 tests/pixi.py`
+from the repository root with the same `PATH`.
