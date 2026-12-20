@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -235,35 +235,8 @@ impl Cli {
             eprintln!("rgv: native restore {:.3} s", start.elapsed().as_secs_f64());
             return Ok(ExitCode::SUCCESS);
         }
-        let mut julia = Command::new(&self.julia);
-        if let Some(channel) = &self.channel {
-            julia.arg(format!("+{channel}"));
-        }
-        let mut project_arg = OsString::from("--project=");
-        project_arg.push(&project);
-        julia.arg(project_arg).arg("--startup-file=no").env(
-            "JULIA_LOAD_PATH",
-            env::join_paths(["@", "@stdlib"]).unwrap(),
-        );
-
-        if let Some(path) = &depots {
-            julia.env("JULIA_DEPOT_PATH", path);
-        }
-
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64"),
-            target_env = "gnu"
-        ))]
-        if matches!(self.action, Action::Run { .. } | Action::Precompile { .. }) {
-            resolver::install::builds::activate(
-                &mut julia,
-                &project,
-                depots.as_deref(),
-                self.channel.as_deref(),
-            )
-            .map_err(|e| format!("load Julia builds: {e:#}"))?;
-        }
+        let mut julia = resolver::julia_command(self, &project, depots.as_deref())
+            .map_err(|error| format!("{error:#}"))?;
 
         let phase = match &self.action {
             Action::Provision

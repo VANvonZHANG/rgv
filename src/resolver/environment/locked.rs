@@ -147,6 +147,23 @@ pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
     read_for(dir, &Release::parse("1.12")?)
 }
 
+pub(in crate::resolver) fn check_julia(dir: &Path, version: &Release) -> io::Result<()> {
+    for (member, project) in workspace::collect(super::workspace_root(dir)?)? {
+        if let Some(raw) = project.compat.get("julia") {
+            let spec = VersionSpec::parse(raw).map_err(|e| {
+                io::Error::other(format!("{}: [compat] julia: {e}", member.display()))
+            })?;
+            spec.check("Julia", version).map_err(|e| {
+                io::Error::other(format!(
+                    "{}: {e}. Select a compatible version with --julia",
+                    member.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn read_for(dir: &Path, version: &Release) -> io::Result<LockedProject> {
     read_with(dir, version, |path| {
         read_toml(path).map_err(|err| {

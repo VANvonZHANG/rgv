@@ -44,49 +44,27 @@ fn build_directory(depot: &Path, manifest: &Path) -> Result<PathBuf> {
         .join(format!("{:x}", key.finalize())))
 }
 
-pub(crate) fn activate(
+pub(in crate::resolver) fn activate(
     command: &mut Command,
     project: &Path,
-    depots: Option<&OsStr>,
-    channel: Option<&str>,
+    runtime: &Runtime,
 ) -> Result<()> {
-    let inherited = env::var_os("JULIA_DEPOT_PATH");
-    let configured = depots.or(inherited.as_deref());
-    let mut paths = configured
-        .map(|p| env::split_paths(p).collect::<Vec<_>>())
-        .unwrap_or_else(|| vec![PathBuf::new()]);
-    if configured.is_some_and(OsStr::is_empty) {
-        return Ok(());
-    }
-    if paths[0].as_os_str().is_empty() {
-        paths.insert(
-            0,
-            env::home_dir()
-                .context("missing home directory")?
-                .join(".julia"),
-        );
-    }
-    if let Ok(suffix) = paths[0].strip_prefix("~") {
-        paths[0] = env::home_dir()
-            .context("missing home directory")?
-            .join(suffix);
-    }
-    if !paths[0].join("rgv/builds").is_dir() {
-        return Ok(());
-    }
-    let Ok(runtime) = Runtime::read(project, command.get_program(), channel, depots) else {
+    let Some(depot) = runtime.depots.first() else {
         return Ok(());
     };
+    if !depot.join("rgv/builds").is_dir() {
+        return Ok(());
+    }
     let Ok(locked) = environment::locked::read_for(project, &runtime.version) else {
         return Ok(());
     };
-    let directory = build_directory(&paths[0], &locked.manifest)?;
+    let directory = build_directory(depot, &locked.manifest)?;
     if let Some(private) = current_depot(&directory)? {
         ensure!(
             private.is_dir(),
             "missing build directory, repeat the locked restore"
         );
-        paths.insert(0, private);
+        let paths = std::iter::once(&private).chain(&runtime.depots);
         command.env("JULIA_DEPOT_PATH", env::join_paths(paths)?);
     }
     Ok(())

@@ -4,15 +4,24 @@ use super::versions::Release;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use uuid::Uuid;
 
 fn executable(command: &Path) -> io::Result<PathBuf> {
     if command.is_absolute() || command.components().count() > 1 {
-        return command.canonicalize();
+        return command.canonicalize().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot locate Julia executable {} ({error}). Pass --julia /path/to/bin/julia",
+                    command.display()
+                ),
+            )
+        });
     }
     let path = env::var_os("PATH").unwrap_or_default();
     for dir in env::split_paths(&path) {
@@ -26,9 +35,20 @@ fn executable(command: &Path) -> io::Result<PathBuf> {
         }
     }
     Err(io::Error::other(format!(
-        "cannot locate Julia executable {}",
+        "cannot locate Julia executable {} on PATH. Pass --julia /path/to/bin/julia",
         command.display()
     )))
+}
+
+fn is_launcher(binary: &Path) -> bool {
+    binary.file_stem() == Some(OsStr::new("julialauncher"))
+        || (binary
+            .with_file_name(format!("juliaup{}", env::consts::EXE_SUFFIX))
+            .is_file()
+            && !binary
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|p| p.join("include/julia/julia_version.h").is_file()))
 }
 
 #[derive(Deserialize)]
@@ -231,6 +251,57 @@ pub(super) struct Runtime {
     pub depots: Vec<PathBuf>,
 }
 
+pub(crate) fn julia_command(
+    cli: &crate::Cli,
+    project: &Path,
+    depot_path: Option<&OsStr>,
+) -> anyhow::Result<Command> {
+    use anyhow::Context;
+
+    let binary = executable(Path::new(&cli.julia))?;
+    let direct = if cli.channel.is_some() || is_launcher(&binary) {
+        None
+    } else {
+        let runtime = Runtime::from_binary(binary, depot_path)?;
+        super::environment::locked::check_julia(project, &runtime.version).with_context(|| {
+            format!("check Julia compatibility for {}", runtime.binary.display())
+        })?;
+        Some(runtime)
+    };
+    let program = direct
+        .as_ref()
+        .map_or(cli.julia.as_os_str(), |runtime| runtime.binary.as_os_str());
+    let mut command = Command::new(program);
+    if let Some(channel) = &cli.channel {
+        command.arg(format!("+{channel}"));
+    }
+    let mut project_arg = OsString::from("--project=");
+    project_arg.push(project);
+    command
+        .arg(project_arg)
+        .arg("--startup-file=no")
+        .env("JULIA_LOAD_PATH", env::join_paths(["@", "@stdlib"])?);
+    if let Some(path) = depot_path {
+        command.env("JULIA_DEPOT_PATH", path);
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_env = "gnu"
+    ))]
+    if matches!(
+        cli.action,
+        crate::Action::Run { .. } | crate::Action::Precompile { .. }
+    ) && let Some(runtime) = direct
+        .or_else(|| Runtime::read(project, &cli.julia, cli.channel.as_deref(), depot_path).ok())
+    {
+        super::install::builds::activate(&mut command, project, &runtime)
+            .context("load Julia builds")?;
+    }
+    Ok(command)
+}
+
 impl Runtime {
     pub(super) fn select_artifacts(
         &self,
@@ -318,19 +389,15 @@ impl Runtime {
         depot_path: Option<&OsStr>,
     ) -> io::Result<Self> {
         let mut binary = executable(Path::new(command))?;
-        if binary.file_stem() == Some(OsStr::new("julialauncher"))
-            || (binary
-                .with_file_name(format!("juliaup{}", env::consts::EXE_SUFFIX))
-                .is_file()
-                && !binary
-                    .parent()
-                    .and_then(Path::parent)
-                    .is_some_and(|p| p.join("include/julia/julia_version.h").is_file()))
-        {
+        if is_launcher(&binary) {
             binary = juliaup_binary(channel, project)?.canonicalize()?;
         } else if channel.is_some() {
             return Err(io::Error::other("--channel requires a Juliaup launcher"));
         }
+        Self::from_binary(binary, depot_path)
+    }
+
+    fn from_binary(binary: PathBuf, depot_path: Option<&OsStr>) -> io::Result<Self> {
         let root = binary
             .parent()
             .and_then(Path::parent)

@@ -16,7 +16,7 @@ mod environment;
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-pub(crate) mod install;
+mod install;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -32,6 +32,7 @@ mod tests;
 mod versions;
 pub use provision::provision;
 use registry::Registry;
+pub(crate) use runtime::julia_command;
 
 #[derive(clap::Args)]
 pub struct Options {

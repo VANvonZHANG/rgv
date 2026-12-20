@@ -2,7 +2,9 @@
 
 ## Runtime and project files
 
-The CLI and Julia subprocess arguments are defined in [src/main.rs](../src/main.rs). The native commands read the Julia version header and standard library project files from a local installation. RGV can select an installed Juliaup channel. The resolver then reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions, and compatibility constraints. Rust handles this part of the command. [Runtime lookup](../src/resolver/runtime.rs) · [Project loading](../src/resolver/environment.rs)
+The [CLI](../src/main.rs) accepts a Julia executable or finds one on `PATH`. The [runtime reader](../src/resolver/runtime.rs) reads the installation's version header and standard library projects. For a direct executable, plain `sync`, `precompile` and `run` check the workspace's Julia compatibility constraints before launch. A script can run without a Manifest. When a private build exists, `precompile` and `run` use the selected Julia version to find the matching Manifest and prepend its build depot.
+
+The native commands can also select an installed Juliaup channel. The [resolver](../src/resolver/environment.rs) reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions and compatibility constraints.
 
 [`rgv provision`](../src/resolver/provision.rs) selects the Julia 1.12 Manifest and checks the project hash before it contacts conda-forge. Rattler queries linux-64 and noarch, solves against the host virtual packages, and installs into `.rgv/env/`. RGV reads the resulting Julia distribution with the same runtime reader as `resolve`. The [locked reader](../src/resolver/environment/locked.rs) uses its standard libraries to distinguish bundled packages from registered trees. Other commands still take an explicit `--julia` path or use the Julia on `PATH`.
 
