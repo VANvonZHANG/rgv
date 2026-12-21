@@ -30,12 +30,14 @@ jobs:
           echo "JULIA_112=$julia" >> "$GITHUB_ENV"
       - name: Select Julia 1.13 with Julia 1.12 first on PATH
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"
-      - name: Retry interrupted and damaged official Julia installations
+      - name: Check reuse and recovery of official Julia installations
         run: |
           archive="$RUNNER_TEMP/julia.tar.gz"
           curl --fail --show-error --silent --retry 3 \
             "https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.7-linux-x86_64.tar.gz" -o "$archive"
-          RGV="$PWD/target/release/rgv" python3 tests/official_recovery.py "$archive"
+          export RGV="$PWD/target/release/rgv"
+          python3 tests/official_reuse.py "$archive"
+          python3 tests/official_recovery.py "$archive"
       - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         with:
           pixi-version: v0.86.0
