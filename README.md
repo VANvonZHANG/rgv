@@ -8,7 +8,7 @@ Rust reads the project and solves it with resolvo. Julia loads packages and runs
 
 ## How RGV fits with Pixi
 
-You can use RGV with an existing Julia installation. In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. RGV uses that executable to restore Julia packages from `Manifest.toml` into a Julia depot. For standalone projects, [provision Julia with Rattler](#install-julia-for-a-project) in the project's `.rgv/env/` directory. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
+You can use RGV with an existing Julia installation or [install an official Julia release](#install-an-official-julia-release). In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. RGV uses that executable to restore Julia packages from `Manifest.toml` into a Julia depot. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
 
 [Run the Pixi Zstd example](examples/pixi-zstd/README.md) to restore a Julia subproject in a named environment, check the loaded library and pass arguments to a Julia script.
 
@@ -18,7 +18,7 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. On Linux x86-64, you can install Julia with `rgv provision`. Use Julia 1.13 to write Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64).
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. Use Julia 1.13 to write Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64).
 
 When Pixi sets `PIXI_ENVIRONMENT_NAME`, RGV uses `$CONDA_PREFIX/bin/julia` even if another Julia comes first on `PATH`. An explicit `--julia` or `--channel` must resolve to a Julia executable inside that prefix. If Julia is missing, install it with Pixi. A plain Conda environment keeps the standalone selection rules below.
 
@@ -210,6 +210,26 @@ cache="$PWD/rgv-cache"
 
 RGV reuses a verified copy in a depot or the cache without downloading it again. If the requested Artifact is missing offline, rerun the first command online.
 
+## Install an official Julia release
+
+On Linux x86-64 with glibc, run this command outside Pixi. You need network access and an exact release number. You can start in an empty directory without Julia or a project.
+
+```bash
+julia=$(rgv julia install 1.12.7)
+"$julia" --version
+```
+
+Expect `julia version 1.12.7`. RGV prints only the absolute executable path to stdout. It reports the version, platform and archive SHA-256 on stderr. Pass the path to subsequent commands. For example, from this checkout you can run the locked Zstd example.
+
+```bash
+rgv --project zstd-smoke --julia "$julia" sync --locked
+rgv --project zstd-smoke --julia "$julia" run zstd-smoke/smoke.jl
+```
+
+RGV checks the download against [Julia's release index](https://julialang-s3.julialang.org/bin/versions.json) before extraction. It checks the executable and bundled standard libraries before publishing the installation.
+
+The runtime lives in the RGV cache, separate from your Julia depot. Use `--cache-dir DIR` to override `RGV_CACHE_DIR`. Clearing that cache removes the runtime. If the destination already exists, RGV reports its location and stops. Keep the executable path for subsequent runs.
+
 ## Install Julia for a project
 
 On Linux x86-64, run these commands from the repository root. The Zstd project's Manifest selects Julia 1.12.7. You need network access to conda-forge. You can start without Julia, Pixi, or Conda on your system.
@@ -235,6 +255,8 @@ python3 tests/resolve.py
 ```
 
 Run the [public workflow tests](tests/README.md) with Julia 1.13.5 and the [locked CLI checks](zstd-smoke/README.md#check-the-rust-installer) with Julia 1.12.7. The workflow tests use a local package server and a shared depot. They cover conflicts, cache corruption, offline recovery and project isolation.
+
+Run `cargo test --release --locked --test official -- --ignored` on Linux x86-64 with glibc to download official Julia 1.12.7 and run a script with an empty `PATH`.
 
 Run `cargo test --release --locked --test provision -- --ignored` to install the Zstd runtime in a temporary project and repeat the check with a versioned Manifest. This test downloads packages from conda-forge on Linux x86-64.
 

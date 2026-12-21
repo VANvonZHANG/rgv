@@ -11,6 +11,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod official;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub(crate) use official::install_julia;
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+pub(crate) fn install_julia(_: &str, _: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("official Julia installation requires Linux x86-64 with glibc")
+}
+
 fn executable(command: &Path) -> io::Result<PathBuf> {
     if command.is_absolute() || command.components().count() > 1 {
         return command.canonicalize().map_err(|error| {

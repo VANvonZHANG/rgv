@@ -90,7 +90,24 @@ impl std::str::FromStr for ArtifactRequest {
 }
 
 #[derive(Subcommand)]
+enum Julia {
+    /// Install an official Julia release on Linux x86-64 with glibc and print its executable path.
+    Install {
+        /// Exact stable release, for example 1.12.7.
+        version: String,
+
+        /// Override RGV_CACHE_DIR for the installation.
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Action {
+    /// Manage official Julia releases.
+    #[command(subcommand)]
+    Julia(Julia),
+
     /// Install the Manifest's Julia 1.12 release in .rgv/env with Rattler.
     Provision,
 
@@ -178,6 +195,22 @@ fn main() -> ExitCode {
 
 impl Cli {
     fn execute(&self) -> Result<ExitCode, String> {
+        if let Action::Julia(Julia::Install { version, cache_dir }) = &self.action {
+            if self.julia.is_some() || self.channel.is_some() || self.depot.is_some() {
+                return Err(
+                    "julia install does not accept --julia, --channel, --depot or --reuse-depot"
+                        .into(),
+                );
+            }
+            if env::var_os("PIXI_ENVIRONMENT_NAME").is_some_and(|s| !s.is_empty()) {
+                return Err("run julia install outside the active Pixi environment".into());
+            }
+            let binary = resolver::install_julia(version, cache_dir.clone())
+                .map_err(|e| format!("install Julia {version}: {e:#}"))?;
+            println!("{}", binary.display());
+            return Ok(ExitCode::SUCCESS);
+        }
+
         let project = self
             .project
             .canonicalize()
@@ -239,7 +272,8 @@ impl Cli {
             .map_err(|error| format!("{error:#}"))?;
 
         let phase = match &self.action {
-            Action::Provision
+            Action::Julia(_)
+            | Action::Provision
             | Action::Resolve(_)
             | Action::Lock(_)
             | Action::Update { .. }

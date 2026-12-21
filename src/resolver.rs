@@ -32,7 +32,7 @@ mod tests;
 mod versions;
 pub use provision::provision;
 use registry::Registry;
-pub(crate) use runtime::julia_command;
+pub(crate) use runtime::{install_julia, julia_command};
 
 #[derive(clap::Args)]
 pub struct Options {
