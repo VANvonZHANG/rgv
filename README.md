@@ -266,7 +266,7 @@ rgv julia install 1.12.7 --offline
 rgv --project zstd-smoke julia install --offline
 ```
 
-RGV looks for one matching installation in the selected cache and checks it by starting Julia. A read-only cache works. Missing, ambiguous or damaged installations stop the command. RGV never tries another release.
+RGV looks for one matching installation in the selected cache and checks it by starting Julia. A read-only cache works for an existing installation. If the installation is missing, RGV can rebuild it from a [prepared archive](#keep-an-official-archive-for-offline-use). An ambiguous or damaged installation stops the command. RGV never tries another release.
 
 Use a cache that only trusted users can modify. The SHA-256 identifies the original archive. It cannot detect every change to the extracted files.
 
@@ -283,6 +283,20 @@ rgv julia install 1.12.7 --keep-archive
 Run the same command if Julia is already installed. RGV checks the existing installation and downloads the archive only if the cache lacks a saved copy. When the archive is present, RGV checks its size and SHA-256 against the official index. A failed check leaves your installation intact.
 
 Keep the entire `julia-archives-v1` directory in your trusted RGV cache. The archive and metadata must stay together. The checksum detects damage only when the metadata still comes from a trusted source. Ordinary installs discard their temporary download. Use `--keep-archive` and `--offline` in separate invocations.
+
+### Rebuild Julia without network access
+
+Copy the prepared `julia-archives-v1` directory into a writable RGV cache. You can start with just that directory. Run the offline installer on the same platform.
+
+```bash
+export RGV_CACHE_DIR=/path/to/rgv-cache
+julia=$(rgv julia install 1.12.7 --offline)
+"$julia" --version
+```
+
+Expect `julia version 1.12.7`. To let your project select the release, omit the version. RGV checks the saved platform, size and SHA-256 before extracting the archive. A missing or damaged archive stops the command. Prepare a fresh copy in a trusted cache while online.
+
+The archive contains Julia and its bundled standard libraries. To [restore a project offline](#restore-without-network-access), also prepare the package sources and Artifacts.
 
 ## Install Julia for a project
 

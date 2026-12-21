@@ -45,6 +45,7 @@ jobs:
           python3 tests/official_reuse.py "$archive"
           python3 tests/official_offline.py "$archive"
           python3 tests/official_archive.py "$archive"
+          python3 tests/official_rebuild.py "$archive"
           python3 tests/official_concurrent.py "$archive"
           python3 tests/official_recovery.py "$archive"
       - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
