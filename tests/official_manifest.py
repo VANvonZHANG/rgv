@@ -1,12 +1,37 @@
 """Install Julia from a locked project and print the executable for subsequent tests."""
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
 from locked import COMMANDS, FIXTURE, OBJECTS, RGV, ZSTD_TREE, copy_project, inputs, mirror_server
+from official_recovery import SHA256, SIZE
 from runtime import juliaup
+
+
+RELEASE = Path("1.12.7/x86_64-linux-gnu") / SHA256
+SAVED = Path("julia-archives-v1") / RELEASE
+
+
+def copy_portable(project, cache, destination):
+    destination.mkdir()
+    shutil.copytree(project, destination / "project")
+    saved = destination / "cache" / SAVED
+    saved.mkdir(parents=True)
+    for name in ("archive.tar.gz", "metadata.json"):
+        shutil.copyfile(cache / SAVED / name, saved / name)
+    record, = json.loads((saved / "metadata.json").read_text())["1.12.7"]["files"]
+    assert record["triplet"] == "x86_64-linux-gnu"
+    assert (saved / "archive.tar.gz").stat().st_size == record["size"] == SIZE
+    with (saved / "archive.tar.gz").open("rb") as archive:
+        assert hashlib.file_digest(archive, "sha256").hexdigest() == record["sha256"] == SHA256
+    for obj in OBJECTS:
+        tree = Path("trees") / Path(obj).name
+        shutil.copytree(cache / tree, destination / "cache" / tree, symlinks=True)
 
 
 def check_selection(root, proxy, requests):
@@ -82,15 +107,18 @@ def check_selection(root, proxy, requests):
             check(case, install, "1.12.6", metadata, contacts=1)
 
 
-def install_and_run(root, mirror, cache):
+def install_and_run(root, mirror, cache, portable=None):
     project = root / "zstd"
     copy_project(project)
     before = inputs(project)
     cli = [RGV, "--project", project]
-    output = subprocess.check_output([*cli, "julia", "install", "--cache-dir", cache],
-                                     env=dict(HOME=root, PATH=""), text=True, timeout=660)
+    initial = root / "online-cache" if portable else cache
+    install = [*cli, "julia", "install", "--cache-dir", initial]
+    if portable:
+        install.append("--keep-archive")
+    output = subprocess.check_output(install, env=dict(HOME=root, PATH=""), text=True, timeout=660)
     julia = Path(output.strip())
-    assert julia.is_file() and julia == julia.resolve() and julia.is_relative_to(cache), output
+    assert julia.is_file() and julia == julia.resolve() and julia.is_relative_to(initial), output
     assert inputs(project) == before
     script = root / "check.jl"
     script.write_text('''@assert VERSION == v"1.12.7"
@@ -102,9 +130,12 @@ include(ARGS[3])
         for command in COMMANDS:
             requests.clear()
             work = root / command
+            prepare = portable is not None and command == "sync"
             env = dict(HOME=root, PATH="", JULIA_PKG_SERVER=url, JULIA_PKG_OFFLINE="false",
-                       RGV_CACHE_DIR=work / "cache")
-            args = [*cli, "--julia", julia, "--depot", work / "depot"]
+                       RGV_CACHE_DIR=initial if prepare else work / "cache")
+            args = [*cli, "--depot", work / "depot"]
+            if not prepare:
+                args.extend(["--julia", julia])
             subprocess.run([*args, command, "--locked"], env=env, check=True, timeout=90)
             assert sorted(requests) == sorted(OBJECTS), requests
             assert inputs(project) == before
@@ -114,6 +145,12 @@ include(ARGS[3])
             assert f"Zstd tree: {ZSTD_TREE}" in output.splitlines(), output
             assert "Zstd version 10507; round trip matched all 256 bytes" in output, output
             assert inputs(project) == before
+    if portable:
+        assert julia == initial / "julia-v1" / RELEASE / "bin/julia"
+        copy_portable(project, initial, portable)
+        cache.mkdir(parents=True)
+        shutil.move(initial / "julia-v1", cache / "julia-v1")
+        return cache / julia.relative_to(initial)
     return julia
 
 
@@ -121,9 +158,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirror", type=Path)
     parser.add_argument("cache", type=Path)
+    parser.add_argument("--portable", type=Path, help="Copy the offline inputs to a new directory")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         with mirror_server(root) as (proxy, requests):
             check_selection(root, proxy, requests)
-        print(install_and_run(root, args.mirror, args.cache.resolve()))
+        print(install_and_run(root, args.mirror, args.cache.resolve(), args.portable))
