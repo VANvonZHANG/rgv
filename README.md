@@ -298,6 +298,39 @@ Expect `julia version 1.12.7`. To let your project select the release, omit the 
 
 The archive contains Julia and its bundled standard libraries. To [restore a project offline](#restore-without-network-access), also prepare the package sources and Artifacts.
 
+### Prepare the standalone Zstd project for an offline machine
+
+Use Linux x86-64 with glibc on both machines. Start in the repository root
+with RGV on `PATH` and no Julia, Pixi or Conda. Use a fresh cache so it
+contains only the objects for this project.
+
+```bash
+work=$(mktemp -d)
+export RGV_CACHE_DIR="$work/cache"
+rgv --project zstd-smoke julia install --keep-archive
+rgv --project zstd-smoke --depot "$work/online" sync --locked
+rgv --project zstd-smoke --depot "$work/online" run zstd-smoke/smoke.jl
+```
+
+Check for Julia 1.12.7, Zstd version 10507 and a match for all 256 bytes.
+Copy the following inputs to a trusted location. Preserve executable bits
+and symbolic links.
+
+```bash
+mkdir -p "$work/portable/project" "$work/portable/cache/trees"
+cp zstd-smoke/{Project.toml,Manifest.toml,smoke.jl} "$work/portable/project/"
+cp -a "$RGV_CACHE_DIR/julia-archives-v1" "$work/portable/cache/"
+cp -a "$RGV_CACHE_DIR"/trees/*/ "$work/portable/cache/trees/"
+```
+
+Take `portable/` and an RGV executable for the destination. The archive
+directory contains the official tarball and its trusted metadata. The four
+tree directories contain three package sources and the native Zstd Artifact.
+Leave the Julia installation, online depot, compiled files and raw package
+downloads behind. The [fixture inventory](zstd-smoke/objects.sha256) lists
+the package trees. The [x86-64 inventory](zstd-smoke/x86_64-linux-gnu.sha256)
+identifies the Artifact. Locked restoration needs no registry snapshot.
+
 ## Install Julia for a project
 
 On Linux x86-64, run these commands from the repository root. The Zstd project's Manifest selects Julia 1.12.7. You need network access to conda-forge. You can start without Julia, Pixi, or Conda on your system.

@@ -18,12 +18,13 @@ jobs:
         run: cargo +1.92.0 test --locked
       - name: Build the CLI
         run: cargo +1.92.0 build --release --locked
-      - name: Install Julia from the Zstd Manifest and run both locked restores
+      - name: Install Julia from the Zstd Manifest and prepare the offline project
         env:
           RGV: ${{ github.workspace }}/target/release/rgv
         run: |
           bash zstd-smoke/prepare.sh "$RUNNER_TEMP/manifest-mirror"
-          julia=$(python3 tests/official_manifest.py "$RUNNER_TEMP/manifest-mirror" "$RUNNER_TEMP/rgv")
+          julia=$(python3 tests/official_manifest.py "$RUNNER_TEMP/manifest-mirror" \
+            "$RUNNER_TEMP/rgv" --portable "$RUNNER_TEMP/portable")
           echo "JULIA_112=$julia" >> "$GITHUB_ENV"
       - name: Switch projects between two official Julia releases
         env:
@@ -38,9 +39,7 @@ jobs:
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"
       - name: Check reuse and recovery of official Julia installations
         run: |
-          archive="$RUNNER_TEMP/julia.tar.gz"
-          curl --fail --show-error --silent --retry 3 \
-            "https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.7-linux-x86_64.tar.gz" -o "$archive"
+          archive=$(find "$RUNNER_TEMP/portable/cache/julia-archives-v1" -name archive.tar.gz)
           export RGV="$PWD/target/release/rgv"
           python3 tests/official_reuse.py "$archive"
           python3 tests/official_offline.py "$archive"
