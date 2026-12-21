@@ -298,6 +298,22 @@ Expect `julia version 1.12.7`. To let your project select the release, omit the 
 
 The archive contains Julia and its bundled standard libraries. To [restore a project offline](#restore-without-network-access), also prepare the package sources and Artifacts.
 
+### Repair one offline input
+
+Use the original trusted copy of the [portable project](#prepare-the-standalone-zstd-project-for-an-offline-machine).
+Keep the same project, cache and depot when you retry.
+
+- If `julia install --offline` reports a missing or damaged archive or
+  release record, replace the affected `archive.tar.gz` or `metadata.json`
+  in the reported digest directory. Retry the offline install.
+- If a locked restore reports a missing tree or a tree mismatch, look for
+  the package name and UUID or the Artifact name. Replace that tree at the
+  reported path with the matching directory from the trusted copy. Preserve
+  executable bits and symlinks. Retry the same locked offline command.
+
+Leave the Manifest unchanged. If you cannot verify the origin of the
+release record, prepare the archive and metadata together again online.
+
 ### Prepare the standalone Zstd project for an offline machine
 
 Use Linux x86-64 with glibc on both machines. Start in the repository root
