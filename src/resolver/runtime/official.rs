@@ -71,20 +71,34 @@ pub(crate) fn install_julia(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let dest = parent.join(&digest);
-    if dest.try_exists()? || dest.is_symlink() {
-        archive
-            .verify(&dest, lock)
-            .with_context(|| format!("reuse Julia at {}", dest.display()))?;
-    } else {
+    if let Some(_guard) = claim_download(&dest)? {
         let stage = tempfile::tempdir_in(&parent)?;
         eprintln!("Downloading Julia {version} for {TARGET}...");
         let file = runtime
             .block_on(archive.download(&client, stage.path()))
             .context("download official Julia archive")?;
         archive.publish(file, stage.path(), &dest, lock)?;
+    } else {
+        archive
+            .verify(&dest, lock)
+            .with_context(|| format!("reuse Julia at {}", dest.display()))?;
     }
     eprintln!("Julia {version} for {TARGET}, SHA-256 {digest}");
     Ok(dest.join("bin/julia"))
+}
+
+fn claim_download(dest: &Path) -> Result<Option<File>> {
+    let missing = || match dest.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    };
+    if !missing()? {
+        return Ok(None);
+    }
+    let guard = crate::resolver::install::lock_destination(dest)
+        .with_context(|| format!("lock Julia installation at {}", dest.display()))?;
+    Ok(missing()?.then_some(guard))
 }
 
 impl Archive {

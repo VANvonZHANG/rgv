@@ -48,7 +48,11 @@ println(Base.active_project())
             return binary
 
         julia = install(first)
-        assert install(second) == julia
+        subprocess.run(["chmod", "-R", "a-w", cache], check=True)
+        try:
+            assert install(second) == julia
+        finally:
+            subprocess.run(["chmod", "-R", "u+w", cache], check=True)
         empty = root / "empty"
         empty.mkdir()
         assert install(empty, "1.12.7") == julia

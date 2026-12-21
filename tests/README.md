@@ -37,10 +37,11 @@ archive=target/julia-1.12.7-linux-x86_64.tar.gz
 curl -fSL https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.7-linux-x86_64.tar.gz -o "$archive"
 export RGV="$PWD/target/release/rgv"
 python3 tests/official_reuse.py "$archive"
+python3 tests/official_concurrent.py "$archive"
 python3 tests/official_recovery.py "$archive"
 ```
 
-Both tests check the archive size and SHA-256. A local HTTPS server caches a
+The tests check the archive size and SHA-256. A local HTTPS server caches a
 copy and serves an index for this release. RGV does not keep the archive
 for retries. Only the installer subprocess trusts the temporary certificate.
 It starts with an empty `PATH`.
@@ -49,6 +50,11 @@ The reuse test installs Julia for two projects and requests the exact version
 again. It checks that both projects run with the same executable and counts
 one archive request. It also checks that RGV rejects an incompatible Manifest
 and a damaged installation.
+
+The concurrency test pauses an installer during extraction and starts two
+more projects. It checks that two compatible projects share one download
+and the third fails its own Manifest check. A second run kills the first
+installer and checks that the waiting project can finish without cleanup.
 
 After a successful install, the recovery test truncates the server's copy, changes one byte
 without changing the size, and kills the installer during extraction and
