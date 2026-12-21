@@ -53,6 +53,12 @@ jobs:
           python3 tests/official_rebuild.py "$archive"
           python3 tests/official_concurrent.py "$archive"
           python3 tests/official_recovery.py "$archive"
+      - name: Retry a relocated project after replacing one offline input
+        env:
+          RGV: ${{ github.workspace }}/target/release/rgv
+        run: |
+          command -v strace || sudo apt-get install -y strace
+          python3 tests/official_missing.py "$RUNNER_TEMP/portable"
       - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         with:
           pixi-version: v0.86.0

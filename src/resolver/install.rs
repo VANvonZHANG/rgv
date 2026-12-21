@@ -9,7 +9,7 @@ use rattler_build_source_cache::{
     BaseClient, CacheError, SourceCache, SourceCacheBuilder, UrlSource,
 };
 use rattler_digest::{Sha256, Sha256Hash, compute_file_digest};
-use rattler_networking::OfflineMiddleware;
+use rattler_networking::{OfflineError, OfflineMiddleware};
 use reqwest::{StatusCode, Url};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -324,6 +324,13 @@ impl TreeStore<'_> {
                 }
                 _ => break,
             }
+        }
+        if let Err(CacheError::DownloadMiddleware(reqwest_middleware::Error::Middleware(err))) =
+            &result
+            && err.is::<OfflineError>()
+        {
+            let path = self.cache.join("trees").join(id.to_string());
+            anyhow::bail!("offline cache is missing {}", path.display());
         }
         let (archive, sha256) = result?;
         ensure!(
