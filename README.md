@@ -24,6 +24,8 @@ When Pixi sets `PIXI_ENVIRONMENT_NAME`, RGV uses `$CONDA_PREFIX/bin/julia` even 
 
 Use `--julia /path/to/bin/julia` to select an installed Julia. If `julia` on `PATH` is a Juliaup launcher, use `--channel` to select an installed channel. You can also pass the launcher path with `--julia`. An explicit channel takes precedence over `JULIAUP_CHANNEL` and the default. RGV reads the local Juliaup configuration and runs the selected Julia directly. A missing channel stops the command without a download.
 
+On Linux x86-64 with glibc, standalone projects can also use [official Julia releases in the RGV cache](#install-an-official-julia-release). If you omit `--julia` and `--channel` and there is no Julia on `PATH`, RGV looks for the exact release recorded in the project's Manifest. Keep the cache writable only by trusted users.
+
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
 ## Review a dependency change
@@ -227,12 +229,14 @@ julia=$(rgv --project zstd-smoke julia install)
 
 RGV honors the project's `manifest` path. Otherwise, a version-specific Manifest takes precedence over the ordinary Manifest for the same Julia minor version. If the project does not identify one exact stable release, RGV asks you to specify a version. It rejects stale locks and incompatible releases before downloading.
 
-Both commands print only the absolute executable path to stdout. RGV reports the version, platform and archive SHA-256 on stderr. Use the returned path to restore and run the example.
+Both commands print only the absolute executable path to stdout. RGV reports the version, platform and archive SHA-256 on stderr. Use the returned path to select that installation even when another Julia is on `PATH`.
 
 ```bash
 rgv --project zstd-smoke --julia "$julia" sync --locked
 rgv --project zstd-smoke --julia "$julia" run zstd-smoke/smoke.jl
 ```
+
+With no Julia on `PATH`, you can omit `--julia` after installation. Set `RGV_CACHE_DIR` for all commands if you installed into a custom cache. Switching projects then selects each Manifest's release for restore, precompilation and execution. If the release is missing or ambiguous, RGV stops. Only `rgv julia install` downloads official Julia releases.
 
 RGV checks the download against [Julia's release index](https://julialang-s3.julialang.org/bin/versions.json) before extraction. It checks the executable and bundled standard libraries before publishing the installation.
 

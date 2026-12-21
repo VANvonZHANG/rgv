@@ -37,21 +37,29 @@ fn executable(command: &Path) -> io::Result<PathBuf> {
             )
         });
     }
+    on_path(command)
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "cannot locate Julia executable {} on PATH. Pass --julia /path/to/bin/julia",
+                command.display()
+            ))
+        })?
+        .canonicalize()
+}
+
+fn on_path(command: &Path) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     for dir in env::split_paths(&path) {
         let candidate = dir.join(command);
         if candidate.is_file() {
-            return candidate.canonicalize();
+            return Some(candidate);
         }
         #[cfg(windows)]
         if candidate.with_extension("exe").is_file() {
-            return candidate.with_extension("exe").canonicalize();
+            return Some(candidate.with_extension("exe"));
         }
     }
-    Err(io::Error::other(format!(
-        "cannot locate Julia executable {} on PATH. Pass --julia /path/to/bin/julia",
-        command.display()
-    )))
+    None
 }
 
 fn is_launcher(binary: &Path) -> bool {
@@ -418,6 +426,13 @@ impl Runtime {
         let command = cli.julia.as_deref().unwrap_or(OsStr::new("julia"));
         let channel = cli.channel.as_deref();
         let Some(name) = env::var_os("PIXI_ENVIRONMENT_NAME").filter(|s| !s.is_empty()) else {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+            if cli.julia.is_none() && channel.is_none() {
+                let Some(binary) = on_path(Path::new(command)) else {
+                    return official::installed(project, depot_path);
+                };
+                return Ok(Self::read(project, binary.as_os_str(), None, depot_path)?);
+            }
             return Ok(Self::read(project, command, channel, depot_path)?);
         };
         let environment = format!("Pixi environment {}", name.to_string_lossy());

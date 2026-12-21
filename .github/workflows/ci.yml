@@ -12,9 +12,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
-        with:
-          version: '1.13.2'
       - name: Install Rust
         run: rustup toolchain install 1.92.0 --profile minimal
       - name: Run Rust tests
@@ -28,6 +25,14 @@ jobs:
           bash zstd-smoke/prepare.sh "$RUNNER_TEMP/manifest-mirror"
           julia=$(python3 tests/official_manifest.py "$RUNNER_TEMP/manifest-mirror" "$RUNNER_TEMP/rgv")
           echo "JULIA_112=$julia" >> "$GITHUB_ENV"
+      - name: Switch projects between two official Julia releases
+        env:
+          RGV: ${{ github.workspace }}/target/release/rgv
+        run: |
+          cache="$RUNNER_TEMP/rgv"
+          julia=$("$RGV" julia install 1.13.2 --cache-dir "$cache")
+          python3 tests/official_switch.py "$cache" "$JULIA_112" "$julia"
+          dirname "$julia" >> "$GITHUB_PATH"
       - name: Select Julia 1.13 with Julia 1.12 first on PATH
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"
       - name: Check reuse and recovery of official Julia installations

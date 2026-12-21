@@ -17,7 +17,7 @@ struct Cli {
     #[arg(long, global = true, default_value = ".")]
     project: PathBuf,
 
-    /// Julia executable or Juliaup launcher. Defaults to Julia in the active Pixi environment or on PATH.
+    /// Julia executable or Juliaup launcher. Outside Pixi, prefer PATH over a cached official release matching the Manifest.
     #[arg(long, global = true)]
     julia: Option<OsString>,
 
