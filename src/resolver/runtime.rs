@@ -21,7 +21,7 @@ pub(crate) fn install_julia(
     _: &Path,
     _: Option<&str>,
     _: Option<PathBuf>,
-    _: bool,
+    _: crate::InstallMode,
 ) -> anyhow::Result<PathBuf> {
     anyhow::bail!("official Julia installation requires Linux x86-64 with glibc")
 }

@@ -89,6 +89,13 @@ impl std::str::FromStr for ArtifactRequest {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallMode {
+    Online,
+    KeepArchive,
+    Offline,
+}
+
 #[derive(Subcommand)]
 enum Julia {
     /// Install an official Julia release on Linux x86-64 with glibc and print its executable path.
@@ -103,6 +110,10 @@ enum Julia {
         /// Reuse a verified installation without contacting the release server.
         #[arg(long)]
         offline: bool,
+
+        /// Keep the verified Julia archive and release metadata in the cache.
+        #[arg(long, conflicts_with = "offline")]
+        keep_archive: bool,
     },
 }
 
@@ -203,6 +214,7 @@ impl Cli {
             version,
             cache_dir,
             offline,
+            keep_archive,
         }) = &self.action
         {
             if self.julia.is_some() || self.channel.is_some() || self.depot.is_some() {
@@ -214,13 +226,16 @@ impl Cli {
             if env::var_os("PIXI_ENVIRONMENT_NAME").is_some_and(|s| !s.is_empty()) {
                 return Err("run julia install outside the active Pixi environment".into());
             }
-            let binary = resolver::install_julia(
-                &self.project,
-                version.as_deref(),
-                cache_dir.clone(),
-                *offline,
-            )
-            .map_err(|e| format!("install Julia: {e:#}"))?;
+            let mode = if *offline {
+                InstallMode::Offline
+            } else if *keep_archive {
+                InstallMode::KeepArchive
+            } else {
+                InstallMode::Online
+            };
+            let binary =
+                resolver::install_julia(&self.project, version.as_deref(), cache_dir.clone(), mode)
+                    .map_err(|e| format!("install Julia: {e:#}"))?;
             println!("{}", binary.display());
             return Ok(ExitCode::SUCCESS);
         }
