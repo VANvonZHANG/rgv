@@ -99,6 +99,10 @@ enum Julia {
         /// Override RGV_CACHE_DIR for the installation.
         #[arg(long)]
         cache_dir: Option<PathBuf>,
+
+        /// Reuse a verified installation without contacting the release server.
+        #[arg(long)]
+        offline: bool,
     },
 }
 
@@ -195,7 +199,12 @@ fn main() -> ExitCode {
 
 impl Cli {
     fn execute(&self) -> Result<ExitCode, String> {
-        if let Action::Julia(Julia::Install { version, cache_dir }) = &self.action {
+        if let Action::Julia(Julia::Install {
+            version,
+            cache_dir,
+            offline,
+        }) = &self.action
+        {
             if self.julia.is_some() || self.channel.is_some() || self.depot.is_some() {
                 return Err(
                     "julia install does not accept --julia, --channel, --depot or --reuse-depot"
@@ -205,9 +214,13 @@ impl Cli {
             if env::var_os("PIXI_ENVIRONMENT_NAME").is_some_and(|s| !s.is_empty()) {
                 return Err("run julia install outside the active Pixi environment".into());
             }
-            let binary =
-                resolver::install_julia(&self.project, version.as_deref(), cache_dir.clone())
-                    .map_err(|e| format!("install Julia: {e:#}"))?;
+            let binary = resolver::install_julia(
+                &self.project,
+                version.as_deref(),
+                cache_dir.clone(),
+                *offline,
+            )
+            .map_err(|e| format!("install Julia: {e:#}"))?;
             println!("{}", binary.display());
             return Ok(ExitCode::SUCCESS);
         }
