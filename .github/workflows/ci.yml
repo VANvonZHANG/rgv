@@ -42,6 +42,7 @@ jobs:
             "https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.7-linux-x86_64.tar.gz" -o "$archive"
           export RGV="$PWD/target/release/rgv"
           python3 tests/official_reuse.py "$archive"
+          python3 tests/official_concurrent.py "$archive"
           python3 tests/official_recovery.py "$archive"
       - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         with:

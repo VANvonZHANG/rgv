@@ -246,6 +246,8 @@ Run `rgv julia install` in each project that shares the cache. RGV checks the of
 
 Use a cache that only trusted users can modify. The SHA-256 identifies the original archive. It cannot detect every change to the extracted files.
 
+When two projects request the same release, platform and archive at once, one installer downloads and publishes Julia. The other waits and checks the result against its own project. If the first installer stops before publication, the next one can start a fresh download without manual cleanup. Other versions can install independently.
+
 ## Install Julia for a project
 
 On Linux x86-64, run these commands from the repository root. The Zstd project's Manifest selects Julia 1.12.7. You need network access to conda-forge. You can start without Julia, Pixi, or Conda on your system.
