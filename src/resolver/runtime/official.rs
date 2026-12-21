@@ -7,6 +7,7 @@ use rattler_digest::{HashingWriter, Sha256, Sha256Hash, parse_digest_from_hex};
 use reqwest::{Client, Url};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::Deserialize;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,77 @@ struct Archive {
     url: Url,
     sha256: Sha256Hash,
     size: u64,
+}
+
+fn release_dir(cache: &Path, version: &Release) -> PathBuf {
+    cache
+        .join("julia-v1")
+        .join(version.to_string())
+        .join(TARGET)
+}
+
+pub(super) fn installed(project: &Path, depot_path: Option<&OsStr>) -> Result<Runtime> {
+    let (version, lock) = locked::read_for_install(project).context(
+        "no Julia on PATH, select an executable with --julia or supply a locked project",
+    )?;
+    let cache = cache_root().context("cannot locate the cache, set RGV_CACHE_DIR")?;
+    let missing = || {
+        format!(
+            "Julia {version} is not installed for {TARGET}. Run rgv julia install {version} or pass --julia"
+        )
+    };
+    let parent = release_dir(&cache.canonicalize().with_context(missing)?, &version);
+    let mut selected = None;
+    for entry in fs::read_dir(&parent).with_context(missing)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let digest = name.as_encoded_bytes();
+        if digest.len() != 64
+            || !digest
+                .iter()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            continue;
+        }
+        ensure!(
+            selected.is_none(),
+            "ambiguous Julia {version} installations in {}. Pass --julia to select one",
+            parent.display()
+        );
+        selected = Some(entry.path());
+    }
+    let root = selected.with_context(missing)?;
+    let binary = root.join("bin/julia");
+    ensure!(
+        binary.is_file() && binary.canonicalize()? == binary,
+        "invalid Julia executable at {}. Pass --julia to select another installation",
+        binary.display()
+    );
+    rustix::fs::access(&binary, rustix::fs::Access::EXEC_OK)
+        .with_context(|| format!("cannot execute Julia at {}", binary.display()))?;
+    let runtime = Runtime::from_binary(binary, depot_path)?;
+    check_metadata(&runtime, &version)
+        .with_context(|| format!("check installed Julia {version} at {}", root.display()))?;
+    lock.validate(&runtime.version, &runtime.stdlibs)?;
+    Ok(runtime)
+}
+
+fn check_metadata<'a>(runtime: &'a Runtime, version: &Release) -> Result<&'a Path> {
+    ensure!(
+        &runtime.version == version,
+        "unexpected Julia header version {}",
+        runtime.version
+    );
+    let toml = runtime
+        .stdlibs
+        .get("fa267f1f-6049-4f14-aa54-33bafae1ed76")
+        .filter(|lib| lib.name == "TOML")
+        .context("missing bundled TOML standard library")?;
+    ensure!(
+        toml.directory.canonicalize()? == toml.directory,
+        "unexpected TOML standard library path"
+    );
+    Ok(&toml.directory)
 }
 
 pub(crate) fn install_julia(
@@ -62,7 +134,7 @@ pub(crate) fn install_julia(
         .with_context(|| format!("fetch official Julia release metadata for {version}"))?;
     let archive = Archive::select(&index, release)
         .with_context(|| format!("select official Julia {version} for {TARGET}"))?;
-    let parent = cache.join("julia-v1").join(&version).join(TARGET);
+    let parent = release_dir(&cache, &archive.version);
     fs::create_dir_all(&parent)?;
     let parent = parent.canonicalize()?;
     let digest: String = archive
@@ -202,20 +274,7 @@ impl Archive {
             "unexpected Julia executable path"
         );
         let runtime = Runtime::from_binary(binary, None)?;
-        ensure!(
-            runtime.version == self.version,
-            "unexpected Julia header version {}",
-            runtime.version
-        );
-        let toml = runtime
-            .stdlibs
-            .get("fa267f1f-6049-4f14-aa54-33bafae1ed76")
-            .filter(|lib| lib.name == "TOML")
-            .context("missing bundled TOML standard library")?;
-        ensure!(
-            toml.directory.canonicalize()? == toml.directory,
-            "unexpected TOML standard library path"
-        );
+        let toml = check_metadata(&runtime, &self.version)?;
         let output = Command::new(&runtime.binary)
             .current_dir(root)
             .env_clear()
@@ -244,7 +303,7 @@ impl Archive {
             "{}\n{TARGET}\n{}\n{}\n",
             self.version,
             root.join("bin").display(),
-            toml.directory.display()
+            toml.display()
         );
         ensure!(
             output.stdout == expected.as_bytes(),
