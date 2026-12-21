@@ -47,7 +47,7 @@ fn installed_digest(parent: &Path, version: &Release) -> Result<Option<String>> 
         }
         ensure!(
             selected.is_none(),
-            "ambiguous Julia {version} installations in {}. Pass --julia to select one",
+            "ambiguous Julia {version} installations in {}. Select a cache with a single matching installation",
             parent.display()
         );
         selected = Some(digest);
@@ -127,7 +127,7 @@ pub(crate) fn install_julia(
     if offline {
         let missing = || {
             format!(
-                "Julia {release} is not installed for {TARGET} in {}. Run rgv julia install {release} online",
+                "Julia {release} is not installed for {TARGET} in {}. Run rgv julia install {release} online with the same cache",
                 cache.display()
             )
         };
