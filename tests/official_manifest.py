@@ -107,6 +107,14 @@ def check_selection(root, proxy, requests):
             check(case, install, "1.12.6", metadata, contacts=1)
 
 
+def check_run(output, julia, project):
+    lines = output.splitlines()
+    assert f"Julia 1.12.7 at {julia.parent}" in lines, output
+    assert f"Project {project / 'Project.toml'}" in lines, output
+    assert f"Zstd tree: {ZSTD_TREE}" in lines, output
+    assert "Zstd version 10507; round trip matched all 256 bytes" in lines, output
+
+
 def install_and_run(root, mirror, cache, portable=None):
     project = root / "zstd"
     copy_project(project)
@@ -120,12 +128,6 @@ def install_and_run(root, mirror, cache, portable=None):
     julia = Path(output.strip())
     assert julia.is_file() and julia == julia.resolve() and julia.is_relative_to(initial), output
     assert inputs(project) == before
-    script = root / "check.jl"
-    script.write_text('''@assert VERSION == v"1.12.7"
-@assert realpath(Sys.BINDIR) == ARGS[1]
-@assert realpath(Base.active_project()) == ARGS[2]
-include(ARGS[3])
-''')
     with mirror_server(mirror) as (url, requests):
         for command in COMMANDS:
             requests.clear()
@@ -139,11 +141,9 @@ include(ARGS[3])
             subprocess.run([*args, command, "--locked"], env=env, check=True, timeout=90)
             assert sorted(requests) == sorted(OBJECTS), requests
             assert inputs(project) == before
-            output = subprocess.check_output([
-                *args, "run", script, julia.parent, project / "Project.toml", project / "smoke.jl",
-            ], env=env, text=True, timeout=120)
-            assert f"Zstd tree: {ZSTD_TREE}" in output.splitlines(), output
-            assert "Zstd version 10507; round trip matched all 256 bytes" in output, output
+            output = subprocess.check_output([*args, "run", project / "smoke.jl"],
+                                             env=env, text=True, timeout=120)
+            check_run(output, julia, project)
             assert inputs(project) == before
     if portable:
         assert julia == initial / "julia-v1" / RELEASE / "bin/julia"

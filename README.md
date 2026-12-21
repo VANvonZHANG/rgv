@@ -331,6 +331,24 @@ downloads behind. The [fixture inventory](zstd-smoke/objects.sha256) lists
 the package trees. The [x86-64 inventory](zstd-smoke/x86_64-linux-gnu.sha256)
 identifies the Artifact. Locked restoration needs no registry snapshot.
 
+### Run the copied project offline
+
+From the copied `portable/` directory, start with an empty depot and no
+Julia, Pixi or Conda on `PATH`. Keep RGV on `PATH`.
+
+```bash
+export RGV_CACHE_DIR="$PWD/cache"
+rgv --project project julia install --offline
+rgv --project project --depot depot sync --locked --offline
+rgv --project project --depot depot run project/smoke.jl
+```
+
+To test the other restore command, start in another fresh copy. Run the
+same commands with `instantiate --locked --offline` in place of
+`sync --locked --offline`. Check that Julia 1.12.7 runs from the new cache
+and both the library and executable come from the new depot. The script
+checks Zstd version 10507 and all 256 bytes.
+
 ## Install Julia for a project
 
 On Linux x86-64, run these commands from the repository root. The Zstd project's Manifest selects Julia 1.12.7. You need network access to conda-forge. You can start without Julia, Pixi, or Conda on your system.
