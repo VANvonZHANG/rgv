@@ -93,8 +93,8 @@ impl std::str::FromStr for ArtifactRequest {
 enum Julia {
     /// Install an official Julia release on Linux x86-64 with glibc and print its executable path.
     Install {
-        /// Exact stable release, for example 1.12.7.
-        version: String,
+        /// Exact stable release, for example 1.12.7. Defaults to the project's Manifest.
+        version: Option<String>,
 
         /// Override RGV_CACHE_DIR for the installation.
         #[arg(long)]
@@ -205,8 +205,9 @@ impl Cli {
             if env::var_os("PIXI_ENVIRONMENT_NAME").is_some_and(|s| !s.is_empty()) {
                 return Err("run julia install outside the active Pixi environment".into());
             }
-            let binary = resolver::install_julia(version, cache_dir.clone())
-                .map_err(|e| format!("install Julia {version}: {e:#}"))?;
+            let binary =
+                resolver::install_julia(&self.project, version.as_deref(), cache_dir.clone())
+                    .map_err(|e| format!("install Julia: {e:#}"))?;
             println!("{}", binary.display());
             return Ok(ExitCode::SUCCESS);
         }

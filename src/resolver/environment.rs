@@ -80,28 +80,36 @@ fn manifest_destination(dir: &Path, version: &Release, explicit: Option<&Path>) 
         return dir.join(file);
     }
     let [major, minor, _] = version.core;
-    let mut names = Vec::new();
-    if version.core >= [1, 10, 8] {
-        names.extend([
-            format!("JuliaManifest-v{major}.{minor}.toml"),
-            format!("Manifest-v{major}.{minor}.toml"),
-        ]);
+    if version.core >= [1, 10, 8]
+        && let Some(file) = versioned_manifest(dir, major, minor)
+    {
+        return file;
     }
-    names.extend(["JuliaManifest.toml".into(), "Manifest.toml".into()]);
-    if version.core >= [1, 12, 0] {
-        names.push("AppManifest.toml".into());
-    }
-    names
-        .iter()
+    ordinary_manifest(dir, version.core >= [1, 12, 0]).unwrap_or_else(|| {
+        if dir.join("JuliaProject.toml").is_file() {
+            dir.join("JuliaManifest.toml")
+        } else {
+            dir.join("Manifest.toml")
+        }
+    })
+}
+
+fn versioned_manifest(dir: &Path, major: u32, minor: u32) -> Option<PathBuf> {
+    [
+        format!("JuliaManifest-v{major}.{minor}.toml"),
+        format!("Manifest-v{major}.{minor}.toml"),
+    ]
+    .into_iter()
+    .map(|name| dir.join(name))
+    .find(|p| p.is_file())
+}
+
+fn ordinary_manifest(dir: &Path, allow_app: bool) -> Option<PathBuf> {
+    ["JuliaManifest.toml", "Manifest.toml"]
+        .into_iter()
+        .chain(allow_app.then_some("AppManifest.toml"))
         .map(|name| dir.join(name))
         .find(|p| p.is_file())
-        .unwrap_or_else(|| {
-            if dir.join("JuliaProject.toml").is_file() {
-                dir.join("JuliaManifest.toml")
-            } else {
-                dir.join("Manifest.toml")
-            }
-        })
 }
 
 #[derive(Deserialize)]

@@ -61,7 +61,7 @@ fn distribution(version: &str, platform: &str, uuid: &str) -> Vec<u8> {
     );
     add(
         "share/julia/stdlib/v1.12/TOML/Project.toml",
-        &format!("uuid = '{uuid}'"),
+        &format!("uuid = '{uuid}'\nversion = '1.0.3'"),
         0o644,
     );
     add(
@@ -79,7 +79,7 @@ fn only_publishes_a_verified_distribution_without_overwriting_an_installation() 
     let tmp = tempfile::tempdir().unwrap();
     let parent = tmp.path().canonicalize().unwrap();
     let dest = parent.join("installed");
-    let install = |bytes: &[u8], digest| {
+    let install = |bytes: &[u8], digest, lock| {
         let stage = tempfile::tempdir_in(&parent).unwrap();
         let archive = Archive {
             version: Release::parse("1.12.7").unwrap(),
@@ -89,7 +89,7 @@ fn only_publishes_a_verified_distribution_without_overwriting_an_installation() 
         };
         let mut file = HashingWriter::new(tempfile::tempfile_in(stage.path()).unwrap());
         file.write_all(bytes).unwrap();
-        let result = archive.publish(file, stage.path(), &dest);
+        let result = archive.publish(file, stage.path(), &dest, lock);
         if digest != compute_bytes_digest::<Sha256>(bytes) {
             assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
         }
@@ -98,7 +98,7 @@ fn only_publishes_a_verified_distribution_without_overwriting_an_installation() 
     let uuid = "fa267f1f-6049-4f14-aa54-33bafae1ed76";
     let valid = distribution("1.12.7", TARGET, uuid);
     let digest = compute_bytes_digest::<Sha256>(&valid);
-    let error = install(&valid, Sha256Hash::default()).unwrap_err();
+    let error = install(&valid, Sha256Hash::default(), None).unwrap_err();
     assert!(error.to_string().contains("SHA-256"));
     assert!(!dest.exists());
     for (bytes, expected) in [
@@ -109,13 +109,39 @@ fn only_publishes_a_verified_distribution_without_overwriting_an_installation() 
             "TOML",
         ),
     ] {
-        let error = install(&bytes, compute_bytes_digest::<Sha256>(&bytes)).unwrap_err();
+        let error = install(&bytes, compute_bytes_digest::<Sha256>(&bytes), None).unwrap_err();
         assert!(error.to_string().contains(expected), "{error:#}");
         assert!(!dest.exists());
     }
+    fs::write(
+        parent.join("Project.toml"),
+        format!("[deps]\nTOML = '{uuid}'"),
+    )
+    .unwrap();
+    let hash = locked::hash_for(&parent).unwrap();
+    let lock = |version: &str| {
+        let manifest = format!(
+            "julia_version = '1.12.7'
+             manifest_format = '2.0'
+             project_hash = '{hash}'
+             [[deps.TOML]]
+             uuid = '{uuid}'
+             version = '{version}'"
+        );
+        fs::write(parent.join("Manifest.toml"), manifest).unwrap();
+        locked::read_for_install(&parent).unwrap().1
+    };
+    let error = install(&valid, digest, Some(lock("1.0.2"))).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not match bundled TOML 1.0.3"),
+        "{error:#}"
+    );
+    assert!(!dest.exists());
     fs::create_dir(&dest).unwrap();
-    assert!(install(&valid, digest).is_err());
+    assert!(install(&valid, digest, None).is_err());
     fs::remove_dir(&dest).unwrap();
-    install(&valid, digest).unwrap();
+    install(&valid, digest, Some(lock("1.0.3"))).unwrap();
     assert!(dest.join("bin/julia").is_file());
 }

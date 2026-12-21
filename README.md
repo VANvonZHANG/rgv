@@ -212,14 +212,22 @@ RGV reuses a verified copy in a depot or the cache without downloading it again.
 
 ## Install an official Julia release
 
-On Linux x86-64 with glibc, run this command outside Pixi. You need network access and an exact release number. You can start in an empty directory without Julia or a project.
+On Linux x86-64 with glibc, run the installer online outside Pixi. Choose one of the following commands. If you start in an empty directory without Julia or a project, supply an exact release number.
 
 ```bash
 julia=$(rgv julia install 1.12.7)
 "$julia" --version
 ```
 
-Expect `julia version 1.12.7`. RGV prints only the absolute executable path to stdout. It reports the version, platform and archive SHA-256 on stderr. Pass the path to subsequent commands. For example, from this checkout you can run the locked Zstd example.
+If you have a locked Julia 1.12 or 1.13 project, you can omit the version. For example, the Zstd Manifest in this checkout selects Julia 1.12.7.
+
+```bash
+julia=$(rgv --project zstd-smoke julia install)
+```
+
+RGV honors the project's `manifest` path. Otherwise, a version-specific Manifest takes precedence over the ordinary Manifest for the same Julia minor version. If the project does not identify one exact stable release, RGV asks you to specify a version. It rejects stale locks and incompatible releases before downloading.
+
+Both commands print only the absolute executable path to stdout. RGV reports the version, platform and archive SHA-256 on stderr. Use the returned path to restore and run the example.
 
 ```bash
 rgv --project zstd-smoke --julia "$julia" sync --locked
@@ -257,6 +265,15 @@ python3 tests/resolve.py
 Run the [public workflow tests](tests/README.md) with Julia 1.13.5 and the [locked CLI checks](zstd-smoke/README.md#check-the-rust-installer) with Julia 1.12.7. The workflow tests use a local package server and a shared depot. They cover conflicts, cache corruption, offline recovery and project isolation.
 
 Run `cargo test --release --locked --test official -- --ignored` on Linux x86-64 with glibc to download official Julia 1.12.7 and run a script with an empty `PATH`.
+
+To check Manifest selection and both locked restores with the same Julia release, use a fresh cache.
+
+```bash
+cargo build --release --locked
+work=$(mktemp -d)
+bash zstd-smoke/prepare.sh "$work/mirror"
+RGV="$PWD/target/release/rgv" python3 tests/official_manifest.py "$work/mirror" "$work/cache"
+```
 
 Run `cargo test --release --locked --test provision -- --ignored` to install the Zstd runtime in a temporary project and repeat the check with a versioned Manifest. This test downloads packages from conda-forge on Linux x86-64.
 

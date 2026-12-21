@@ -21,9 +21,12 @@ jobs:
         run: cargo +1.92.0 test --locked
       - name: Build the CLI
         run: cargo +1.92.0 build --release --locked
-      - name: Install official Julia 1.12.7 with an empty PATH
+      - name: Install Julia from the Zstd Manifest and run both locked restores
+        env:
+          RGV: ${{ github.workspace }}/target/release/rgv
         run: |
-          julia=$(PATH="" target/release/rgv julia install 1.12.7 --cache-dir "$RUNNER_TEMP/rgv")
+          bash zstd-smoke/prepare.sh "$RUNNER_TEMP/manifest-mirror"
+          julia=$(python3 tests/official_manifest.py "$RUNNER_TEMP/manifest-mirror" "$RUNNER_TEMP/rgv")
           echo "JULIA_112=$julia" >> "$GITHUB_ENV"
       - name: Select Julia 1.13 with Julia 1.12 first on PATH
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"
@@ -50,7 +53,6 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: '1.92.0'
         run: |
-          bash zstd-smoke/prepare.sh "$RUNNER_TEMP/manifest-mirror"
           cargo build --locked
           python3 tests/manifest.py "$RUNNER_TEMP/manifest-mirror"
       - name: Save differing Manifests

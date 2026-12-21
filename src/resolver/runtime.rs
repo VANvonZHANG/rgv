@@ -17,7 +17,11 @@ mod official;
 pub(crate) use official::install_julia;
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
-pub(crate) fn install_julia(_: &str, _: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+pub(crate) fn install_julia(
+    _: &Path,
+    _: Option<&str>,
+    _: Option<PathBuf>,
+) -> anyhow::Result<PathBuf> {
     anyhow::bail!("official Julia installation requires Linux x86-64 with glibc")
 }
 

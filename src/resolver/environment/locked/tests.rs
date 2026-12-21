@@ -470,6 +470,30 @@ uuid = "23338594-aafe-5451-b93e-139f81909106"
 "#;
 
 #[test]
+fn infers_the_exact_release_from_the_applicable_manifest() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    fs::write(dir.join("JuliaProject.toml"), EXAMPLE)?;
+    let plain = dir.join("AppManifest.toml");
+    fs::write(&plain, EXAMPLE_LOCK)?;
+    let (release, lock) = read_for_install(&dir)?;
+    assert_eq!(release.to_string(), "1.13.5");
+    assert_eq!(lock.manifest, plain);
+
+    let target = dir.join("JuliaManifest-v1.13.toml");
+    fs::write(&target, EXAMPLE_LOCK.replace("1.13.5", "1.13.2"))?;
+    fs::write(dir.join("Manifest-v1.13.toml"), "bad = [")?;
+    let (release, lock) = read_for_install(&dir)?;
+    assert_eq!(release.to_string(), "1.13.2");
+    assert_eq!(lock.manifest, target);
+
+    fs::write(plain, MANIFEST)?;
+    let err = read_for_install(&dir).err().unwrap();
+    assert!(err.to_string().contains("ambiguous"), "{err}");
+    Ok(())
+}
+
+#[test]
 fn selects_the_target_runtime_and_explicit_destination() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
