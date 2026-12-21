@@ -6,7 +6,7 @@ use flate2::read::MultiGzDecoder;
 use rattler_digest::{HashingWriter, Sha256, Sha256Hash, parse_digest_from_hex};
 use reqwest::{Client, Url};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Seek, Write};
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+mod retained;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,7 @@ struct Archive {
     url: Url,
     sha256: Sha256Hash,
     size: u64,
+    metadata: Vec<u8>,
 }
 
 fn installed_digest(parent: &Path, version: &Release) -> Result<Option<String>> {
@@ -107,7 +109,7 @@ pub(crate) fn install_julia(
     project: &Path,
     version: Option<&str>,
     cache: Option<PathBuf>,
-    offline: bool,
+    mode: crate::InstallMode,
 ) -> Result<PathBuf> {
     let (release, lock) = match version {
         Some(raw) => (Release::parse_exact(raw)?, None),
@@ -120,7 +122,7 @@ pub(crate) fn install_julia(
     let cache = cache
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
-    if offline {
+    if mode == crate::InstallMode::Offline {
         let missing = || {
             format!(
                 "Julia {release} is not installed for {TARGET} in {}. Run rgv julia install {release} online with the same cache",
@@ -158,49 +160,67 @@ pub(crate) fn install_julia(
     let parent = release_dir(&cache, &archive.version);
     fs::create_dir_all(&parent)?;
     let parent = parent.canonicalize()?;
-    let digest: String = archive
-        .sha256
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = archive.digest();
     let dest = parent.join(&digest);
-    if let Some(_guard) = claim_download(&dest)? {
+    let keep_archive = mode == crate::InstallMode::KeepArchive;
+    let saved = retained::directory(&cache.canonicalize()?, &archive.version).join(&digest);
+    let guard = if missing(&dest)? || (keep_archive && missing(&saved)?) {
+        Some(
+            crate::resolver::install::lock_destination(&dest)
+                .with_context(|| format!("lock Julia installation at {}", dest.display()))?,
+        )
+    } else {
+        None
+    };
+    let retain = || {
+        runtime
+            .block_on(archive.retain(&client, &saved))
+            .with_context(|| format!("retain Julia archive at {}", saved.display()))
+    };
+    if guard.is_some() && missing(&dest)? {
         let stage = tempfile::tempdir_in(&parent)?;
-        eprintln!("Downloading Julia {version} for {TARGET}...");
-        let file = runtime
-            .block_on(archive.download(&client, stage.path()))
-            .context("download official Julia archive")?;
+        let file = if keep_archive {
+            retain()?
+        } else {
+            runtime
+                .block_on(archive.download(&client, tempfile::tempfile_in(stage.path())?))
+                .context("download official Julia archive")?
+        };
         archive.publish(file, stage.path(), &dest, lock)?;
     } else {
         verify(&dest, &archive.version, lock)
             .with_context(|| format!("reuse Julia at {}", dest.display()))?;
+        if keep_archive {
+            retain()?;
+        }
     }
     eprintln!("Julia {version} for {TARGET}, SHA-256 {digest}");
     Ok(dest.join("bin/julia"))
 }
 
-fn claim_download(dest: &Path) -> Result<Option<File>> {
-    let missing = || match dest.symlink_metadata() {
+fn missing(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e),
-    };
-    if !missing()? {
-        return Ok(None);
     }
-    let guard = crate::resolver::install::lock_destination(dest)
-        .with_context(|| format!("lock Julia installation at {}", dest.display()))?;
-    Ok(missing()?.then_some(guard))
 }
 
 impl Archive {
+    fn digest(&self) -> String {
+        self.sha256
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     fn select(index: &[u8], version: Release) -> Result<Self> {
         #[derive(Deserialize)]
         struct Metadata {
             stable: bool,
             files: Vec<Entry>,
         }
-        #[derive(Deserialize)]
+        #[derive(Deserialize, Serialize)]
         struct Entry {
             version: String,
             kind: String,
@@ -243,21 +263,24 @@ impl Archive {
         let sha256 =
             parse_digest_from_hex::<Sha256>(&file.sha256).context("invalid archive SHA-256")?;
         ensure!(file.size > 0, "missing archive size");
+        let metadata = serde_json::json!({key: {"stable": true, "files": [file]}});
         Ok(Self {
             version,
             url,
             sha256,
             size: file.size,
+            metadata: serde_json::to_vec(&metadata)?,
         })
     }
 
-    async fn download(&self, client: &Client, stage: &Path) -> Result<HashingWriter<File, Sha256>> {
+    async fn download(&self, client: &Client, file: File) -> Result<File> {
+        eprintln!("Downloading Julia {} for {TARGET}...", self.version);
         let mut response = client
             .get(self.url.clone())
             .send()
             .await?
             .error_for_status()?;
-        let mut file = HashingWriter::new(tempfile::tempfile_in(stage)?);
+        let mut file = HashingWriter::<_, Sha256>::new(file);
         let mut size = 0;
         while let Some(chunk) = response.chunk().await? {
             size += chunk.len() as u64;
@@ -273,19 +296,22 @@ impl Archive {
             "expected {} bytes, downloaded {size}",
             self.size
         );
+        self.verified_file(file.finalize())
+    }
+
+    fn verified_file(&self, (mut file, hash): (File, Sha256Hash)) -> Result<File> {
+        ensure!(hash == self.sha256, "archive SHA-256 mismatch");
+        file.rewind()?;
         Ok(file)
     }
 
     fn publish(
         &self,
-        download: HashingWriter<File, Sha256>,
+        file: File,
         stage: &Path,
         dest: &Path,
         lock: Option<LockedProject>,
     ) -> Result<()> {
-        let (mut file, hash) = download.finalize();
-        ensure!(hash == self.sha256, "archive SHA-256 mismatch");
-        file.rewind()?;
         let mut gzip = MultiGzDecoder::new(file);
         tar::Archive::new(&mut gzip).unpack(stage)?;
         io::copy(&mut gzip, &mut io::sink())?;

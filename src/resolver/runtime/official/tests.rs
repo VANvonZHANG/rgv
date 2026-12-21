@@ -86,10 +86,14 @@ fn only_publishes_a_verified_distribution_without_overwriting_an_installation() 
             url: Url::parse(INDEX).unwrap(),
             sha256: digest,
             size: bytes.len() as u64,
+            metadata: Vec::new(),
         };
-        let mut file = HashingWriter::new(tempfile::tempfile_in(stage.path()).unwrap());
+        let mut file =
+            HashingWriter::<_, Sha256>::new(tempfile::tempfile_in(stage.path()).unwrap());
         file.write_all(bytes).unwrap();
-        let result = archive.publish(file, stage.path(), &dest, lock);
+        let result = archive
+            .verified_file(file.finalize())
+            .and_then(|file| archive.publish(file, stage.path(), &dest, lock));
         if digest != compute_bytes_digest::<Sha256>(bytes) {
             assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
         }

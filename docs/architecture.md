@@ -14,6 +14,8 @@ With `julia install --offline`, RGV checks the installed runtime before returnin
 
 Online on Linux x86-64 with glibc, the installer selects the archive from Julia's official index and verifies its size and SHA-256 before extraction. It checks the staged version header and starts Julia with an isolated load path to verify the version, platform, executable directory and bundled TOML directory. If a lock selected the release, RGV also checks it against the staged standard libraries. RGV publishes the checked directory under `julia-v1/<version>/<triplet>/<sha256>` in its cache and prints the executable path for `--julia`.
 
+With `--keep-archive`, the installer publishes the verified archive and selected release record together under `julia-archives-v1/<version>/<triplet>/<sha256>`. The installation and archive share a destination lock for that digest. Readers recheck retained bytes before reuse. The cache must be writable only by trusted users.
+
 [`rgv provision`](../src/resolver/provision.rs) selects the Julia 1.12 Manifest and checks the project hash before it contacts conda-forge. Rattler queries linux-64 and noarch, solves against the host virtual packages, and installs into `.rgv/env/`. RGV reads the resulting Julia distribution with the same runtime reader as `resolve`. The [locked reader](../src/resolver/environment/locked.rs) uses its standard libraries to distinguish bundled packages from registered trees. Pass `--julia` to use the provisioned executable with other commands.
 
 ## Locked restores

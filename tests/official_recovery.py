@@ -52,7 +52,10 @@ def release_server(root):
             self.send_response_only(200)
             self.end_headers()
             with tls.wrap_socket(self.request, server_side=True) as stream:
-                type(self)(stream, self.client_address, self.server, directory=self.directory)
+                try:
+                    type(self)(stream, self.client_address, self.server, directory=self.directory)
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                    pass
 
     return mirror_server(mirror, Proxy), cert, archive
 

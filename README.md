@@ -272,6 +272,18 @@ Use a cache that only trusted users can modify. The SHA-256 identifies the origi
 
 When two projects request the same release, platform and archive at once, one installer downloads and publishes Julia. The other waits and checks the result against its own project. If the first installer stops before publication, the next one can start a fresh download without manual cleanup. Other versions can install independently.
 
+### Keep an official archive for offline use
+
+While online, add `--keep-archive` to save the verified download and its release metadata.
+
+```bash
+rgv julia install 1.12.7 --keep-archive
+```
+
+Run the same command if Julia is already installed. RGV checks the existing installation and downloads the archive only if the cache lacks a saved copy. When the archive is present, RGV checks its size and SHA-256 against the official index. A failed check leaves your installation intact.
+
+Keep the entire `julia-archives-v1` directory in your trusted RGV cache. The archive and metadata must stay together. The checksum detects damage only when the metadata still comes from a trusted source. Ordinary installs discard their temporary download. Use `--keep-archive` and `--offline` in separate invocations.
+
 ## Install Julia for a project
 
 On Linux x86-64, run these commands from the repository root. The Zstd project's Manifest selects Julia 1.12.7. You need network access to conda-forge. You can start without Julia, Pixi, or Conda on your system.
