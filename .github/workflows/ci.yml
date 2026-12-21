@@ -26,6 +26,12 @@ jobs:
           julia=$(python3 tests/official_manifest.py "$RUNNER_TEMP/manifest-mirror" \
             "$RUNNER_TEMP/rgv" --portable "$RUNNER_TEMP/portable")
           echo "JULIA_112=$julia" >> "$GITHUB_ENV"
+      - name: Rebuild Julia and run both locked restores offline
+        env:
+          RGV: ${{ github.workspace }}/target/release/rgv
+        run: |
+          command -v strace || sudo apt-get install -y strace
+          python3 tests/official_relocated.py "$RUNNER_TEMP/portable"
       - name: Switch projects between two official Julia releases
         env:
           RGV: ${{ github.workspace }}/target/release/rgv

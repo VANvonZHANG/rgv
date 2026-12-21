@@ -2,6 +2,9 @@ using Artifacts
 using Libdl
 using Zstd_jll
 
+println("Julia ", VERSION, " at ", realpath(Sys.BINDIR))
+println("Project ", Base.active_project())
+
 # YX1LN is Julia's depot slug for the locked Zstd_jll UUID and source tree.
 source_dir = joinpath(first(DEPOT_PATH), "packages", "Zstd_jll", "YX1LN")
 bindings = joinpath(source_dir, "Artifacts.toml")
