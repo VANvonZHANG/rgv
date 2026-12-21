@@ -129,7 +129,7 @@ fn only_publishes_a_verified_distribution_without_overwriting_an_installation() 
              version = '{version}'"
         );
         fs::write(parent.join("Manifest.toml"), manifest).unwrap();
-        locked::read_for_install(&parent).unwrap().1
+        locked::read_for_install(&parent).unwrap().lock.unwrap()
     };
     let error = install(&valid, digest, Some(lock("1.0.2"))).unwrap_err();
     assert!(

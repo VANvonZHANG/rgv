@@ -32,6 +32,7 @@ jobs:
           cache="$RUNNER_TEMP/rgv"
           julia=$("$RGV" julia install 1.13.2 --cache-dir "$cache")
           python3 tests/official_switch.py "$cache" "$JULIA_112" "$julia"
+          python3 tests/official_pin.py "$cache" "$JULIA_112" "$julia"
           dirname "$julia" >> "$GITHUB_PATH"
       - name: Select Julia 1.13 with Julia 1.12 first on PATH
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"

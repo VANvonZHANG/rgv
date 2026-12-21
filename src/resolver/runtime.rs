@@ -186,7 +186,11 @@ fn manifest_runtime(project: &Path) -> io::Result<Option<String>> {
         .map(|v| v.and_then(|m| m.julia_version))
 }
 
-fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf> {
+fn juliaup_binary(
+    requested: Option<&str>,
+    project: &Path,
+    pin: Option<&Release>,
+) -> io::Result<PathBuf> {
     let depot = match env::var("JULIAUP_DEPOT_PATH") {
         Ok(s) if !s.trim().is_empty() => {
             let p = PathBuf::from(s.trim());
@@ -212,7 +216,9 @@ fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf
             .max_by_key(|r| r.path.components().count())
             .map(|r| r.channel.as_str())
     });
-    let auto = if channel.is_none() && config.settings.manifest_version_detect {
+    let auto = if let Some(pin) = pin {
+        Some(pin.to_string()).filter(|key| config.installed_channels.contains_key(key))
+    } else if channel.is_none() && config.settings.manifest_version_detect {
         manifest_runtime(workspace_root(project)?)?
     } else {
         None
@@ -271,10 +277,15 @@ fn juliaup_binary(requested: Option<&str>, project: &Path) -> io::Result<PathBuf
     Ok(binary)
 }
 
-fn requested_binary(project: &Path, command: &OsStr, channel: Option<&str>) -> io::Result<PathBuf> {
+fn requested_binary(
+    project: &Path,
+    command: &OsStr,
+    channel: Option<&str>,
+    pin: Option<&Release>,
+) -> io::Result<PathBuf> {
     let binary = executable(Path::new(command))?;
     if is_launcher(&binary) {
-        return juliaup_binary(channel, project);
+        return juliaup_binary(channel, project, pin);
     }
     if let Some(channel) = channel {
         return Err(io::Error::other(format!(
@@ -416,6 +427,52 @@ impl Runtime {
         Ok(tags)
     }
 
+    fn standalone(
+        cli: &crate::Cli,
+        project: &Path,
+        depot_path: Option<&OsStr>,
+    ) -> anyhow::Result<Self> {
+        use super::environment::locked;
+
+        let check_lock = matches!(
+            cli.action,
+            crate::Action::Run { .. }
+                | crate::Action::Precompile { .. }
+                | crate::Action::Sync { locked: false, .. }
+        );
+        let pin = locked::pinned_julia(project, check_lock)?;
+        let local = on_path(Path::new("julia"))
+            .map(|path| {
+                let version = pin.as_ref().map(|target| &target.version);
+                let binary = requested_binary(project, path.as_os_str(), None, version)?;
+                Self::from_binary(binary, depot_path)
+            })
+            .transpose()?;
+        let target = match pin {
+            Some(target) => target,
+            None => {
+                if let Some(runtime) = local {
+                    return Ok(runtime);
+                }
+                use anyhow::Context;
+                locked::read_for_install(project).context(
+                    "no Julia on PATH, select an executable with --julia or supply a locked project",
+                )?
+            }
+        };
+        let runtime = match local {
+            Some(runtime) if runtime.version == target.version => runtime,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+            _ => official::installed(target.version, depot_path)?,
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+            _ => anyhow::bail!("Julia {} is unavailable on PATH", target.version),
+        };
+        if let Some(lock) = target.lock {
+            lock.validate(&runtime.version, &runtime.stdlibs)?;
+        }
+        Ok(runtime)
+    }
+
     pub(super) fn for_cli(
         cli: &crate::Cli,
         project: &Path,
@@ -426,12 +483,8 @@ impl Runtime {
         let command = cli.julia.as_deref().unwrap_or(OsStr::new("julia"));
         let channel = cli.channel.as_deref();
         let Some(name) = env::var_os("PIXI_ENVIRONMENT_NAME").filter(|s| !s.is_empty()) else {
-            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
             if cli.julia.is_none() && channel.is_none() {
-                let Some(binary) = on_path(Path::new(command)) else {
-                    return official::installed(project, depot_path);
-                };
-                return Ok(Self::read(project, binary.as_os_str(), None, depot_path)?);
+                return Self::standalone(cli, project, depot_path);
             }
             return Ok(Self::read(project, command, channel, depot_path)?);
         };
@@ -450,7 +503,7 @@ impl Runtime {
             path.canonicalize()
                 .with_context(|| format!("missing Julia in {environment} at {}", path.display()))?
         } else {
-            requested_binary(project, command, channel)
+            requested_binary(project, command, channel, None)
                 .with_context(|| format!("select Julia for {environment}"))?
         };
         ensure!(
@@ -482,7 +535,10 @@ impl Runtime {
         channel: Option<&str>,
         depot_path: Option<&OsStr>,
     ) -> io::Result<Self> {
-        Self::from_binary(requested_binary(project, command, channel)?, depot_path)
+        Self::from_binary(
+            requested_binary(project, command, channel, None)?,
+            depot_path,
+        )
     }
 
     fn from_binary(binary: PathBuf, depot_path: Option<&OsStr>) -> io::Result<Self> {
