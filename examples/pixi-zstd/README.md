@@ -32,6 +32,35 @@ the path and version from the loaded library handle. The conda-forge build of
 Julia 1.13.4 bundles `Zstd_jll`, so this example pins Julia 1.12.7 to test
 the separate Artifact.
 
+## Run offline in an installed environment
+
+Start with a fresh copy of this example. While online, install the named
+environment and fill an external RGV cache. Use a separate Julia depot for
+this step so the offline tasks start with an empty depot.
+
+```sh
+work=$(mktemp -d)
+export RGV_CACHE_DIR="$work/cache"
+pixi install --locked -e zstd
+pixi run --as-is -e zstd rgv --project app --depot "$work/online" sync --locked
+```
+
+Disconnect and keep the same shell, cache and installed environment.
+
+```sh
+export JULIA_PKG_OFFLINE=true
+pixi run --as-is -e zstd restore --offline
+pixi run --as-is -e zstd rgv --project app --depot .julia precompile --jobs 2
+pixi run --as-is -e zstd roundtrip
+```
+
+You can use `instantiate --offline` in place of `restore --offline`.
+The restore puts the cached objects in `.julia/`. With
+`JULIA_PKG_OFFLINE=true`, RGV skips Pkg's implicit install during
+precompilation. Look for Julia 1.12.7 inside the selected Pixi environment
+and the same 256-byte result as the online run. This procedure requires
+the installed Pixi environment on disk.
+
 ## Check stale locks
 
 From the repository root, run `python3 tests/pixi_locks.py` with the same
@@ -63,14 +92,18 @@ The script prints `ARGS = ["--exit", "23", "two words"]` and the shell prints
 ## Replay with a read-only environment
 
 Run `python3 tests/pixi.py` from the repository root as an unprivileged user
-with Python 3.11 or later and the same `PATH`. The test copies this example
+with Python 3.11 or later, Linux `strace` and the same `PATH`. The test copies this example
 and installs `zstd` with `pixi install --locked`. It breaks hard links to
 Pixi's package cache before it runs the tasks with a writable prefix and
 then a read-only prefix. It moves the workspace and repeats the read-only
 test with the `shared` environment installed outside the workspace.
 
-Each pass runs both `restore` and `instantiate` with an empty depot and a new
-RGV cache. The latter task runs `rgv instantiate --locked`. After each restore,
+Each online pass runs both `restore` and `instantiate` with an empty depot and
+a new RGV cache. The latter task runs `rgv instantiate --locked`. For each
+read-only environment the test also sets aside the downloaded archives
+and replays both tasks with fresh depots. It blocks socket creation with
+`strace`, checks for IPv4 and IPv6 attempts, and verifies that precompilation
+writes a CodecZstd cache before the script runs. After each restore,
 a fresh Julia process runs the byte check from the workspace root. The test
 compares the project files, both locks and the contents of the entire prefix,
 including `conda-meta/`, after every RGV command. It checks file bytes, modes
