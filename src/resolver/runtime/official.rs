@@ -1,5 +1,6 @@
 use super::{Release, Runtime};
 use crate::resolver::cache_root;
+use crate::resolver::environment::locked::{self, LockedProject};
 use anyhow::{Context, Result, ensure};
 use flate2::read::MultiGzDecoder;
 use rattler_digest::{HashingWriter, Sha256, Sha256Hash, parse_digest_from_hex};
@@ -25,13 +26,19 @@ struct Archive {
     size: u64,
 }
 
-pub(crate) fn install_julia(version: &str, cache: Option<PathBuf>) -> Result<PathBuf> {
-    let release = Release::parse(version)?;
-    let [major, minor, patch] = release.core;
-    ensure!(
-        version == format!("{major}.{minor}.{patch}"),
-        "expected an exact stable version such as 1.12.7"
-    );
+pub(crate) fn install_julia(
+    project: &Path,
+    version: Option<&str>,
+    cache: Option<PathBuf>,
+) -> Result<PathBuf> {
+    let (release, lock) = match version {
+        Some(raw) => (Release::parse_exact(raw)?, None),
+        None => {
+            let (release, lock) = locked::read_for_install(project)?;
+            (release, Some(lock))
+        }
+    };
+    let version = release.to_string();
     let cache = cache
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
@@ -52,9 +59,10 @@ pub(crate) fn install_julia(version: &str, cache: Option<PathBuf>) -> Result<Pat
                 .bytes()
                 .await
         })
-        .context("fetch official Julia release metadata")?;
-    let archive = Archive::select(&index, release)?;
-    let parent = cache.join("julia-v1").join(version).join(TARGET);
+        .with_context(|| format!("fetch official Julia release metadata for {version}"))?;
+    let archive = Archive::select(&index, release)
+        .with_context(|| format!("select official Julia {version} for {TARGET}"))?;
+    let parent = cache.join("julia-v1").join(&version).join(TARGET);
     fs::create_dir_all(&parent)?;
     let parent = parent.canonicalize()?;
     let digest: String = archive
@@ -73,7 +81,7 @@ pub(crate) fn install_julia(version: &str, cache: Option<PathBuf>) -> Result<Pat
     let file = runtime
         .block_on(archive.download(&client, stage.path()))
         .context("download official Julia archive")?;
-    archive.publish(file, stage.path(), &dest)?;
+    archive.publish(file, stage.path(), &dest, lock)?;
     eprintln!("Julia {version} for {TARGET}, SHA-256 {digest}");
     Ok(dest.join("bin/julia"))
 }
@@ -166,6 +174,7 @@ impl Archive {
         download: HashingWriter<File, Sha256>,
         stage: &Path,
         dest: &Path,
+        lock: Option<LockedProject>,
     ) -> Result<()> {
         let (mut file, hash) = download.finalize();
         ensure!(hash == self.sha256, "archive SHA-256 mismatch");
@@ -174,13 +183,16 @@ impl Archive {
         tar::Archive::new(&mut gzip).unpack(stage)?;
         io::copy(&mut gzip, &mut io::sink())?;
         let root = stage.join(format!("julia-{}", self.version));
-        self.check(&root)?;
+        let runtime = self.check(&root)?;
+        if let Some(lock) = lock {
+            lock.validate(&runtime.version, &runtime.stdlibs)?;
+        }
         renameat_with(CWD, &root, CWD, dest, RenameFlags::NOREPLACE)
             .with_context(|| format!("publish Julia at {}", dest.display()))?;
         Ok(())
     }
 
-    fn check(&self, root: &Path) -> Result<()> {
+    fn check(&self, root: &Path) -> Result<Runtime> {
         let binary = root.join("bin/julia");
         ensure!(
             binary
@@ -241,6 +253,6 @@ impl Archive {
             root.display(),
             String::from_utf8_lossy(&output.stdout).trim()
         );
-        Ok(())
+        Ok(runtime)
     }
 }

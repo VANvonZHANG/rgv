@@ -56,6 +56,17 @@ pub(super) struct Release {
 }
 
 impl Release {
+    pub fn parse_exact(raw: &str) -> io::Result<Self> {
+        let version = Self::parse(raw)?;
+        let [major, minor, patch] = version.core;
+        if raw != format!("{major}.{minor}.{patch}") {
+            return Err(io::Error::other(format!(
+                "expected an exact stable version such as 1.12.7, got {raw:?}"
+            )));
+        }
+        Ok(version)
+    }
+
     pub fn parse(s: &str) -> io::Result<Self> {
         static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(

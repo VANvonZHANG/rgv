@@ -148,20 +148,107 @@ pub(crate) fn read(dir: &Path) -> io::Result<LockedProject> {
 }
 
 pub(in crate::resolver) fn check_julia(dir: &Path, version: &Release) -> io::Result<()> {
-    for (member, project) in workspace::collect(super::workspace_root(dir)?)? {
+    let projects = workspace::collect(super::workspace_root(dir)?)?;
+    check_compat(&projects, version, "--julia")
+}
+
+fn check_compat(projects: &Projects, version: &Release, selector: &str) -> io::Result<()> {
+    for (member, project) in projects {
         if let Some(raw) = project.compat.get("julia") {
             let spec = VersionSpec::parse(raw).map_err(|e| {
                 io::Error::other(format!("{}: [compat] julia: {e}", member.display()))
             })?;
             spec.check("Julia", version).map_err(|e| {
                 io::Error::other(format!(
-                    "{}: {e}. Select a compatible version with --julia",
+                    "{}: {e}. Select a compatible version with {selector}",
                     member.display()
                 ))
             })?;
         }
     }
     Ok(())
+}
+
+pub(in crate::resolver) fn read_for_install(dir: &Path) -> io::Result<(Release, LockedProject)> {
+    let hint = |e: io::Error| {
+        io::Error::other(format!(
+            "{e}. Specify a release with rgv julia install VERSION"
+        ))
+    };
+    let dir = dir.canonicalize().map_err(hint)?;
+    let root = super::workspace_root(&dir)?;
+    let projects = workspace::collect(root).map_err(hint)?;
+    let (path, version) =
+        install_manifest(root, projects[root].manifest.as_deref()).map_err(hint)?;
+    check_compat(&projects, &version, "rgv julia install VERSION")?;
+    let lock: Manifest = read_toml(&path)?;
+    if lock.julia_version != version.to_string() {
+        return Err(io::Error::other("Manifest changed during Julia selection"));
+    }
+    let project = LockedProject {
+        manifest: path,
+        requirements: Requirements::from_projects(&projects)?,
+        lock,
+    };
+    let project = project.checked(&version, &projects, &projects[root])?;
+    Ok((version, project))
+}
+
+fn install_manifest(root: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, Release)> {
+    #[derive(Deserialize)]
+    struct Header {
+        julia_version: String,
+    }
+    let release = |path: &Path| {
+        let header: Header = read_toml(path)?;
+        Release::parse_exact(&header.julia_version)
+            .map_err(|e| io::Error::other(format!("{}: julia_version: {e}", path.display())))
+    };
+    if let Some(explicit) = explicit {
+        let path = root.join(explicit);
+        let version = release(&path)?;
+        return Ok((path, version));
+    }
+    let mut selected = None;
+    if let Some(path) = super::ordinary_manifest(root, true) {
+        let version = release(&path)?;
+        if manifest_destination(root, &version, None) == path {
+            selected = Some((path, version));
+        }
+    }
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(series) = name
+            .strip_prefix("Julia")
+            .unwrap_or(name)
+            .strip_prefix("Manifest-v")
+            .and_then(|s| s.strip_suffix(".toml"))
+            .and_then(|s| Release::parse(s).ok())
+        else {
+            continue;
+        };
+        let [major, minor, _] = series.core;
+        if super::versioned_manifest(root, major, minor).as_ref() != Some(&path) {
+            continue;
+        }
+        let version = release(&path)?;
+        if manifest_destination(root, &version, None) != path {
+            return Err(io::Error::other(format!(
+                "{} does not match julia_version {version}",
+                path.display()
+            )));
+        }
+        if let Some((_, prior)) = selected {
+            return Err(io::Error::other(format!(
+                "ambiguous Julia releases {prior} and {version}"
+            )));
+        }
+        selected = Some((path, version));
+    }
+    selected.ok_or_else(|| io::Error::other(format!("missing Manifest in {}", root.display())))
 }
 
 pub(crate) fn read_for(dir: &Path, version: &Release) -> io::Result<LockedProject> {
@@ -212,18 +299,26 @@ fn read_with(
     let requirements = Requirements::from_projects(&projects)?;
     let manifest = manifest_destination(dir, version, project.manifest.as_deref());
     let lock = read_lock(&manifest)?;
-    let inputs = LockedProject {
+    LockedProject {
         manifest,
         requirements,
         lock,
-    };
-    inputs
-        .check(version, &projects, project)
-        .map_err(|e| io::Error::other(format!("{}: {e}", inputs.manifest.display())))?;
-    Ok(inputs)
+    }
+    .checked(version, &projects, project)
 }
 
 impl LockedProject {
+    fn checked(
+        self,
+        version: &Release,
+        projects: &Projects,
+        root: &ProjectFile,
+    ) -> io::Result<Self> {
+        self.check(version, projects, root)
+            .map_err(|e| io::Error::other(format!("{}: {e}", self.manifest.display())))?;
+        Ok(self)
+    }
+
     fn check(&self, series: &Release, projects: &Projects, root: &ProjectFile) -> io::Result<()> {
         self.lock.check_structure(series)?;
         if self.lock.project_hash != project_hash(root, &self.requirements) {
