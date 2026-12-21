@@ -71,17 +71,18 @@ pub(crate) fn install_julia(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let dest = parent.join(&digest);
-    ensure!(
-        !dest.try_exists()?,
-        "installation already exists at {}",
-        dest.display()
-    );
-    let stage = tempfile::tempdir_in(&parent)?;
-    eprintln!("Downloading Julia {version} for {TARGET}...");
-    let file = runtime
-        .block_on(archive.download(&client, stage.path()))
-        .context("download official Julia archive")?;
-    archive.publish(file, stage.path(), &dest, lock)?;
+    if dest.try_exists()? || dest.is_symlink() {
+        archive
+            .verify(&dest, lock)
+            .with_context(|| format!("reuse Julia at {}", dest.display()))?;
+    } else {
+        let stage = tempfile::tempdir_in(&parent)?;
+        eprintln!("Downloading Julia {version} for {TARGET}...");
+        let file = runtime
+            .block_on(archive.download(&client, stage.path()))
+            .context("download official Julia archive")?;
+        archive.publish(file, stage.path(), &dest, lock)?;
+    }
     eprintln!("Julia {version} for {TARGET}, SHA-256 {digest}");
     Ok(dest.join("bin/julia"))
 }
@@ -183,22 +184,16 @@ impl Archive {
         tar::Archive::new(&mut gzip).unpack(stage)?;
         io::copy(&mut gzip, &mut io::sink())?;
         let root = stage.join(format!("julia-{}", self.version));
-        let runtime = self.check(&root)?;
-        if let Some(lock) = lock {
-            lock.validate(&runtime.version, &runtime.stdlibs)?;
-        }
+        self.verify(&root, lock)?;
         renameat_with(CWD, &root, CWD, dest, RenameFlags::NOREPLACE)
             .with_context(|| format!("publish Julia at {}", dest.display()))?;
         Ok(())
     }
 
-    fn check(&self, root: &Path) -> Result<Runtime> {
+    fn verify(&self, root: &Path, lock: Option<LockedProject>) -> Result<()> {
         let binary = root.join("bin/julia");
         ensure!(
-            binary
-                .canonicalize()
-                .context("locate extracted bin/julia")?
-                == binary,
+            binary.canonicalize().context("locate bin/julia")? == binary,
             "unexpected Julia executable path"
         );
         let runtime = Runtime::from_binary(binary, None)?;
@@ -233,7 +228,7 @@ impl Archive {
                  println(realpath(pkgdir(TOML)))",
             ])
             .output()
-            .context("launch staged Julia")?;
+            .context("launch Julia probe")?;
         ensure!(
             output.status.success(),
             "Julia probe failed ({}): {}",
@@ -253,6 +248,9 @@ impl Archive {
             root.display(),
             String::from_utf8_lossy(&output.stdout).trim()
         );
-        Ok(runtime)
+        if let Some(lock) = lock {
+            lock.validate(&runtime.version, &runtime.stdlibs)?;
+        }
+        Ok(())
     }
 }
