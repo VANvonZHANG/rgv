@@ -65,17 +65,7 @@ impl Archive {
         }
 
         let parent = dir.parent().context("missing archive directory")?;
-        for ancestor in parent.ancestors() {
-            if !missing(ancestor)? {
-                ensure!(
-                    ancestor.canonicalize()? == ancestor,
-                    "unexpected archive directory at {}",
-                    ancestor.display()
-                );
-                break;
-            }
-        }
-        fs::create_dir_all(parent)?;
+        super::create_cache_dir(parent, "archive")?;
         let stage = tempfile::tempdir_in(parent)?;
         let file = File::options()
             .read(true)

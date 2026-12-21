@@ -29,7 +29,7 @@ struct Archive {
     metadata: Vec<u8>,
 }
 
-fn installed_digest(parent: &Path, version: &Release) -> Result<Option<String>> {
+fn cached_digest(parent: &Path, version: &Release, kind: &str) -> Result<Option<String>> {
     let entries = match fs::read_dir(parent) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -49,7 +49,7 @@ fn installed_digest(parent: &Path, version: &Release) -> Result<Option<String>> 
         }
         ensure!(
             selected.is_none(),
-            "ambiguous Julia {version} installations in {}. Select a cache with a single matching installation",
+            "ambiguous Julia {version} {kind} in {}. Select a cache with a single match",
             parent.display()
         );
         selected = Some(digest);
@@ -72,7 +72,8 @@ pub(super) fn installed(version: Release, depot_path: Option<&OsStr>) -> Result<
         )
     };
     let parent = release_dir(&cache.canonicalize().with_context(missing)?, &version);
-    let root = parent.join(installed_digest(&parent, &version)?.with_context(missing)?);
+    let root =
+        parent.join(cached_digest(&parent, &version, "installations")?.with_context(missing)?);
     let binary = root.join("bin/julia");
     ensure!(
         binary.is_file() && binary.canonicalize()? == binary,
@@ -123,19 +124,7 @@ pub(crate) fn install_julia(
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
     if mode == crate::InstallMode::Offline {
-        let missing = || {
-            format!(
-                "Julia {release} is not installed for {TARGET} in {}. Run rgv julia install {release} online with the same cache",
-                cache.display()
-            )
-        };
-        let parent = release_dir(&cache.canonicalize().with_context(missing)?, &release);
-        let digest = installed_digest(&parent, &release)?.with_context(missing)?;
-        let root = parent.join(&digest);
-        verify(&root, &release, lock)
-            .with_context(|| format!("reuse Julia {release} offline at {}", root.display()))?;
-        eprintln!("Julia {release} for {TARGET}, SHA-256 {digest}");
-        return Ok(root.join("bin/julia"));
+        return install_offline(&cache, &release, lock);
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -193,6 +182,65 @@ pub(crate) fn install_julia(
         if keep_archive {
             retain()?;
         }
+    }
+    eprintln!("Julia {version} for {TARGET}, SHA-256 {digest}");
+    Ok(dest.join("bin/julia"))
+}
+
+fn create_cache_dir(parent: &Path, kind: &str) -> Result<()> {
+    for ancestor in parent.ancestors() {
+        if !missing(ancestor)? {
+            ensure!(
+                ancestor.canonicalize()? == ancestor,
+                "unexpected {kind} directory at {}",
+                ancestor.display()
+            );
+            break;
+        }
+    }
+    fs::create_dir_all(parent)?;
+    Ok(())
+}
+
+fn install_offline(
+    cache: &Path,
+    version: &Release,
+    lock: Option<LockedProject>,
+) -> Result<PathBuf> {
+    let unavailable = || {
+        format!(
+            "no installation or prepared archive for Julia {version} on {TARGET} in {}. Run rgv julia install {version} --keep-archive online with the same cache",
+            cache.display()
+        )
+    };
+    let cache = cache.canonicalize().with_context(unavailable)?;
+    let parent = release_dir(&cache, version);
+    let archives = retained::directory(&cache, version);
+    let mut guard = None;
+    let digest = match cached_digest(&parent, version, "installations")? {
+        Some(digest) => digest,
+        None => {
+            let digest =
+                cached_digest(&archives, version, "archives")?.with_context(unavailable)?;
+            create_cache_dir(&parent, "installation")?;
+            guard = Some(crate::resolver::install::lock_destination(
+                &parent.join(&digest),
+            )?);
+            digest
+        }
+    };
+    let dest = parent.join(&digest);
+    if guard.is_some() && missing(&dest)? {
+        let saved = archives.join(&digest);
+        let (archive, file) = retained::open(&saved, version)
+            .with_context(|| format!("verify Julia {version} archive at {}", saved.display()))?;
+        let stage = tempfile::tempdir_in(&parent)?;
+        archive
+            .publish(file, stage.path(), &dest, lock)
+            .with_context(|| format!("rebuild Julia {version} at {}", dest.display()))?;
+    } else {
+        verify(&dest, version, lock)
+            .with_context(|| format!("reuse Julia {version} offline at {}", dest.display()))?;
     }
     eprintln!("Julia {version} for {TARGET}, SHA-256 {digest}");
     Ok(dest.join("bin/julia"))

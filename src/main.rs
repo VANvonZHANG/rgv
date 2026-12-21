@@ -107,7 +107,7 @@ enum Julia {
         #[arg(long)]
         cache_dir: Option<PathBuf>,
 
-        /// Reuse a verified installation without contacting the release server.
+        /// Reuse a local Julia or rebuild it from a verified archive without network access.
         #[arg(long)]
         offline: bool,
 
