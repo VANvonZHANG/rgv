@@ -36,6 +36,7 @@ struct ProjectFile {
     targets: BTreeMap<String, Vec<String>>,
     sources: toml::Table,
     workspace: Workspace,
+    rgv: toml::Table,
 }
 
 #[derive(Default, Deserialize)]

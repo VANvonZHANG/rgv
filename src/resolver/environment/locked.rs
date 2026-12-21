@@ -169,7 +169,76 @@ fn check_compat(projects: &Projects, version: &Release, selector: &str) -> io::R
     Ok(())
 }
 
-pub(in crate::resolver) fn read_for_install(dir: &Path) -> io::Result<(Release, LockedProject)> {
+pub(in crate::resolver) struct JuliaTarget {
+    pub version: Release,
+    pub lock: Option<LockedProject>,
+}
+
+fn workspace_pin(projects: &Projects) -> io::Result<Option<Release>> {
+    let mut pin = None;
+    for (member, project) in projects {
+        if let Some(value) = project.rgv.get("julia") {
+            let raw = value.as_str().ok_or_else(|| {
+                io::Error::other(format!(
+                    "{}: [rgv] julia must be an exact release string, got {value}",
+                    member.display()
+                ))
+            })?;
+            let version = Release::parse_exact(raw)
+                .map_err(|e| io::Error::other(format!("{}: [rgv] julia: {e}", member.display())))?;
+            if let Some(prior) = pin
+                && prior != version
+            {
+                return Err(io::Error::other(format!(
+                    "{}: conflicting workspace Julia pins {prior} and {version}",
+                    member.display()
+                )));
+            }
+            pin = Some(version);
+        }
+    }
+    Ok(pin)
+}
+
+pub(in crate::resolver) fn pinned_julia(
+    dir: &Path,
+    check_lock: bool,
+) -> io::Result<Option<JuliaTarget>> {
+    let root = super::workspace_root(dir)?;
+    let projects = workspace::collect(root)?;
+    let Some(version) = workspace_pin(&projects)? else {
+        return Ok(None);
+    };
+    pinned_target(root, &projects, version, check_lock).map(Some)
+}
+
+fn pinned_target(
+    root: &Path,
+    projects: &Projects,
+    version: Release,
+    check_lock: bool,
+) -> io::Result<JuliaTarget> {
+    check_compat(projects, &version, "[rgv] julia")?;
+    let explicit = projects[root].manifest.as_deref();
+    let path = manifest_destination(root, &version, explicit);
+    let lock = if explicit.is_none() && !path.try_exists()? {
+        None
+    } else {
+        let selected = manifest_release(&path)?;
+        if selected != version {
+            return Err(io::Error::other(format!(
+                "{}: julia_version {selected} conflicts with pinned Julia {version}",
+                path.display()
+            )));
+        }
+        check_lock
+            .then(|| checked_lock(root, projects, path, &version))
+            .transpose()?
+    };
+    Ok(JuliaTarget { version, lock })
+}
+
+pub(in crate::resolver) fn read_for_install(dir: &Path) -> io::Result<JuliaTarget> {
     let hint = |e: io::Error| {
         io::Error::other(format!(
             "{e}. Specify a release with rgv julia install VERSION"
@@ -178,40 +247,56 @@ pub(in crate::resolver) fn read_for_install(dir: &Path) -> io::Result<(Release, 
     let dir = dir.canonicalize().map_err(hint)?;
     let root = super::workspace_root(&dir)?;
     let projects = workspace::collect(root).map_err(hint)?;
+    if let Some(version) = workspace_pin(&projects)? {
+        return pinned_target(root, &projects, version, true);
+    }
     let (path, version) =
         install_manifest(root, projects[root].manifest.as_deref()).map_err(hint)?;
     check_compat(&projects, &version, "rgv julia install VERSION")?;
+    let lock = checked_lock(root, &projects, path, &version)?;
+    Ok(JuliaTarget {
+        version,
+        lock: Some(lock),
+    })
+}
+
+fn checked_lock(
+    root: &Path,
+    projects: &Projects,
+    path: PathBuf,
+    version: &Release,
+) -> io::Result<LockedProject> {
     let lock: Manifest = read_toml(&path)?;
     if lock.julia_version != version.to_string() {
         return Err(io::Error::other("Manifest changed during Julia selection"));
     }
-    let project = LockedProject {
+    LockedProject {
         manifest: path,
-        requirements: Requirements::from_projects(&projects)?,
+        requirements: Requirements::from_projects(projects)?,
         lock,
-    };
-    let project = project.checked(&version, &projects, &projects[root])?;
-    Ok((version, project))
+    }
+    .checked(version, projects, &projects[root])
 }
 
-fn install_manifest(root: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, Release)> {
+fn manifest_release(path: &Path) -> io::Result<Release> {
     #[derive(Deserialize)]
     struct Header {
         julia_version: String,
     }
-    let release = |path: &Path| {
-        let header: Header = read_toml(path)?;
-        Release::parse_exact(&header.julia_version)
-            .map_err(|e| io::Error::other(format!("{}: julia_version: {e}", path.display())))
-    };
+    let header: Header = read_toml(path)?;
+    Release::parse_exact(&header.julia_version)
+        .map_err(|e| io::Error::other(format!("{}: julia_version: {e}", path.display())))
+}
+
+fn install_manifest(root: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf, Release)> {
     if let Some(explicit) = explicit {
         let path = root.join(explicit);
-        let version = release(&path)?;
+        let version = manifest_release(&path)?;
         return Ok((path, version));
     }
     let mut selected = None;
     if let Some(path) = super::ordinary_manifest(root, true) {
-        let version = release(&path)?;
+        let version = manifest_release(&path)?;
         if manifest_destination(root, &version, None) == path {
             selected = Some((path, version));
         }
@@ -234,7 +319,7 @@ fn install_manifest(root: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf
         if super::versioned_manifest(root, major, minor).as_ref() != Some(&path) {
             continue;
         }
-        let version = release(&path)?;
+        let version = manifest_release(&path)?;
         if manifest_destination(root, &version, None) != path {
             return Err(io::Error::other(format!(
                 "{} does not match julia_version {version}",

@@ -28,6 +28,21 @@ On Linux x86-64 with glibc, standalone projects can also use [official Julia rel
 
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
+### Pin Julia for a standalone project
+
+To use an exact Julia release even when another version comes first on `PATH`, add a pin to `Project.toml`.
+
+```toml
+[rgv]
+julia = "1.12.7"
+```
+
+Run `rgv julia install` to install the pinned release. A pin works before you have a Manifest. Locked restores still require one. For project commands, RGV uses a matching Julia on `PATH` or looks for the exact release in its trusted official cache. With a Juliaup launcher, the pin takes precedence over automatic Manifest detection and the default channel when the exact channel is installed. If no runtime matches, the command stops without downloading Julia.
+
+Workspace pins must agree and satisfy every member's Julia compatibility constraints. If a Manifest applies, its `julia_version` must match the pin down to the patch. RGV honors an explicit Manifest path and otherwise selects the pinned series before checking the ordinary Manifest.
+
+An explicit `--julia` or `--channel` still selects the requested runtime. In a Pixi task, Julia must come from that environment. An explicit `rgv julia install VERSION` still installs that release independently of the project. The pin selects a version. RGV verifies the official archive separately.
+
 ## Review a dependency change
 
 Build the CLI from a checkout. Choose a project that lists StaticArrays as a direct dependency. Set `julia` to the executable in a Julia 1.13 installation.
@@ -227,7 +242,7 @@ If you have a locked Julia 1.12 or 1.13 project, you can omit the version. For e
 julia=$(rgv --project zstd-smoke julia install)
 ```
 
-RGV honors the project's `manifest` path. Otherwise, a version-specific Manifest takes precedence over the ordinary Manifest for the same Julia minor version. If the project does not identify one exact stable release, RGV asks you to specify a version. It rejects stale locks and incompatible releases before downloading.
+RGV honors the project's `manifest` path. Otherwise, a version-specific Manifest takes precedence over the ordinary Manifest for the same Julia minor version. Without a pin, if the project does not identify one exact stable release, RGV asks you to specify a version. It rejects stale locks and incompatible releases before downloading.
 
 Both commands print only the absolute executable path to stdout. RGV reports the version, platform and archive SHA-256 on stderr. Use the returned path to select that installation even when another Julia is on `PATH`.
 

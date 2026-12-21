@@ -34,10 +34,7 @@ fn release_dir(cache: &Path, version: &Release) -> PathBuf {
         .join(TARGET)
 }
 
-pub(super) fn installed(project: &Path, depot_path: Option<&OsStr>) -> Result<Runtime> {
-    let (version, lock) = locked::read_for_install(project).context(
-        "no Julia on PATH, select an executable with --julia or supply a locked project",
-    )?;
+pub(super) fn installed(version: Release, depot_path: Option<&OsStr>) -> Result<Runtime> {
     let cache = cache_root().context("cannot locate the cache, set RGV_CACHE_DIR")?;
     let missing = || {
         format!(
@@ -76,7 +73,6 @@ pub(super) fn installed(project: &Path, depot_path: Option<&OsStr>) -> Result<Ru
     let runtime = Runtime::from_binary(binary, depot_path)?;
     check_metadata(&runtime, &version)
         .with_context(|| format!("check installed Julia {version} at {}", root.display()))?;
-    lock.validate(&runtime.version, &runtime.stdlibs)?;
     Ok(runtime)
 }
 
@@ -106,8 +102,8 @@ pub(crate) fn install_julia(
     let (release, lock) = match version {
         Some(raw) => (Release::parse_exact(raw)?, None),
         None => {
-            let (release, lock) = locked::read_for_install(project)?;
-            (release, Some(lock))
+            let target = locked::read_for_install(project)?;
+            (target.version, target.lock)
         }
     };
     let version = release.to_string();

@@ -476,20 +476,49 @@ fn infers_the_exact_release_from_the_applicable_manifest() -> io::Result<()> {
     fs::write(dir.join("JuliaProject.toml"), EXAMPLE)?;
     let plain = dir.join("AppManifest.toml");
     fs::write(&plain, EXAMPLE_LOCK)?;
-    let (release, lock) = read_for_install(&dir)?;
-    assert_eq!(release.to_string(), "1.13.5");
-    assert_eq!(lock.manifest, plain);
+    let target = read_for_install(&dir)?;
+    assert_eq!(target.version.to_string(), "1.13.5");
+    assert_eq!(target.lock.unwrap().manifest, plain);
 
-    let target = dir.join("JuliaManifest-v1.13.toml");
-    fs::write(&target, EXAMPLE_LOCK.replace("1.13.5", "1.13.2"))?;
+    let versioned = dir.join("JuliaManifest-v1.13.toml");
+    fs::write(&versioned, EXAMPLE_LOCK.replace("1.13.5", "1.13.2"))?;
     fs::write(dir.join("Manifest-v1.13.toml"), "bad = [")?;
-    let (release, lock) = read_for_install(&dir)?;
-    assert_eq!(release.to_string(), "1.13.2");
-    assert_eq!(lock.manifest, target);
+    let target = read_for_install(&dir)?;
+    assert_eq!(target.version.to_string(), "1.13.2");
+    assert_eq!(target.lock.unwrap().manifest, versioned);
 
     fs::write(plain, MANIFEST)?;
     let err = read_for_install(&dir).err().unwrap();
     assert!(err.to_string().contains("ambiguous"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn pins_one_release_across_the_workspace_before_installation() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let member = root.join("app");
+    fs::create_dir(&member)?;
+    let config = root.join("Project.toml");
+    let pin = "[workspace]\nprojects = ['app']\n[rgv]\njulia = '1.12.7'\n";
+    fs::write(&config, pin)?;
+    let app = member.join("Project.toml");
+    fs::write(&app, "")?;
+    let target = read_for_install(&member)?;
+    assert_eq!(target.version.to_string(), "1.12.7");
+    assert!(target.lock.is_none());
+
+    fs::write(&app, "[rgv]\njulia = '1.12.6'")?;
+    let err = read_for_install(&root).err().unwrap();
+    assert!(err.to_string().contains("conflicting workspace Julia pins"));
+    fs::write(&app, "[compat]\njulia = '~1.13'")?;
+    let err = read_for_install(&member).err().unwrap();
+    assert!(err.to_string().contains("[compat]"));
+    fs::write(&app, "")?;
+    fs::write(&config, format!("manifest = 'chosen.toml'\n{pin}"))?;
+    fs::write(root.join("Manifest-v1.12.toml"), "julia_version = '1.12.7'")?;
+    let err = read_for_install(&member).err().unwrap();
+    assert!(err.to_string().contains("chosen.toml"));
     Ok(())
 }
 

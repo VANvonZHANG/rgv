@@ -17,7 +17,7 @@ struct Cli {
     #[arg(long, global = true, default_value = ".")]
     project: PathBuf,
 
-    /// Julia executable or Juliaup launcher. Outside Pixi, prefer PATH over a cached official release matching the Manifest.
+    /// Julia executable or Juliaup launcher. Outside Pixi, the default follows the project pin, then PATH, then a cached release matching the Manifest.
     #[arg(long, global = true)]
     julia: Option<OsString>,
 
@@ -93,7 +93,7 @@ impl std::str::FromStr for ArtifactRequest {
 enum Julia {
     /// Install an official Julia release on Linux x86-64 with glibc and print its executable path.
     Install {
-        /// Exact stable release, for example 1.12.7. Defaults to the project's Manifest.
+        /// Exact stable release, for example 1.12.7. Defaults to the project pin or Manifest.
         version: Option<String>,
 
         /// Override RGV_CACHE_DIR for the installation.

@@ -40,7 +40,7 @@ D2–D5 start with Julia 1.12.7 on Linux x86-64 with glibc and the [Zstd fixture
 
 1. Select the exact version and target archive from [Julia's release metadata](https://julialang-s3.julialang.org/bin/versions.json). Verify its SHA-256 before extraction. Reject a mismatched version or platform. Keep the verified archive identity separate from the mutable Julia package depot.
 2. Stage the runtime on the destination filesystem. Verify the executable and stdlibs before atomic publication. Serialize concurrent installs of the same version, platform and archive digest. Preserve other versions on failure and retry safely after interruption.
-3. Test two projects sharing a release and a third selecting another. Record the chosen version and digest for diagnostics. A pin selects the release. Reproducing identical archive bytes across machines also requires the same trusted digest. Keep the pin syntax open until D4.
+3. Test two projects sharing a release and a third selecting another. Record the chosen version and digest for diagnostics. A pin selects the release. Reproducing identical archive bytes across machines also requires the same trusted digest. Standalone projects can [pin Julia in Project.toml](../README.md#pin-julia-for-a-standalone-project).
 4. Offline, verify cached inputs without querying the release index. Exercise both an existing installation and an empty destination with a prepared archive and digest. Test missing archives, corrupted inputs and unavailable Julia package or Artifact trees separately. Block networking externally and count attempts during the complete D5 run.
 
 ## Pixi tasks and lock checks
