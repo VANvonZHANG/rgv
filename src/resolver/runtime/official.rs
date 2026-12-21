@@ -27,6 +27,34 @@ struct Archive {
     size: u64,
 }
 
+fn installed_digest(parent: &Path, version: &Release) -> Result<Option<String>> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("read {}", parent.display())),
+    };
+    let mut selected = None;
+    for entry in entries {
+        let Ok(digest) = entry?.file_name().into_string() else {
+            continue;
+        };
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            continue;
+        }
+        ensure!(
+            selected.is_none(),
+            "ambiguous Julia {version} installations in {}. Pass --julia to select one",
+            parent.display()
+        );
+        selected = Some(digest);
+    }
+    Ok(selected)
+}
+
 fn release_dir(cache: &Path, version: &Release) -> PathBuf {
     cache
         .join("julia-v1")
@@ -45,26 +73,7 @@ pub(super) fn installed(project: &Path, depot_path: Option<&OsStr>) -> Result<Ru
         )
     };
     let parent = release_dir(&cache.canonicalize().with_context(missing)?, &version);
-    let mut selected = None;
-    for entry in fs::read_dir(&parent).with_context(missing)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let digest = name.as_encoded_bytes();
-        if digest.len() != 64
-            || !digest
-                .iter()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            continue;
-        }
-        ensure!(
-            selected.is_none(),
-            "ambiguous Julia {version} installations in {}. Pass --julia to select one",
-            parent.display()
-        );
-        selected = Some(entry.path());
-    }
-    let root = selected.with_context(missing)?;
+    let root = parent.join(installed_digest(&parent, &version)?.with_context(missing)?);
     let binary = root.join("bin/julia");
     ensure!(
         binary.is_file() && binary.canonicalize()? == binary,
@@ -102,6 +111,7 @@ pub(crate) fn install_julia(
     project: &Path,
     version: Option<&str>,
     cache: Option<PathBuf>,
+    offline: bool,
 ) -> Result<PathBuf> {
     let (release, lock) = match version {
         Some(raw) => (Release::parse_exact(raw)?, None),
@@ -114,6 +124,21 @@ pub(crate) fn install_julia(
     let cache = cache
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
+    if offline {
+        let missing = || {
+            format!(
+                "Julia {release} is not installed for {TARGET} in {}. Run rgv julia install {release} online",
+                cache.display()
+            )
+        };
+        let parent = release_dir(&cache.canonicalize().with_context(missing)?, &release);
+        let digest = installed_digest(&parent, &release)?.with_context(missing)?;
+        let root = parent.join(&digest);
+        verify(&root, &release, lock)
+            .with_context(|| format!("reuse Julia {release} offline at {}", root.display()))?;
+        eprintln!("Julia {release} for {TARGET}, SHA-256 {digest}");
+        return Ok(root.join("bin/julia"));
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -151,8 +176,7 @@ pub(crate) fn install_julia(
             .context("download official Julia archive")?;
         archive.publish(file, stage.path(), &dest, lock)?;
     } else {
-        archive
-            .verify(&dest, lock)
+        verify(&dest, &archive.version, lock)
             .with_context(|| format!("reuse Julia at {}", dest.display()))?;
     }
     eprintln!("Julia {version} for {TARGET}, SHA-256 {digest}");
@@ -270,60 +294,60 @@ impl Archive {
         tar::Archive::new(&mut gzip).unpack(stage)?;
         io::copy(&mut gzip, &mut io::sink())?;
         let root = stage.join(format!("julia-{}", self.version));
-        self.verify(&root, lock)?;
+        verify(&root, &self.version, lock)?;
         renameat_with(CWD, &root, CWD, dest, RenameFlags::NOREPLACE)
             .with_context(|| format!("publish Julia at {}", dest.display()))?;
         Ok(())
     }
+}
 
-    fn verify(&self, root: &Path, lock: Option<LockedProject>) -> Result<()> {
-        let binary = root.join("bin/julia");
-        ensure!(
-            binary.canonicalize().context("locate bin/julia")? == binary,
-            "unexpected Julia executable path"
-        );
-        let runtime = Runtime::from_binary(binary, None)?;
-        let toml = check_metadata(&runtime, &self.version)?;
-        let output = Command::new(&runtime.binary)
-            .current_dir(root)
-            .env_clear()
-            .env("JULIA_DEPOT_PATH", "")
-            .env("JULIA_LOAD_PATH", "@stdlib")
-            .args([
-                "--startup-file=no",
-                "--history-file=no",
-                "--compiled-modules=existing",
-                "-e",
-                "using TOML
-                 println(VERSION)
-                 println(Sys.MACHINE)
-                 println(realpath(Sys.BINDIR))
-                 println(realpath(pkgdir(TOML)))",
-            ])
-            .output()
-            .context("launch Julia probe")?;
-        ensure!(
-            output.status.success(),
-            "Julia probe failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        let expected = format!(
-            "{}\n{TARGET}\n{}\n{}\n",
-            self.version,
-            root.join("bin").display(),
-            toml.display()
-        );
-        ensure!(
-            output.stdout == expected.as_bytes(),
-            "expected Julia {} for {TARGET} with bundled TOML at {}, got {}",
-            self.version,
-            root.display(),
-            String::from_utf8_lossy(&output.stdout).trim()
-        );
-        if let Some(lock) = lock {
-            lock.validate(&runtime.version, &runtime.stdlibs)?;
-        }
-        Ok(())
+fn verify(root: &Path, version: &Release, lock: Option<LockedProject>) -> Result<()> {
+    let binary = root.join("bin/julia");
+    ensure!(
+        binary.canonicalize().context("locate bin/julia")? == binary,
+        "unexpected Julia executable path"
+    );
+    let runtime = Runtime::from_binary(binary, None)?;
+    let toml = check_metadata(&runtime, version)?;
+    let output = Command::new(&runtime.binary)
+        .current_dir(root)
+        .env_clear()
+        .env("JULIA_DEPOT_PATH", "")
+        .env("JULIA_LOAD_PATH", "@stdlib")
+        .args([
+            "--startup-file=no",
+            "--history-file=no",
+            "--compiled-modules=existing",
+            "-e",
+            "using TOML
+             println(VERSION)
+             println(Sys.MACHINE)
+             println(realpath(Sys.BINDIR))
+             println(realpath(pkgdir(TOML)))",
+        ])
+        .output()
+        .context("launch Julia probe")?;
+    ensure!(
+        output.status.success(),
+        "Julia probe failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let expected = format!(
+        "{}\n{TARGET}\n{}\n{}\n",
+        version,
+        root.join("bin").display(),
+        toml.display()
+    );
+    ensure!(
+        output.stdout == expected.as_bytes(),
+        "expected Julia {} for {TARGET} with bundled TOML at {}, got {}",
+        version,
+        root.display(),
+        String::from_utf8_lossy(&output.stdout).trim()
+    );
+    if let Some(lock) = lock {
+        lock.validate(&runtime.version, &runtime.stdlibs)?;
     }
+    Ok(())
 }

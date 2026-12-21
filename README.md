@@ -214,7 +214,7 @@ RGV reuses a verified copy in a depot or the cache without downloading it again.
 
 ## Install an official Julia release
 
-On Linux x86-64 with glibc, run the installer online outside Pixi. Choose one of the following commands. If you start in an empty directory without Julia or a project, supply an exact release number.
+On Linux x86-64 with glibc, run the installer outside Pixi. Choose one of the following commands. If you start in an empty directory without Julia or a project, supply an exact release number.
 
 ```bash
 julia=$(rgv julia install 1.12.7)
@@ -242,7 +242,16 @@ RGV checks the download against [Julia's release index](https://julialang-s3.jul
 
 The runtime lives in the RGV cache, separate from your Julia depot. Use `--cache-dir DIR` to override `RGV_CACHE_DIR`. Clearing that cache removes the runtime.
 
-Run `rgv julia install` in each project that shares the cache. RGV checks the official release index each time. If the version, platform and archive SHA-256 match an existing installation, RGV starts that Julia to verify it and checks the project's Manifest. It returns the same executable path without another archive download. If validation fails, RGV reports the error and leaves the installation in place.
+Run `rgv julia install` in each project that shares the cache. Online, RGV checks the official release index each time. If the version, platform and archive SHA-256 match an existing installation, RGV starts that Julia to verify it and checks the project's Manifest. It returns the same executable path without another archive download. If validation fails, RGV reports the error and leaves the installation in place.
+
+To reuse an existing installation without contacting the release server, add `--offline`. Choose an exact release or let the project select one.
+
+```bash
+rgv julia install 1.12.7 --offline
+rgv --project zstd-smoke julia install --offline
+```
+
+RGV looks for one matching installation in the selected cache and checks it by starting Julia. A read-only cache works. Missing, ambiguous or damaged installations stop the command. RGV never tries another release.
 
 Use a cache that only trusted users can modify. The SHA-256 identifies the original archive. It cannot detect every change to the extracted files.
 
