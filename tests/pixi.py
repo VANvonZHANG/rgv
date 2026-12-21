@@ -14,10 +14,17 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples/pixi-zstd"
 INPUTS = ["pixi.toml", "pixi.lock", "app/Project.toml", "app/Manifest.toml", "app/roundtrip.jl"]
 
 
-def pixi(workspace, *args, env=None, status=0):
-    result = subprocess.run(["pixi", *args], cwd=workspace, env=env, text=True,
+def pixi(workspace, *args, env=None, status=0, trace=None):
+    command = ["pixi", *args]
+    if trace:
+        command = ["strace", "-f", "-qq", "-e", "trace=socket", "-e",
+                   "inject=socket:error=ENETUNREACH", "-o", trace, *command]
+    result = subprocess.run(command, cwd=workspace, env=env, text=True,
                             stdout=subprocess.PIPE, timeout=600)
     print(result.stdout, end="", flush=True)
+    if trace:
+        attempts = [line for line in trace.read_text().splitlines() if "socket(AF_INET" in line]
+        assert not attempts, attempts
     assert result.returncode == status, (args, result.returncode)
     return result.stdout.splitlines()
 
@@ -59,12 +66,14 @@ def install(workspace, name, detached=None):
     return prefix
 
 
-def replay(workspace, name, prefix, case):
+def replay(workspace, name, prefix, case, *, offline=False):
     before = inventory(prefix)
 
     def run(cache, *command, status=0):
         lines = pixi(workspace, "run", "--as-is", "-e", name, *command,
-                     env=dict(os.environ, RGV_CACHE_DIR=str(cache)), status=status)
+                     env=dict(os.environ, RGV_CACHE_DIR=str(cache),
+                              JULIA_PKG_OFFLINE=str(offline).lower()), status=status,
+                     trace=case / "sockets" if offline else None)
         check_inputs(workspace)
         after = inventory(prefix)
         changed = [p for p in before.keys() | after.keys() if before.get(p) != after.get(p)]
@@ -77,11 +86,19 @@ def replay(workspace, name, prefix, case):
         ("instantiate", ["--exit", "23", "two words"], 23),
     ]:
         cache = case / task / "cache"
-        assert not depot.exists() and not cache.exists()
+        assert not depot.exists()
         assert not depot.is_relative_to(prefix) and not cache.is_relative_to(prefix)
 
-        run(cache, task)
-        assert any(cache.iterdir())
+        if offline:
+            (cache / "downloads").rename(cache.parent / "downloads")
+            run(cache, task, "--offline")
+            assert not (depot / "compiled").exists()
+            run(cache, "rgv", "--project", "app", "--depot", ".julia", "precompile", "--jobs", "2")
+            assert list(depot.glob("compiled/v1.12/CodecZstd/*.ji"))
+        else:
+            assert not cache.exists()
+            run(cache, task)
+            assert any(cache.iterdir())
         codec, = depot.glob("packages/CodecZstd/*/src/CodecZstd.jl")
         library, = depot.glob("artifacts/*/lib/libzstd.so.1.5.7")
         lines = run(cache, "roundtrip", *args, status=status)
@@ -92,7 +109,7 @@ def replay(workspace, name, prefix, case):
         assert f"Zstd 10507 at {library}" in lines
         assert "Round trip matched all 256 bytes" in lines
         assert f"ARGS = {json.dumps(args)}" in lines
-        depot.rename(cache.parent / "depot")
+        depot.rename(cache.parent / ("offline" if offline else "depot"))
 
 
 def replay_readonly(workspace, name, prefix, case):
@@ -101,6 +118,7 @@ def replay_readonly(workspace, name, prefix, case):
         for path in [prefix, prefix / "bin/julia", prefix / "conda-meta"]:
             assert not os.access(path, os.W_OK), "Run this test as an unprivileged user"
         replay(workspace, name, prefix, case)
+        replay(workspace, name, prefix, case, offline=True)
     finally:
         subprocess.run(["chmod", "-R", "u+w", prefix], check=True)
 

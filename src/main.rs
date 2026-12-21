@@ -319,7 +319,7 @@ impl Cli {
                 }
                 julia.args([
                     "-e",
-                    "using Pkg; Pkg.precompile(; timing=true, strict=true)",
+                    "using Pkg; Pkg.precompile(; timing=true, strict=true, already_instantiated=Pkg.OFFLINE_MODE[])",
                 ]);
                 "precompile"
             }
