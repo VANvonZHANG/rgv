@@ -69,6 +69,19 @@ jobs:
           PATH="$PWD/target/release:$PATH" python3 tests/pixi.py
       - name: Check stale Pixi and Julia locks separately
         run: PATH="$PWD/target/release:$PATH" python3 tests/pixi_locks.py
+      - name: Compare offline CodecZstd restores with Pixi, Juliaup and RGV
+        env:
+          RGV: ${{ github.workspace }}/target/release/rgv
+          JULIAUP_DEPOT_PATH: ${{ runner.temp }}/juliaup-depot
+        run: |
+          tools="$RUNNER_TEMP/juliaup-bin"
+          mkdir "$tools"
+          curl --fail --location --retry 3 --output "$tools/juliaup.tar.gz" \
+            https://github.com/JuliaLang/juliaup/releases/download/v1.24.0/juliaup-1.24.0-x86_64-unknown-linux-musl-portable.tar.gz
+          echo "47c0335030513088311fc29ee1b6ae6bb2bef7b6a0aeb396da6663bd6adea795  $tools/juliaup.tar.gz" | sha256sum --check -
+          tar -xzf "$tools/juliaup.tar.gz" -C "$tools"
+          "$tools/juliaup" add 1.12.7
+          python3 tests/codec_providers.py "$tools/julia" "$(command -v julia)"
       - name: Exercise dependency previews
         env:
           RUSTUP_TOOLCHAIN: '1.92.0'
