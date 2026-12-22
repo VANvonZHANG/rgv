@@ -52,6 +52,12 @@ struct Workspace {
     projects: Vec<PathBuf>,
 }
 
+pub(super) fn workspace_dirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(locked::workspace::collect(workspace_root(dir)?)?
+        .into_keys()
+        .collect())
+}
+
 pub(super) fn workspace_root(dir: &Path) -> io::Result<&Path> {
     #[derive(Default, Deserialize)]
     struct Membership {
@@ -455,73 +461,112 @@ impl ProjectFile {
 pub(super) fn load(
     dir: &Path,
     version: &Release,
-    mut registry: Registry,
+    registry: Registry,
     update: Option<Upgrade>,
 ) -> io::Result<SolveTask> {
-    let root = workspace_root(dir)?;
-    let projects = locked::workspace::collect(root)?;
-    let p = &projects[root];
-    let destination = manifest_destination(root, version, p.manifest.as_deref());
-    let base = destination.parent().unwrap();
-    let mut reqs = Vec::new();
-    let entries = manifest(&destination, registry.builtins())?;
-    let mut packages =
-        sources::Packages::new(base, &entries, registry.git.as_ref(), update.as_ref());
-    for (dir, project) in &projects {
-        reqs.extend(project.requirements()?);
-        if let (Some(name), Some(id)) = (&project.name, project.uuid) {
-            packages.add(
-                name,
-                id,
-                sources::Declaration::Path {
-                    path: dir.canonicalize()?,
-                },
-            )?;
-            reqs.push(Requirement {
-                uuid: id.to_string(),
-                optional: false,
-                spec: vec!["*".into()],
-            });
-        } else {
-            for (name, id, source) in project.declarations(dir)? {
-                if project.deps.contains_key(name) {
-                    packages.add(name, id, source)?;
+    ProjectSet::read(dir)?.load(version, registry, update)
+}
+
+pub(super) struct ProjectSet<'a> {
+    root: &'a Path,
+    projects: locked::workspace::Projects,
+}
+
+impl<'a> ProjectSet<'a> {
+    pub(super) fn read(dir: &'a Path) -> io::Result<Self> {
+        let root = workspace_root(dir)?;
+        Ok(Self {
+            root,
+            projects: locked::workspace::collect(root)?,
+        })
+    }
+
+    pub(super) fn replace(&mut self, dir: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut project: ProjectFile = toml::from_slice(bytes).map_err(io::Error::other)?;
+        validate_project(&mut project)?;
+        *self
+            .projects
+            .get_mut(dir)
+            .ok_or_else(|| io::Error::other("project left workspace"))? = project;
+        Ok(())
+    }
+
+    pub(super) fn load(
+        &self,
+        version: &Release,
+        mut registry: Registry,
+        update: Option<Upgrade>,
+    ) -> io::Result<SolveTask> {
+        let root = self.root;
+        let projects = &self.projects;
+        let p = &projects[root];
+        let destination = manifest_destination(root, version, p.manifest.as_deref());
+        let base = destination.parent().unwrap();
+        let mut reqs = Vec::new();
+        let entries = manifest(&destination, registry.builtins())?;
+        let mut packages = sources::Packages::new(
+            base,
+            &entries,
+            registry.git.as_ref(),
+            update.as_ref(),
+            projects,
+        );
+        for (dir, project) in projects {
+            reqs.extend(project.requirements()?);
+            if let (Some(name), Some(id)) = (&project.name, project.uuid) {
+                packages.add(
+                    name,
+                    id,
+                    sources::Declaration::Path {
+                        path: dir.canonicalize()?,
+                    },
+                )?;
+                reqs.push(Requirement {
+                    uuid: id.to_string(),
+                    optional: false,
+                    spec: vec!["*".into()],
+                });
+            } else {
+                for (name, id, source) in project.declarations(dir)? {
+                    if project.deps.contains_key(name) {
+                        packages.add(name, id, source)?;
+                    }
                 }
             }
         }
-    }
-    packages.include_locked(&reqs)?;
-    let locked = locked_versions(&entries, registry.builtins())?;
-    let git_refs = packages.git_refs;
-    registry.set_fixed(packages.fixed)?;
-    let mut dependencies = registry.encode(reqs)?;
-    if projects.len() > 1 {
-        for edge in &mut dependencies.edges {
-            let name = if edge.package.uuid == JULIA {
-                "julia"
-            } else {
-                &edge.package.name
-            };
-            let constraints = projects
-                .iter()
-                .filter_map(|(dir, p)| {
-                    p.compat
-                        .get(name)
-                        .map(|range| format!("{} requires {name} {range}", dir.display()))
-                })
-                .collect::<Vec<_>>();
-            if !constraints.is_empty() {
-                edge.compat = constraints.join(", ");
+        packages.include_locked(&reqs)?;
+        let locked = locked_versions(&entries, registry.builtins())?;
+        let git_refs = packages.git_refs;
+        registry.set_fixed(packages.fixed)?;
+        let mut dependencies = registry.encode(reqs)?;
+        if projects.len() > 1 {
+            for edge in &mut dependencies.edges {
+                let name = if edge.package.uuid == JULIA {
+                    "julia"
+                } else {
+                    &edge.package.name
+                };
+                let constraints = projects
+                    .iter()
+                    .filter_map(|(dir, p)| {
+                        p.compat
+                            .get(name)
+                            .map(|range| format!("{} requires {name} {range}", dir.display()))
+                    })
+                    .collect::<Vec<_>>();
+                if !constraints.is_empty() {
+                    edge.compat = constraints.join(", ");
+                }
             }
         }
+        Ok(SolveTask {
+            git_refs,
+            project: p.name.clone().unwrap_or_else(|| "project".into()),
+            julia: version.to_string(),
+            locked,
+            update,
+            dependencies,
+            registry: registry.into(),
+        })
     }
-    Ok(SolveTask {
-        git_refs,
-        project: p.name.clone().unwrap_or_else(|| "project".into()),
-        julia: version.to_string(),
-        locked,
-        update,
-        dependencies,
-        registry: registry.into(),
-    })
 }

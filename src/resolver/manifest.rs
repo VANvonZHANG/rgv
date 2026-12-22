@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod edit;
+pub(super) use edit::edit;
 mod publish;
 mod render;
 #[cfg(test)]
@@ -161,7 +163,7 @@ fn generate(
     intent: LockIntent<'_>,
     source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
 ) -> Result<Option<Candidate>> {
-    let format = locked::manifest_format(version)?;
+    locked::manifest_format(version)?;
     let inputs = Inputs::read(dir, version)?;
     if !matches!(intent, LockIntent::Refresh) {
         ensure!(
@@ -169,7 +171,7 @@ fn generate(
             "updating requires a current Manifest, run `rgv lock` first"
         );
     }
-    let hash = locked::hash_for(dir, version)?;
+    let projects = environment::ProjectSet::read(dir)?;
     let mut registry = open_registry()?;
     let current = match inputs.original_bytes() {
         Some(bytes) => locked::current_manifest(dir, version, &mut registry, bytes)?,
@@ -194,7 +196,21 @@ fn generate(
             Some(super::Upgrade::All)
         }
     };
-    let task = environment::load(dir, version, registry, update)?;
+    resolve(inputs, dir, version, &projects, registry, update, source)
+}
+
+fn resolve(
+    inputs: Inputs,
+    dir: &Path,
+    version: &Release,
+    projects: &environment::ProjectSet<'_>,
+    registry: Registry,
+    update: Option<super::Upgrade>,
+    source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
+) -> Result<Option<Candidate>> {
+    let format = locked::manifest_format(version)?;
+    let hash = projects.hash(version)?;
+    let task = projects.load(version, registry, update)?;
     let Some(graph) = solve(&task)? else {
         inputs.recheck(dir, version)?;
         return Ok(None);
@@ -218,7 +234,10 @@ fn generate(
         &registry.header()?,
         &entries,
     )?;
-    let lock = locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
+    let lock = projects
+        .state(version, Some(&bytes))?
+        .require_current()?
+        .validate(version, registry.builtins())?;
     inputs.recheck(dir, version)?;
     task.publish_refs()?;
     Ok(Some(Candidate {

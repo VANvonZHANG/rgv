@@ -124,6 +124,15 @@ enum Action {
         dir: Option<PathBuf>,
     },
 
+    /// Add registered dependencies by name, update the Manifest and install.
+    Add {
+        /// Package names with optional Julia compatibility bounds, for example CSV@0.10.
+        #[arg(required = true, value_name = "NAME[@COMPAT]")]
+        packages: Vec<String>,
+        #[command(flatten)]
+        options: resolver::Options,
+    },
+
     /// Manage official Julia releases.
     #[command(subcommand)]
     Julia(Julia),
@@ -289,17 +298,31 @@ impl Cli {
             _ => {}
         }
 
-        if let Action::Sync(restore) | Action::Instantiate(restore) = &self.action {
+        let request = match &self.action {
+            Action::Sync(restore) | Action::Instantiate(restore) => {
+                Some(resolver::Request::Restore(restore))
+            }
+            Action::Add { packages, options } => Some(resolver::Request::Edit(
+                options,
+                resolver::Edit::Add(packages),
+            )),
+            _ => None,
+        };
+        if let Some(request) = request {
+            let operation = match request {
+                resolver::Request::Restore(_) => "native restore",
+                resolver::Request::Edit(..) => "project edit",
+            };
             let start = Instant::now();
-            if let Err(error) = resolver::restore(self, &project, restore) {
-                eprintln!("rgv: native restore: {error:#}");
+            if let Err(error) = resolver::restore(self, &project, request) {
+                eprintln!("rgv: {operation}: {error:#}");
                 let code = error
                     .downcast_ref::<std::process::ExitStatus>()
                     .and_then(|status| status.code())
                     .and_then(|code| u8::try_from(code).ok());
                 return Ok(ExitCode::from(code.unwrap_or(1)));
             }
-            eprintln!("rgv: native restore {:.3} s", start.elapsed().as_secs_f64());
+            eprintln!("rgv: {operation} {:.3} s", start.elapsed().as_secs_f64());
             return Ok(ExitCode::SUCCESS);
         }
         let depots = self.depot_path()?;
@@ -313,6 +336,7 @@ impl Cli {
             | Action::Resolve(_)
             | Action::Lock(_)
             | Action::Update { .. }
+            | Action::Add { .. }
             | Action::Sync(_)
             | Action::Instantiate(_) => unreachable!(),
             Action::Precompile { jobs } => {

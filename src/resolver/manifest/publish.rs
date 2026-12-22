@@ -11,6 +11,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod pair;
+pub(super) use pair::recover_pair;
+
 #[derive(Debug, PartialEq)]
 struct Snapshot {
     identity: (u64, u64),
@@ -86,6 +89,14 @@ impl Inputs {
         })
     }
 
+    pub(super) fn project_bytes(&self, path: &Path) -> Result<&[u8]> {
+        Ok(&self
+            .projects
+            .get(path)
+            .context("project changed before edit")?
+            .bytes)
+    }
+
     pub(super) fn original_bytes(&self) -> Option<&[u8]> {
         self.original.as_ref().map(|file| file.bytes.as_slice())
     }
@@ -157,6 +168,7 @@ impl Candidate {
             (meta.dev(), meta.ino()) == self.inputs.parent,
             "Manifest directory changed"
         );
+        pair::check_pending(dir, &directory)?;
         self.inputs.recheck(dir, version)?;
         let parent = descriptor(&directory);
         recover(&parent, name)?;

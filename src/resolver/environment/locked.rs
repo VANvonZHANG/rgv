@@ -3,6 +3,7 @@ use super::{
     manifest_destination, project_metadata, read_toml, validate_entries,
 };
 use compat::VersionSpec;
+pub(in crate::resolver) use compat::narrow_compat;
 use gix_hash::ObjectId;
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
@@ -388,19 +389,27 @@ pub(crate) fn read_for(dir: &Path, version: &Release) -> io::Result<LockedProjec
     read_state(dir, version, None)?.require_current()
 }
 
+#[cfg(test)]
 pub(in crate::resolver) fn hash_for(dir: &Path, version: &Release) -> io::Result<String> {
-    let dir = super::workspace_root(dir)?;
-    let projects = workspace::collect(dir)?;
-    project_hash(
-        &projects[dir],
-        &Requirements::from_projects(&projects)?,
-        version,
-        manifest_destination(dir, version, projects[dir].manifest.as_deref())
-            .parent()
-            .unwrap(),
-    )
+    super::ProjectSet::read(dir)?.hash(version)
 }
 
+impl super::ProjectSet<'_> {
+    pub(in crate::resolver) fn hash(&self, version: &Release) -> io::Result<String> {
+        let dir = self.root;
+        let projects = &self.projects;
+        project_hash(
+            &projects[dir],
+            &Requirements::from_projects(projects)?,
+            version,
+            manifest_destination(dir, version, projects[dir].manifest.as_deref())
+                .parent()
+                .unwrap(),
+        )
+    }
+}
+
+#[cfg(test)]
 pub(in crate::resolver) fn validate_bytes(
     dir: &Path,
     version: &Release,
@@ -417,26 +426,36 @@ pub(in crate::resolver) fn read_state(
     version: &Release,
     candidate: Option<&[u8]>,
 ) -> io::Result<RestoreState> {
-    let dir = super::workspace_root(dir)?;
-    let projects = workspace::collect(dir)?;
-    let project = &projects[dir];
-    let requirements = Requirements::from_projects(&projects)?;
-    let manifest = manifest_destination(dir, version, project.manifest.as_deref());
-    let lock = match candidate {
-        Some(bytes) => toml::from_slice(bytes).map_err(io::Error::other)?,
-        None => match read_toml(&manifest) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                return Ok(RestoreState::Missing(manifest));
-            }
-            result => result?,
-        },
-    };
-    LockedProject {
-        manifest,
-        requirements,
-        lock,
+    super::ProjectSet::read(dir)?.state(version, candidate)
+}
+
+impl super::ProjectSet<'_> {
+    pub(in crate::resolver) fn state(
+        &self,
+        version: &Release,
+        candidate: Option<&[u8]>,
+    ) -> io::Result<RestoreState> {
+        let dir = self.root;
+        let projects = &self.projects;
+        let project = &projects[dir];
+        let requirements = Requirements::from_projects(projects)?;
+        let manifest = manifest_destination(dir, version, project.manifest.as_deref());
+        let lock = match candidate {
+            Some(bytes) => toml::from_slice(bytes).map_err(io::Error::other)?,
+            None => match read_toml(&manifest) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    return Ok(RestoreState::Missing(manifest));
+                }
+                result => result?,
+            },
+        };
+        LockedProject {
+            manifest,
+            requirements,
+            lock,
+        }
+        .classify(version, projects, project)
     }
-    .classify(version, &projects, project)
 }
 
 impl LockedProject {

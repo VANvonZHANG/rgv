@@ -1,0 +1,125 @@
+use super::{Inputs, Registry, Release, environment, locked, publish, resolve};
+use crate::resolver::Edit;
+use anyhow::{Context, Result, ensure};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use toml_edit::{DocumentMut, Item, Table, TableLike, value};
+use uuid::Uuid;
+
+pub(in crate::resolver) fn edit(
+    dir: &Path,
+    version: &Release,
+    open_registry: impl FnOnce() -> Result<Registry>,
+    edit: Edit<'_>,
+    source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
+    install: impl FnOnce(&locked::LockedEnvironment) -> Result<()>,
+) -> Result<()> {
+    publish::recover_pair(dir, version)?;
+    let inputs = Inputs::read(dir, version)?;
+    let path = environment::project_file(dir).context("missing project")?;
+    let before = std::str::from_utf8(inputs.project_bytes(&path)?)?.to_owned();
+    let mut document = before.parse::<DocumentMut>()?;
+    let mut registry = open_registry()?;
+    match edit {
+        Edit::Add(packages) => {
+            for spec in packages {
+                let (name, compat) = spec
+                    .split_once('@')
+                    .map_or((spec.as_str(), None), |(n, c)| (n, Some(c)));
+                let id = registry.uuid_for_name(name)?;
+                ensure!(
+                    document.get("sources").and_then(|s| s.get(name)).is_none(),
+                    "{name} has an explicit source"
+                );
+                add(&mut document, name, id, compat)?;
+            }
+        }
+    }
+    let mut after = document.to_string();
+    if before.contains("\r\n") {
+        after = after.replace("\n", "\r\n");
+    }
+    if !before.is_empty() && !before.ends_with('\n') {
+        after = after.trim_end_matches(['\r', '\n']).to_owned();
+    }
+    let mut projects = environment::ProjectSet::read(dir)?;
+    projects.replace(dir, after.as_bytes())?;
+    if let Some(bytes) = inputs.original_bytes() {
+        let current = locked::current_manifest(dir, version, &mut registry, bytes)?;
+        if current.is_some() && after == before {
+            let lock = projects
+                .state(version, Some(bytes))?
+                .require_current()?
+                .validate(version, registry.builtins())?;
+            install(&lock)?;
+            return inputs.recheck(dir, version);
+        }
+    }
+    let candidate = resolve(inputs, dir, version, &projects, registry, None, source)?
+        .context("no solution for edited project")?;
+    install(&candidate.lock)?;
+    candidate.publish_pair(
+        dir,
+        version,
+        &path,
+        before.as_bytes(),
+        after.as_bytes(),
+        |_| Ok(()),
+    )?;
+    std::io::stdout().lock().write_all(&candidate.changes)?;
+    Ok(())
+}
+
+fn table<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLike> {
+    doc.entry(key)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .with_context(|| format!("expected a [{key}] table"))
+}
+
+fn add(doc: &mut DocumentMut, name: &str, id: Uuid, compat: Option<&str>) -> Result<()> {
+    ensure!(
+        doc.get("uuid")
+            .and_then(Item::as_str)
+            .map(str::parse::<Uuid>)
+            .transpose()?
+            != Some(id),
+        "cannot add {name} to itself"
+    );
+    ensure!(
+        doc.get("weakdeps").and_then(|t| t.get(name)).is_none(),
+        "{name} is a weak dependency"
+    );
+    for section in ["deps", "extras"] {
+        if let Some(old) = doc.get(section).and_then(|t| t.get(name)) {
+            let declared: Uuid = old
+                .as_str()
+                .context("expected a dependency UUID")?
+                .parse()?;
+            ensure!(declared == id, "{name} has a different UUID in [{section}]");
+        }
+    }
+    let deps = table(doc, "deps")?;
+    if !deps.contains_key(name) {
+        deps.insert(name, value(id.to_string()));
+    }
+    if let Some(spec) = compat {
+        let bounds = table(doc, "compat")?;
+        if let Some(old) = bounds.get_mut(name) {
+            let item = old
+                .as_value_mut()
+                .context("expected a Julia compatibility string")?;
+            let prior = item
+                .as_str()
+                .context("expected a Julia compatibility string")?;
+            if locked::narrow_compat(name, prior, spec)? {
+                let decor = item.decor().clone();
+                *item = spec.into();
+                *item.decor_mut() = decor;
+            }
+        } else {
+            bounds.insert(name, value(spec));
+        }
+    }
+    Ok(())
+}
