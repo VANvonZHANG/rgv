@@ -274,7 +274,11 @@ impl Registry {
         }
     }
 
-    pub(super) fn uuid_for_name(&self, name: &str) -> anyhow::Result<uuid::Uuid> {
+    pub(super) fn uuid_for_name(
+        &self,
+        name: &str,
+        members: impl Iterator<Item = uuid::Uuid>,
+    ) -> anyhow::Result<uuid::Uuid> {
         let ids = self
             .index
             .packages
@@ -287,13 +291,15 @@ impl Registry {
                     .filter(|(_, p)| p.name == name)
                     .map(|(id, _)| id),
             )
-            .collect::<std::collections::BTreeSet<_>>();
+            .map(|id| uuid::Uuid::parse_str(id))
+            .chain(members.map(Ok))
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
         match ids.len() {
             0 => anyhow::bail!(
-                "no package named {name} in {} or the selected Julia standard libraries",
+                "no package named {name} in the workspace, {} or the selected Julia standard libraries",
                 self.name()
             ),
-            1 => Ok(ids.first().unwrap().parse()?),
+            1 => Ok(*ids.first().unwrap()),
             _ => anyhow::bail!("ambiguous package name {name}: {ids:?}"),
         }
     }

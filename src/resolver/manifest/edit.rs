@@ -1,5 +1,5 @@
 use super::{Inputs, Registry, Release, environment, locked, publish, resolve};
-use crate::resolver::Edit;
+use crate::resolver::{Edit, environment::Declaration};
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,11 +15,32 @@ pub(in crate::resolver) fn edit(
     install: impl FnOnce(&locked::LockedEnvironment) -> Result<()>,
 ) -> Result<()> {
     publish::recover_pair(dir, version)?;
-    let inputs = Inputs::read(dir, version)?;
+    let inputs = match &edit {
+        Edit::Path(path) => Inputs::with_local(dir, version, Some(path))?,
+        _ => Inputs::read(dir, version)?,
+    };
+    let mut projects = environment::ProjectSet::read(dir)?;
     let path = environment::project_file(dir).context("missing project")?;
     let before = std::str::from_utf8(inputs.project_bytes(&path)?)?.to_owned();
     let mut document = before.parse::<DocumentMut>()?;
     let mut registry = match edit {
+        Edit::Path(root) => {
+            let path = environment::relative(&root, dir)?.into();
+            add_source(
+                &mut document,
+                &projects,
+                dir,
+                &root,
+                Declaration::Path { path },
+            )?;
+            open_registry()?
+        }
+        Edit::Git(repo) => {
+            let registry = open_registry()?;
+            let (root, source) = projects.prepare_git(repo, &inputs.destination, &registry)?;
+            add_source(&mut document, &projects, dir, &root, source)?;
+            registry
+        }
         Edit::Remove(name) => {
             remove(&mut document, name)?;
             open_registry()?
@@ -30,7 +51,7 @@ pub(in crate::resolver) fn edit(
                 let (name, compat) = spec
                     .split_once('@')
                     .map_or((spec.as_str(), None), |(n, c)| (n, Some(c)));
-                let id = registry.uuid_for_name(name)?;
+                let id = registry.uuid_for_name(name, projects.member_ids(name))?;
                 ensure!(
                     document.get("sources").and_then(|s| s.get(name)).is_none(),
                     "{name} has an explicit source"
@@ -47,7 +68,6 @@ pub(in crate::resolver) fn edit(
     if !before.is_empty() && !before.ends_with('\n') {
         after = after.trim_end_matches(['\r', '\n']).to_owned();
     }
-    let mut projects = environment::ProjectSet::read(dir)?;
     projects.replace(dir, after.as_bytes())?;
     if let Some(bytes) = inputs.original_bytes() {
         let current = locked::current_manifest(dir, version, &mut registry, bytes)?;
@@ -80,6 +100,36 @@ fn table<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLik
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_like_mut()
         .with_context(|| format!("expected a [{key}] table"))
+}
+
+fn add_source(
+    doc: &mut DocumentMut,
+    projects: &environment::ProjectSet<'_>,
+    dir: &Path,
+    root: &Path,
+    source: Declaration,
+) -> Result<()> {
+    let (name, id, insert) = projects.source_identity(dir, root, &source)?;
+    add(doc, &name, id, None)?;
+    if insert {
+        let mut entry = toml_edit::InlineTable::new();
+        match source {
+            Declaration::Path { path } => {
+                entry.insert("path", path.to_str().context("non-UTF-8 path")?.into());
+            }
+            Declaration::Git(repo) => {
+                entry.insert("url", repo.url.into());
+                if let Some(rev) = repo.rev {
+                    entry.insert("rev", rev.into());
+                }
+                if let Some(subdir) = repo.subdir {
+                    entry.insert("subdir", subdir.into());
+                }
+            }
+        }
+        table(doc, "sources")?.insert(&name, value(entry));
+    }
+    Ok(())
 }
 
 fn remove(doc: &mut DocumentMut, name: &str) -> Result<()> {

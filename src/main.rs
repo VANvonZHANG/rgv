@@ -124,11 +124,24 @@ enum Action {
         dir: Option<PathBuf>,
     },
 
-    /// Add registered dependencies by name, update the Manifest and install.
+    /// Add packages by name, local path or Git repository and install them.
+    #[command(group(clap::ArgGroup::new("source").required(true).args(["packages", "path", "git"])))]
     Add {
         /// Package names with optional Julia compatibility bounds, for example CSV@0.10.
-        #[arg(required = true, value_name = "NAME[@COMPAT]")]
+        #[arg(value_name = "NAME[@COMPAT]")]
         packages: Vec<String>,
+        /// Develop a local package in place. Relative paths start at the current directory.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Use a local Git repository, file URL or public HTTPS URL.
+        #[arg(long, value_name = "URL")]
+        git: Option<String>,
+        /// Git branch or commit. Defaults to HEAD.
+        #[arg(long, requires = "git")]
+        rev: Option<String>,
+        /// Julia package directory within the repository.
+        #[arg(long, requires = "git", value_name = "DIR")]
+        subdir: Option<String>,
         #[command(flatten)]
         options: resolver::Options,
     },
@@ -314,10 +327,30 @@ impl Cli {
                 options,
                 resolver::Edit::Remove(name),
             )),
-            Action::Add { packages, options } => Some(resolver::Request::Edit(
+            Action::Add {
+                packages,
+                path,
+                git,
+                rev,
+                subdir,
                 options,
-                resolver::Edit::Add(packages),
-            )),
+            } => {
+                let edit = if let Some(path) = path {
+                    resolver::Edit::Path(
+                        path.canonicalize()
+                            .map_err(|e| format!("{}: {e}", path.display()))?,
+                    )
+                } else if let Some(url) = git {
+                    resolver::Edit::Git(resolver::Repo {
+                        url: url.clone(),
+                        rev: rev.clone(),
+                        subdir: subdir.clone(),
+                    })
+                } else {
+                    resolver::Edit::Add(packages)
+                };
+                Some(resolver::Request::Edit(options, edit))
+            }
             _ => None,
         };
         if let Some(request) = request {

@@ -12,7 +12,8 @@ mod inputs;
 pub(super) mod locked;
 mod sources;
 pub(super) use inputs::project_dirs;
-pub(super) use sources::Repo;
+pub(crate) use sources::Repo;
+pub(super) use sources::{Declaration, relative};
 
 pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
     ["JuliaProject.toml", "Project.toml"]
@@ -470,6 +471,7 @@ pub(super) fn load(
 pub(super) struct ProjectSet<'a> {
     root: &'a Path,
     projects: locked::workspace::Projects,
+    git: Option<(Repo, super::GitPackage)>,
 }
 
 impl<'a> ProjectSet<'a> {
@@ -478,7 +480,15 @@ impl<'a> ProjectSet<'a> {
         Ok(Self {
             root,
             projects: locked::workspace::collect(root)?,
+            git: None,
         })
+    }
+
+    pub(super) fn member_ids(&self, name: &str) -> impl Iterator<Item = Uuid> {
+        self.projects
+            .values()
+            .filter(move |p| p.name.as_deref() == Some(name))
+            .filter_map(|p| p.uuid)
     }
 
     pub(super) fn replace(&mut self, dir: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -504,13 +514,8 @@ impl<'a> ProjectSet<'a> {
         let base = destination.parent().unwrap();
         let mut reqs = Vec::new();
         let entries = manifest(&destination, registry.builtins())?;
-        let mut packages = sources::Packages::new(
-            base,
-            &entries,
-            registry.git.as_ref(),
-            update.as_ref(),
-            projects,
-        );
+        let mut packages =
+            sources::Packages::new(base, &entries, registry.git.as_ref(), update.as_ref(), self);
         for (dir, project) in projects {
             reqs.extend(project.requirements()?);
             if let (Some(name), Some(id)) = (&project.name, project.uuid) {

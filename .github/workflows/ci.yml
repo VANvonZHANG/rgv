@@ -49,6 +49,8 @@ jobs:
         run: RGV="$PWD/target/release/rgv" python3 tests/add.py "$JULIA_112" "$(command -v julia)"
       - name: Remove direct dependencies with both Julia releases
         run: RGV="$PWD/target/release/rgv" python3 tests/remove.py "$JULIA_112" "$(command -v julia)"
+      - name: Edit path, Git and workspace dependencies
+        run: RGV="$PWD/target/release/rgv" python3 tests/edit_sources.py "$JULIA_112" "$(command -v julia)"
       - name: Solve local packages and move a checkout
         run: RGV="$PWD/target/release/rgv" python3 tests/local_sources.py "$JULIA_112" "$(command -v julia)"
       - name: Resolve Git revisions and reuse verified package trees

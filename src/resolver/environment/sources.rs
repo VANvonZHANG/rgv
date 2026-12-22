@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(in crate::resolver) struct Repo {
+pub(crate) struct Repo {
     pub url: String,
     pub rev: Option<String>,
     pub subdir: Option<String>,
@@ -16,7 +16,7 @@ pub(in crate::resolver) struct Repo {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
-pub(super) enum Declaration {
+pub(in crate::resolver) enum Declaration {
     Path { path: PathBuf },
     Git(Repo),
 }
@@ -38,7 +38,7 @@ impl Declaration {
         }
     }
 
-    pub fn matches(&self, entry: &ManifestEntry, base: &Path) -> bool {
+    pub(super) fn matches(&self, entry: &ManifestEntry, base: &Path) -> bool {
         match self {
             Self::Path { path } => {
                 entry
@@ -57,7 +57,7 @@ impl Declaration {
     }
 }
 
-pub(super) fn relative(root: &Path, base: &Path) -> io::Result<String> {
+pub(in crate::resolver) fn relative(root: &Path, base: &Path) -> io::Result<String> {
     let base = base.canonicalize()?;
     let common = root
         .components()
@@ -132,11 +132,90 @@ impl Repo {
     }
 }
 
+impl super::ProjectSet<'_> {
+    pub(in crate::resolver) fn prepare_git(
+        &mut self,
+        mut repo: Repo,
+        manifest: &Path,
+        registry: &super::Registry,
+    ) -> anyhow::Result<(PathBuf, Declaration)> {
+        use anyhow::Context;
+        let base = manifest.parent().context("missing Manifest parent")?;
+        if !repo.url.trim().is_empty() && !repo.url.contains(':') {
+            let local = Path::new(&repo.url);
+            let path = local
+                .canonicalize()
+                .or_else(|_| std::path::absolute(local))?;
+            repo.url = relative(&path, base)?;
+        }
+        let source = repo.source(base)?;
+        let declaration = Declaration::Git(repo.clone());
+        let entries = super::manifest(manifest, registry.builtins())?;
+        let prior = entries
+            .values()
+            .flatten()
+            .find(|entry| declaration.matches(entry, base));
+        let locked = prior
+            .and_then(|entry| entry.tree.as_deref())
+            .map(str::parse)
+            .transpose()?;
+        let (cache, offline) = registry.git.as_ref().context("missing Git cache")?;
+        let package = git_package(cache, *offline, &source, repo.rev.as_deref(), locked)?;
+        let root = package.root.clone();
+        self.git = Some((repo, package));
+        Ok((root, declaration))
+    }
+
+    pub(in crate::resolver) fn source_identity(
+        &self,
+        dir: &Path,
+        root: &Path,
+        source: &Declaration,
+    ) -> anyhow::Result<(String, Uuid, bool)> {
+        use anyhow::{Context, ensure};
+        let metadata = project_metadata(root)?;
+        let name = metadata
+            .name
+            .context("source project has no package name")?;
+        let uuid = metadata
+            .uuid
+            .context("source project has no package UUID")?;
+        ensure!(
+            !name.is_empty()
+                && !name.contains(['/', '\\'])
+                && !name.chars().any(char::is_control)
+                && name != "."
+                && name != "..",
+            "invalid source package name"
+        );
+        let entry = metadata
+            .path
+            .or(metadata.entryfile)
+            .unwrap_or_else(|| format!("src/{name}.jl"));
+        let file = root.join(&entry);
+        ensure!(file.is_file(), "{name}: missing package entry file {entry}");
+        if matches!(source, Declaration::Git(_)) {
+            ensure!(
+                file.canonicalize()?.starts_with(root.canonicalize()?)
+                    && !Path::new(&entry).is_absolute(),
+                "{name}: entry file outside the verified Git tree"
+            );
+        }
+        let project = self.projects.get(dir).context("project left workspace")?;
+        let old = project.sources.get(&name);
+        ensure!(
+            old.is_none_or(|old| old == source),
+            "{name} already has a different [sources] entry"
+        );
+        Ok((name, uuid, old.is_none()))
+    }
+}
+
 pub(super) struct Packages<'a> {
     pub git_refs: BTreeMap<PathBuf, String>,
     pub fixed: HashMap<String, FixedPackage>,
     base: &'a Path,
-    projects: &'a locked::workspace::Projects,
+    projects: &'a super::ProjectSet<'a>,
     entries: &'a Entries,
     git: Option<&'a (PathBuf, bool)>,
     update: Option<&'a Upgrade>,
@@ -148,7 +227,7 @@ impl<'a> Packages<'a> {
         entries: &'a Entries,
         git: Option<&'a (PathBuf, bool)>,
         update: Option<&'a Upgrade>,
-        projects: &'a locked::workspace::Projects,
+        projects: &'a super::ProjectSet<'a>,
     ) -> Self {
         Self {
             projects,
@@ -260,17 +339,23 @@ impl<'a> Packages<'a> {
                     tree,
                     root,
                     reference,
-                } = git_package(
-                    cache,
-                    *offline,
-                    &repo.source(self.base)?,
-                    repo.rev.as_deref(),
-                    locked
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(io::Error::other)?,
-                )
-                .map_err(|e| io::Error::other(format!("{name} ({uuid}): {e:#}")))?;
+                } = if let Some((prepared, package)) = &self.projects.git
+                    && prepared == repo
+                {
+                    package.clone()
+                } else {
+                    git_package(
+                        cache,
+                        *offline,
+                        &repo.source(self.base)?,
+                        repo.rev.as_deref(),
+                        locked
+                            .map(str::parse)
+                            .transpose()
+                            .map_err(io::Error::other)?,
+                    )
+                    .map_err(|e| io::Error::other(format!("{name} ({uuid}): {e:#}")))?
+                };
                 if let Some(path) = reference {
                     self.git_refs.insert(path, tree.clone());
                 }
@@ -292,7 +377,7 @@ impl<'a> Packages<'a> {
             return Ok(());
         }
         let external;
-        let projects = self.projects;
+        let projects = &self.projects.projects;
         let p = match projects.get(&root) {
             Some(project) => project,
             None => {

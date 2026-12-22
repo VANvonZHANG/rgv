@@ -166,6 +166,7 @@ struct NamedUpgrade {
     indirect: BTreeSet<String>,
 }
 
+#[derive(Clone)]
 struct GitPackage {
     tree: String,
     root: PathBuf,
@@ -333,7 +334,11 @@ impl SolveTask {
     }
 }
 
+pub(crate) use environment::Repo;
+
 pub enum Edit<'a> {
+    Path(PathBuf),
+    Git(Repo),
     Add(&'a [String]),
     Remove(&'a str),
 }
