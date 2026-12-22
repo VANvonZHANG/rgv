@@ -8,8 +8,9 @@ pub(in crate::resolver) fn project_dirs(dir: &Path) -> io::Result<BTreeSet<PathB
     let mut dirs = BTreeSet::new();
     while let Some((dir, project)) = pending.pop_first() {
         dirs.insert(dir.clone());
-        for (_, _, source) in project.declarations(&dir)? {
-            if let Declaration::Path { path } = source
+        for (name, _, source) in project.declarations(&dir)? {
+            if project.deps.contains_key(name)
+                && let Declaration::Path { path } = source
                 && !dirs.contains(&path)
                 && !pending.contains_key(&path)
             {

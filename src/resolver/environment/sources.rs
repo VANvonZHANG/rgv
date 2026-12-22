@@ -1,7 +1,7 @@
 use super::{Entries, ManifestEntry, ProjectFile, locked, project_metadata};
-use crate::resolver::{Source, registry::FixedPackage, versions::Release};
+use crate::resolver::{GitPackage, Source, Upgrade, registry::FixedPackage, versions::Release};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -69,7 +69,7 @@ pub(super) fn relative(root: &Path, base: &Path) -> io::Result<String> {
         path.push("..");
     }
     path.extend(root.components().skip(common));
-    if path.as_os_str().is_empty() {
+    if path.as_os_str().is_empty() || path.is_absolute() {
         path.push(".");
     }
     path.into_os_string()
@@ -88,12 +88,12 @@ impl ProjectFile {
                 let id = self
                     .deps
                     .get(name)
-                    .or_else(|| self.weakdeps.get(name))
-                    .ok_or_else(|| error("undeclared dependency"))?;
+                    .or_else(|| self.extras.get(name))
+                    .ok_or_else(|| error("dependency must appear in [deps] or [extras]"))?;
                 let source = match source {
                     Declaration::Path { path } => {
-                        if path.as_os_str().is_empty() {
-                            return Err(error("empty package path"));
+                        if path.as_os_str().is_empty() || path.is_absolute() {
+                            return Err(error("expected a nonempty relative package path"));
                         }
                         let path = dir.join(path);
                         Declaration::Path {
@@ -133,48 +133,88 @@ impl Repo {
 }
 
 pub(super) struct Packages<'a> {
+    pub git_refs: BTreeMap<PathBuf, String>,
     pub fixed: HashMap<String, FixedPackage>,
     base: &'a Path,
     entries: &'a Entries,
     git: Option<&'a (PathBuf, bool)>,
+    update: Option<&'a Upgrade>,
 }
 
 impl<'a> Packages<'a> {
-    pub fn new(base: &'a Path, entries: &'a Entries, git: Option<&'a (PathBuf, bool)>) -> Self {
+    pub fn new(
+        base: &'a Path,
+        entries: &'a Entries,
+        git: Option<&'a (PathBuf, bool)>,
+        update: Option<&'a Upgrade>,
+    ) -> Self {
         Self {
+            git_refs: BTreeMap::new(),
             fixed: HashMap::new(),
             base,
             entries,
             git,
+            update,
         }
     }
 
-    pub fn include_locked(&mut self) -> io::Result<()> {
-        for (name, group) in self.entries {
-            for e in group {
-                if self.fixed.contains_key(&e.uuid.to_string()) {
-                    continue;
-                }
-                let source = if let Some(local) = &e.path {
-                    if e.tree.is_some() || local.is_empty() || Path::new(local).is_absolute() {
-                        return Err(io::Error::other(format!(
-                            "{name}: invalid local path in Manifest"
-                        )));
-                    }
+    pub fn include_locked(&mut self, roots: &[super::Requirement]) -> io::Result<()> {
+        use super::Links;
+        use std::collections::HashSet;
+        let entries: HashMap<_, _> = self
+            .entries
+            .iter()
+            .flat_map(|(name, group)| group.iter().map(move |e| (e.uuid.to_string(), (name, e))))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut pending: Vec<_> = roots
+            .iter()
+            .filter(|r| !r.optional)
+            .map(|r| r.uuid.clone())
+            .collect();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let prior = entries.get(&id).copied();
+            if !self.fixed.contains_key(&id)
+                && let Some((name, e)) = prior
+            {
+                if let Some(local) = &e.path {
                     let path = self.base.join(local).canonicalize().map_err(|err| {
                         io::Error::other(format!("{name}: missing path {local}: {err}"))
                     })?;
-                    Declaration::Path { path }
+                    self.add(name, e.uuid, Declaration::Path { path })?;
                 } else if let Some(url) = &e.url {
-                    Declaration::Git(Repo {
-                        url: url.clone(),
-                        rev: e.rev.clone(),
-                        subdir: e.subdir.clone(),
-                    })
-                } else {
-                    continue;
-                };
-                self.add(name, e.uuid, source)?;
+                    self.add(
+                        name,
+                        e.uuid,
+                        Declaration::Git(Repo {
+                            url: url.clone(),
+                            rev: e.rev.clone(),
+                            subdir: e.subdir.clone(),
+                        }),
+                    )?;
+                }
+            }
+            if let Some(package) = self.fixed.get(&id) {
+                pending.extend(
+                    package
+                        .requirements
+                        .iter()
+                        .filter(|r| !r.optional)
+                        .map(|r| r.uuid.clone()),
+                );
+            } else if let Some((_, entry)) = prior {
+                match &entry.deps {
+                    Some(Links::Names(names)) => pending.extend(
+                        names
+                            .iter()
+                            .map(|name| self.entries[name][0].uuid.to_string()),
+                    ),
+                    Some(Links::Ids(ids)) => pending.extend(ids.values().map(Uuid::to_string)),
+                    None => {}
+                }
             }
         }
         Ok(())
@@ -208,8 +248,29 @@ impl<'a> Packages<'a> {
                 let (cache, offline) = self.git.ok_or_else(|| {
                     io::Error::other("Git sources require native restore support")
                 })?;
-                let (tree, root) = git_package(cache, *offline, repo, self.base, locked)
-                    .map_err(|e| io::Error::other(format!("{name} ({uuid}): {e:#}")))?;
+                let commit = repo.rev.as_deref().is_some_and(|rev| {
+                    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+                let refresh = !offline && !commit && self.update.is_some_and(|u| u.includes(&id));
+                let locked = if refresh { None } else { locked };
+                let GitPackage {
+                    tree,
+                    root,
+                    reference,
+                } = git_package(
+                    cache,
+                    *offline,
+                    &repo.source(self.base)?,
+                    repo.rev.as_deref(),
+                    locked
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(io::Error::other)?,
+                )
+                .map_err(|e| io::Error::other(format!("{name} ({uuid}): {e:#}")))?;
+                if let Some(path) = reference {
+                    self.git_refs.insert(path, tree.clone());
+                }
                 let source = Source::Git {
                     root: root.clone(),
                     tree,
@@ -247,10 +308,13 @@ impl<'a> Packages<'a> {
                 version,
                 source,
                 requirements: p.requirements()?,
+                deps: p.deps.clone(),
             },
         );
         for (dep, uuid, source) in p.declarations(&root)? {
-            self.add(dep, uuid, source)?;
+            if p.deps.contains_key(dep) {
+                self.add(dep, uuid, source)?;
+            }
         }
         Ok(())
     }
@@ -261,34 +325,19 @@ impl<'a> Packages<'a> {
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-fn git_package(
-    cache: &Path,
-    offline: bool,
-    repo: &Repo,
-    base: &Path,
-    locked: Option<&str>,
-) -> anyhow::Result<(String, PathBuf)> {
-    let (tree, root) = crate::resolver::install::git_package(
-        cache,
-        offline,
-        &repo.source(base)?,
-        repo.rev.as_deref(),
-        locked.map(str::parse).transpose()?,
-    )?;
-    Ok((tree.to_string(), root))
-}
+pub(super) use crate::resolver::install::git_package;
 
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 )))]
-fn git_package(
+pub(super) fn git_package(
     _: &Path,
     _: bool,
-    _: &Repo,
-    _: &Path,
+    _: &locked::GitSource,
     _: Option<&str>,
-) -> anyhow::Result<(String, PathBuf)> {
+    _: Option<gix_hash::ObjectId>,
+) -> anyhow::Result<GitPackage> {
     anyhow::bail!("Git sources require native restore support")
 }

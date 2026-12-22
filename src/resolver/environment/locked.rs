@@ -66,6 +66,28 @@ pub(crate) struct LockedPackage {
     pub deps: BTreeMap<String, Uuid>,
 }
 
+impl LockedPackage {
+    pub(in crate::resolver) fn check_git(
+        &self,
+        uuid: Uuid,
+        version: &Release,
+        root: &Path,
+    ) -> io::Result<()> {
+        let project = project_metadata(root)?;
+        if project.name.as_ref() != Some(&self.name)
+            || project.uuid != Some(uuid)
+            || Release::parse(project.version.as_deref().unwrap_or("0.0.0"))? != *version
+            || project.deps != self.deps
+        {
+            return Err(io::Error::other(format!(
+                "{} ({uuid}): locked identity, version or dependencies differ from the Git tree",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Source {
     Stdlib,
@@ -343,16 +365,16 @@ fn install_manifest(root: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf
 pub(in crate::resolver) enum RestoreState {
     Current(LockedProject),
     Missing(PathBuf),
-    Stale(PathBuf),
+    Stale(LockedProject, String),
 }
 
 impl RestoreState {
     pub(in crate::resolver) fn require_current(self) -> io::Result<LockedProject> {
         match self {
             Self::Current(project) => Ok(project),
-            Self::Stale(path) => Err(io::Error::other(format!(
-                "{}: stale project_hash, check the project's dependencies and [compat]",
-                path.display()
+            Self::Stale(project, reason) => Err(io::Error::other(format!(
+                "{}: stale {reason}",
+                project.manifest.display()
             ))),
             Self::Missing(path) => Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -434,14 +456,23 @@ impl LockedProject {
                 self.manifest.parent().unwrap(),
             )?
         {
-            return Ok(RestoreState::Stale(self.manifest));
+            return Ok(RestoreState::Stale(
+                self,
+                "project_hash, check the project's dependencies and [compat]".into(),
+            ));
         }
-        self.check_members(projects).map_err(context)?;
+        if let Err(reason) =
+            workspace::check_members(projects, &self.lock, self.manifest.parent().unwrap())
+        {
+            return Ok(RestoreState::Stale(self, reason.to_string()));
+        }
+        if let Some(reason) = self.source_drift(projects, version).map_err(context)? {
+            return Ok(RestoreState::Stale(self, reason));
+        }
         Ok(RestoreState::Current(self))
     }
 
-    fn check_members(&self, projects: &Projects) -> io::Result<()> {
-        workspace::check_members(projects, &self.lock, self.manifest.parent().unwrap())?;
+    fn source_drift(&self, projects: &Projects, version: &Release) -> io::Result<Option<String>> {
         for (name, (id, source)) in &self.requirements.sources {
             let entry = self
                 .lock
@@ -454,21 +485,31 @@ impl LockedProject {
                 continue;
             }
             if !entry.is_some_and(|e| source.matches(e, self.manifest.parent().unwrap())) {
-                return Err(io::Error::other(format!(
+                return Ok(Some(format!(
                     "[sources] {name} ({id}) does not match the locked source"
                 )));
             }
         }
+        let mut invalid = None;
         for (name, group) in &self.lock.deps {
             for entry in group {
                 if let Some(path) = &entry.path {
-                    self.check_local(name, entry, path, projects).map_err(|e| {
-                        io::Error::other(format!("{name} ({}) at path {path:?}: {e}", entry.uuid))
-                    })?;
+                    let context = |reason: &str| {
+                        format!("{name} ({}) at path {path:?}: {reason}", entry.uuid)
+                    };
+                    match self.check_local(name, entry, path, projects, version) {
+                        Ok(Some(reason)) => return Ok(Some(context(&reason))),
+                        Ok(None) => {}
+                        Err(err) => {
+                            // A later declaration may replace this path in the new graph.
+                            invalid
+                                .get_or_insert_with(|| io::Error::other(context(&err.to_string())));
+                        }
+                    }
                 }
             }
         }
-        Ok(())
+        invalid.map_or(Ok(None), Err)
     }
 
     fn check_local(
@@ -477,13 +518,8 @@ impl LockedProject {
         entry: &ManifestEntry,
         path: &str,
         projects: &Projects,
-    ) -> io::Result<()> {
-        if path.is_empty() || Path::new(path).is_absolute() {
-            return Err(io::Error::other("expected a nonempty relative path"));
-        }
-        if entry.tree.is_some() {
-            return Err(io::Error::other("path conflicts with git-tree-sha1"));
-        }
+        julia: &Release,
+    ) -> io::Result<Option<String>> {
         let root = self.manifest.parent().unwrap().join(path);
         if !root.is_dir() {
             return Err(io::Error::other("missing local package directory"));
@@ -511,8 +547,68 @@ impl LockedProject {
                     .map_or_else(|| "<missing>".into(), |id| id.to_string())
             )));
         }
-        self.check_local_deps("deps", local.deps.clone(), entry.deps.as_ref())?;
-        self.check_local_deps("weakdeps", local.weakdeps.clone(), entry.weakdeps.as_ref())
+        for (table, declared, links) in [
+            ("deps", &local.deps, &entry.deps),
+            ("weakdeps", &local.weakdeps, &entry.weakdeps),
+        ] {
+            if let Err(reason) = self.check_local_deps(table, declared.clone(), links.as_ref()) {
+                return Ok(Some(reason.to_string()));
+            }
+        }
+        let current = Release::parse(local.version.as_deref().unwrap_or("0.0.0"))?;
+        let locked = Release::parse(entry.version.as_deref().unwrap_or("0.0.0"))?;
+        if current != locked {
+            return Ok(Some(format!(
+                "local version {current} differs from {locked}"
+            )));
+        }
+        if local.path.as_ref().or(local.entryfile.as_ref()) != entry.entryfile.as_ref() {
+            return Ok(Some("local entryfile changed".into()));
+        }
+        if local.extensions != entry.extensions {
+            return Ok(Some("local [extensions] changed".into()));
+        }
+        for (dep, raw) in &local.compat {
+            let spec = VersionSpec::parse(raw)?;
+            let selected = if dep == "julia" {
+                julia.clone()
+            } else {
+                let Some(id) = local.deps.get(dep).or_else(|| local.weakdeps.get(dep)) else {
+                    continue;
+                };
+                let Some(target) = self
+                    .lock
+                    .deps
+                    .get(dep)
+                    .into_iter()
+                    .flatten()
+                    .find(|e| e.uuid == *id)
+                else {
+                    continue;
+                };
+                let Some(version) = target.version.as_deref() else {
+                    continue;
+                };
+                Release::parse(version)?
+            };
+            if let Err(reason) = spec.check(dep, &selected) {
+                return Ok(Some(reason.to_string()));
+            }
+        }
+        for (dep, id, source) in local.declarations(&root)? {
+            if let Some(target) = self
+                .lock
+                .deps
+                .get(dep)
+                .into_iter()
+                .flatten()
+                .find(|e| e.uuid == id)
+                && !source.matches(target, self.manifest.parent().unwrap())
+            {
+                return Ok(Some(format!("[sources] {dep} changed")));
+            }
+        }
+        Ok(None)
     }
 
     fn check_local_deps(
@@ -703,7 +799,7 @@ impl Manifest {
             }
         }
         for (name, uuid) in &project.deps {
-            if !packages.get(uuid).is_some_and(|p| p.name == *name) {
+            if packages.get(uuid).is_none_or(|p| p.name != *name) {
                 return Err(io::Error::other(format!(
                     "missing direct dependency {name}={uuid}"
                 )));
