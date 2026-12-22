@@ -317,14 +317,30 @@ pub fn restore(
     if !restore.locked {
         runtime.check_project(cli, directory)?;
     }
-    let lock = environment::locked::read_for(directory, &runtime.version)?
-        .validate(&runtime.version, &runtime.stdlibs)?;
+    let version = &runtime.version;
+    let state = environment::locked::read_state(directory, version, None)?;
     let cache = options
         .cache_dir
         .clone()
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
     let (server, offline) = package_server(options.offline)?;
+    let project = match state {
+        environment::locked::RestoreState::Missing(_) if !restore.locked => {
+            let sources = install::package_sources(&cache, &server, offline);
+            manifest::write(
+                directory,
+                version,
+                || options.open_registry(&runtime, &cache, &server, offline),
+                LockIntent::Refresh,
+                sources,
+                |_| Ok(()),
+            )?;
+            environment::locked::read_for(directory, version)?
+        }
+        state => state.require_current()?,
+    };
+    let lock = project.validate(version, &runtime.stdlibs)?;
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let target = install::Target {
@@ -401,8 +417,6 @@ pub fn run(
     options: &Options,
     intent: Option<LockIntent<'_>>,
 ) -> anyhow::Result<()> {
-    use registry::snapshot::{Snapshot, Source};
-
     let runtime = runtime::Runtime::for_cli(cli, directory, None)?;
     let version = &runtime.version;
     let (server, offline) = package_server(options.offline)?;
@@ -411,16 +425,43 @@ pub fn run(
         .clone()
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
-    let open_registry = || -> anyhow::Result<Registry> {
-        if let Some(dir) = &options.registry {
-            return Ok(Registry::local(dir, runtime.stdlibs, version)?);
+    let open_registry = || options.open_registry(&runtime, &cache, &server, offline);
+    if let Some(intent) = intent {
+        let sources = install::package_sources(&cache, &server, offline);
+        manifest::write(directory, version, open_registry, intent, sources, |_| {
+            Ok(())
+        })
+    } else {
+        preview(directory, version, open_registry()?)
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
+impl Options {
+    fn open_registry(
+        &self,
+        runtime: &runtime::Runtime,
+        cache: &Path,
+        server: &reqwest::Url,
+        offline: bool,
+    ) -> anyhow::Result<Registry> {
+        use registry::snapshot::{Snapshot, Source};
+
+        let version = &runtime.version;
+        let stdlibs = runtime.stdlibs.clone();
+        if let Some(dir) = &self.registry {
+            return Ok(Registry::local(dir, stdlibs, version)?);
         }
-        let snapshot = match options.registry_uuid.zip(options.registry_tree) {
+        let snapshot = match self.registry_uuid.zip(self.registry_tree) {
             Some((uuid, tree)) => Snapshot { uuid, tree },
             None if offline => anyhow::bail!(
                 "offline resolution requires --registry DIR or a cached snapshot pinned with --registry-uuid UUID --registry-tree SHA1"
             ),
-            None => Snapshot::general(&server)?,
+            None => Snapshot::general(server)?,
         };
         eprintln!(
             "rgv: registry snapshot --registry-uuid {} --registry-tree {}",
@@ -429,18 +470,9 @@ pub fn run(
         let source = if offline {
             Source::Offline
         } else {
-            Source::Server(&server)
+            Source::Server(server)
         };
-        snapshot.open(&cache, source, runtime.stdlibs, version)
-    };
-
-    if let Some(intent) = intent {
-        let sources = install::package_sources(&cache, &server, offline);
-        manifest::write(directory, version, open_registry, intent, sources, |_| {
-            Ok(())
-        })
-    } else {
-        preview(directory, version, open_registry()?)
+        snapshot.open(cache, source, stdlibs, version)
     }
 }
 

@@ -43,6 +43,8 @@ jobs:
           dirname "$julia" >> "$GITHUB_PATH"
       - name: Select Julia 1.13 with Julia 1.12 first on PATH
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"
+      - name: Restore a project with no Manifest
+        run: RGV="$PWD/target/release/rgv" python3 tests/plain_restore.py "$(command -v julia)"
       - name: Check reuse and recovery of official Julia installations
         run: |
           archive=$(find "$RUNNER_TEMP/portable/cache/julia-archives-v1" -name archive.tar.gz)

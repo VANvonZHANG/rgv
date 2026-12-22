@@ -102,6 +102,10 @@ Offline, specify either `--registry DIR` or both snapshot flags. Use `JULIA_PKG_
 | Archive or descriptor passed to `--registry` | Use an unpacked registry directory or a verified server snapshot. |
 | `--no-registry-cache` and `--profile` | Use a fresh `--cache-dir` for a cold run. Stage profiling has been retired. |
 
+## Restore a project in one command
+
+With Julia 1.13 selected, run `rgv sync` or `rgv instantiate` in a supported project. If the Manifest is missing, RGV resolves the project, writes Manifest 2.1 and installs the packages. The commands accept the same registry options as `lock`. For offline creation, provide a local registry or a pinned cached snapshot and prepare all required objects first.
+
 ## Restore a locked project
 
 Use `sync --locked` or `instantiate --locked` with a current Manifest (format 2.0 for Julia 1.12 or 2.1 for Julia 1.13). RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution and precompilation. They restore pinned registry packages at the exact recorded version, build and tree. Pins on paths, Git sources and standard libraries are unsupported.
