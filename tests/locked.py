@@ -174,7 +174,7 @@ def check_invalid(root, command, env, requests):
         if reason == "path":
             assert "Zstd_jll" in error and "3161d3a3-bdf6-5164-811a-617609db77b4" in error, error
         assert not requests, requests
-        assert not (depot / "packages").exists() and not (depot / "artifacts").exists()
+        assert not depot.exists() and not Path(env["RGV_CACHE_DIR"]).exists()
 
 
 if __name__ == "__main__":

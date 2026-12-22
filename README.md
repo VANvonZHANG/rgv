@@ -104,7 +104,7 @@ Offline, specify either `--registry DIR` or both snapshot flags. Use `JULIA_PKG_
 
 ## Restore a project in one command
 
-With Julia 1.13 selected, run `rgv sync` or `rgv instantiate` in a supported project. If the Manifest is missing, RGV resolves the project, writes Manifest 2.1 and installs the packages. The commands accept the same registry options as `lock`. For offline creation, provide a local registry or a pinned cached snapshot and prepare all required objects first.
+With Julia 1.13 selected, run `rgv sync` or `rgv instantiate` in a supported project. If the Manifest is missing, RGV resolves the project, writes Manifest 2.1 and installs the packages. If dependencies or `[compat]` change, RGV preserves compatible versions and pins. It replaces a stale lock only after installation succeeds. Corrupt locks and unsupported sources return errors. The commands accept the same registry options as `lock`. For offline creation, provide a local registry or a pinned cached snapshot and prepare all required objects first.
 
 ## Restore a locked project
 

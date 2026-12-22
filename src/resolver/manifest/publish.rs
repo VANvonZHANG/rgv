@@ -137,11 +137,11 @@ fn recover(parent: &Path, target: &OsStr) -> Result<()> {
 
 impl Candidate {
     pub(super) fn publish(
-        self,
+        &self,
         dir: &Path,
         version: &Release,
         checkpoint: impl Fn(&str) -> Result<()>,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<()> {
         let target = &self.inputs.destination;
         let name = target.file_name().context("missing Manifest name")?;
         checkpoint("prepared")?;
@@ -193,7 +193,7 @@ impl Candidate {
         directory
             .sync_all()
             .context("Manifest published but directory sync failed")?;
-        Ok(self.changes)
+        Ok(())
     }
 
     fn stage(&self, directory: &File, checkpoint: impl Fn(&str) -> Result<()>) -> Result<File> {

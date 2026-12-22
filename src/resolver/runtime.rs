@@ -459,7 +459,8 @@ impl Runtime {
                     return Ok(runtime);
                 }
                 use anyhow::Context;
-                locked::read_for_install(project).context(
+                let ordinary = matches!(&cli.action, crate::Action::Sync(args) | crate::Action::Instantiate(args) if !args.locked);
+                locked::target_for(project, !ordinary).context(
                     "no Julia on PATH, select an executable with --julia or supply a locked project",
                 )?
             }
@@ -545,11 +546,16 @@ impl Runtime {
         )
     }
 
+    pub(super) fn depots_for(&self, path: &OsStr) -> io::Result<Vec<PathBuf>> {
+        depots(
+            installation_root(&self.binary)?,
+            Some(path),
+            self.version.core,
+        )
+    }
+
     fn from_binary(binary: PathBuf, depot_path: Option<&OsStr>) -> io::Result<Self> {
-        let root = binary
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| io::Error::other("invalid Julia binary path"))?;
+        let root = installation_root(&binary)?;
         let header = root.join("include/julia/julia_version.h");
         let contents = fs::read_to_string(&header).map_err(|e| {
             io::Error::other(format!(
@@ -608,6 +614,13 @@ impl Runtime {
             depots,
         })
     }
+}
+
+fn installation_root(binary: &Path) -> io::Result<&Path> {
+    binary
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other("invalid Julia binary path"))
 }
 
 fn depots(root: &Path, path: Option<&OsStr>, version: [u32; 3]) -> io::Result<Vec<PathBuf>> {

@@ -106,6 +106,10 @@ println(pkgversion(Zstd_jll))
         restore(command, project, depot, env, "--reuse-depot", empty, global_args=reuse)
         assert not (depot / "packages").exists() and not (depot / "artifacts").exists()
         assert not any(p.is_symlink() for p in project.iterdir())
+    alias = root / "new" / ".." / "empty"
+    for command in COMMANDS:
+        error = restore(command, first[0], alias, env, "--reuse-depot", empty, succeeds=False)
+        assert "also listed for reuse" in error and not any(empty.iterdir())
     before = inputs(first[0])
     original = loaded(*first)
     assert original == loaded(*second)

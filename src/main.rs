@@ -194,6 +194,13 @@ fn main() -> ExitCode {
 }
 
 impl Cli {
+    fn depot_path(&self) -> Result<Option<OsString>, String> {
+        self.depot
+            .as_deref()
+            .map(|writable| depot_path(writable, &self.shared.reuse_depot))
+            .transpose()
+    }
+
     fn execute(&self) -> Result<ExitCode, String> {
         if let Action::Julia(Julia::Install {
             version,
@@ -259,14 +266,9 @@ impl Cli {
             _ => {}
         }
 
-        let depots = self
-            .depot
-            .as_deref()
-            .map(|writable| depot_path(writable, &self.shared.reuse_depot))
-            .transpose()?;
         if let Action::Sync(restore) | Action::Instantiate(restore) = &self.action {
             let start = Instant::now();
-            if let Err(error) = resolver::restore(self, &project, depots.as_deref(), restore) {
+            if let Err(error) = resolver::restore(self, &project, restore) {
                 eprintln!("rgv: native restore: {error:#}");
                 let code = error
                     .downcast_ref::<std::process::ExitStatus>()
@@ -277,6 +279,7 @@ impl Cli {
             eprintln!("rgv: native restore {:.3} s", start.elapsed().as_secs_f64());
             return Ok(ExitCode::SUCCESS);
         }
+        let depots = self.depot_path()?;
         let mut julia = resolver::julia_command(self, &project, depots.as_deref())
             .map_err(|error| format!("{error:#}"))?;
 
