@@ -45,6 +45,13 @@ struct SharedDepots {
 
 #[derive(Args)]
 struct Restore {
+    /// Require a current Manifest. Never solve or write a lock.
+    #[arg(long)]
+    locked: bool,
+
+    #[command(flatten)]
+    options: resolver::Options,
+
     /// Allow trusted packages to run Julia Artifact selectors. Requires --locked.
     #[arg(long, requires = "locked")]
     allow_artifact_hooks: bool,
@@ -52,14 +59,6 @@ struct Restore {
     /// Run trusted Julia package build scripts. Requires --locked.
     #[arg(long, requires = "locked")]
     allow_build_scripts: bool,
-
-    /// Restore from local depots and cache only. Requires --locked.
-    #[arg(long, requires = "locked")]
-    offline: bool,
-
-    /// Override RGV_CACHE_DIR for this restore. Requires --locked.
-    #[arg(long, requires = "locked")]
-    cache_dir: Option<PathBuf>,
 
     /// Include a lazy Artifact. Requires --locked and can be repeated.
     #[arg(long, requires = "locked", value_name = "PACKAGE:NAME")]
@@ -126,25 +125,11 @@ enum Action {
     /// Install the Manifest's Julia 1.12 release in .rgv/env with Rattler.
     Provision,
 
-    /// Install with Pkg or use --locked for a native restore without precompilation.
-    Sync {
-        /// Restore a matching Julia 1.12 or 1.13 Manifest in Rust on Linux x86-64 or ARM64 with glibc.
-        #[arg(long)]
-        locked: bool,
+    /// Restore Julia packages in Rust without precompilation.
+    Sync(Restore),
 
-        #[command(flatten)]
-        restore: Restore,
-    },
-
-    /// Restore the project in Rust, equivalent to sync --locked.
-    Instantiate {
-        /// Require a matching Julia 1.12 or 1.13 Manifest on Linux x86-64 or ARM64 with glibc.
-        #[arg(long, required = true)]
-        locked: bool,
-
-        #[command(flatten)]
-        restore: Restore,
-    },
+    /// Restore the project in Rust, equivalent to sync.
+    Instantiate(Restore),
 
     /// Preview a dependency solution and conflicts without changing the project.
     Resolve(resolver::Options),
@@ -279,12 +264,7 @@ impl Cli {
             .as_deref()
             .map(|writable| depot_path(writable, &self.shared.reuse_depot))
             .transpose()?;
-        if let Action::Sync {
-            locked: true,
-            restore,
-        }
-        | Action::Instantiate { restore, .. } = &self.action
-        {
+        if let Action::Sync(restore) | Action::Instantiate(restore) = &self.action {
             let start = Instant::now();
             if let Err(error) = resolver::restore(self, &project, depots.as_deref(), restore) {
                 eprintln!("rgv: native restore: {error:#}");
@@ -306,13 +286,8 @@ impl Cli {
             | Action::Resolve(_)
             | Action::Lock(_)
             | Action::Update { .. }
-            | Action::Instantiate { .. } => unreachable!(),
-            Action::Sync { .. } => {
-                julia
-                    .env("JULIA_PKG_PRECOMPILE_AUTO", "0")
-                    .args(["-e", "using Pkg; Pkg.instantiate()"]);
-                "instantiate (Pkg)"
-            }
+            | Action::Sync(_)
+            | Action::Instantiate(_) => unreachable!(),
             Action::Precompile { jobs } => {
                 if let Some(jobs) = jobs {
                     julia.env("JULIA_NUM_PRECOMPILE_TASKS", jobs.to_string());

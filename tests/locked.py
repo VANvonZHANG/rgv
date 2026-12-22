@@ -75,17 +75,18 @@ def inputs(project):
             for path in project.rglob("*") if path.is_file()}
 
 
-def restore(command, project, depot, env, *extra, succeeds=True, global_args=()):
+def restore(command, project, depot, env, *extra, succeeds=True, global_args=(), locked=True):
     before = inputs(project)
+    flags = ["--locked"] if locked else []
     result = subprocess.run(
         [RGV, "--project", project, "--julia", env["JULIA"], "--depot", depot, *global_args,
-         command, "--locked", *extra], env=env, text=True, capture_output=True, timeout=90,
+         command, *flags, *extra], env=env, text=True, capture_output=True, timeout=90,
     )
-    assert not Path(env["JULIA_LOG"]).exists(), "locked restore launched Julia"
-    assert before == inputs(project), "locked restore changed the project"
+    assert not Path(env["JULIA_LOG"]).exists(), "restore launched Julia"
+    assert before == inputs(project), "restore changed the project"
     assert result.returncode == (0 if succeeds else 1), result.stderr
     assert "native" in result.stderr.lower(), result.stderr
-    print(command, "--locked", result.stderr.strip(), "Julia launches=0, project unchanged", flush=True)
+    print(command, *flags, result.stderr.strip(), "Julia launches=0, project unchanged", flush=True)
     return result.stderr
 
 
@@ -94,20 +95,20 @@ def check_dispatch(root, env):
     copy_project(project)
     cli = [RGV, "--project", project, "--depot", root / "depot", "--julia", env["JULIA"]]
     log = Path(env["JULIA_LOG"])
-    for args in (["instantiate"], ["sync", "--offline"], ["sync", "--cache-dir", root]):
-        result = subprocess.run([*cli, *args], env=env, text=True, capture_output=True)
-        assert result.returncode == 2 and "--locked" in result.stderr, result.stderr
-        assert not log.exists()
+    for command in COMMANDS:
+        for args in (["--allow-build-scripts"], ["--allow-artifact-hooks"],
+                     ["--prefetch-artifact", "Zstd_jll:Zstd"]):
+            result = subprocess.run([*cli, command, *args], env=env, text=True, capture_output=True)
+            assert result.returncode == 2 and "--locked" in result.stderr, result.stderr
+            assert not log.exists()
     before = inputs(project)
     for command in ("lock", "update"):
         result = subprocess.run([*cli, command, "--offline"], env=env, text=True, capture_output=True)
         assert result.returncode == 1 and "requires Julia 1.13" in result.stderr, result.stderr
         assert inputs(project) == before and not log.exists()
         assert not (root / "depot").exists() and not Path(env["RGV_CACHE_DIR"]).exists()
-    plain = subprocess.run([*cli, "sync"], env=env, text=True, capture_output=True)
-    assert plain.returncode == 42 and "Pkg" in plain.stderr, plain.stderr
-    assert "Pkg.instantiate" in log.read_text()
-    print("sync", plain.stderr.strip(), log.read_text().strip(), flush=True)
+    warm = subprocess.run([*cli, "precompile"], env=env, text=True, capture_output=True)
+    assert warm.returncode == 42 and "Pkg.precompile" in log.read_text(), warm.stderr
 
 
 def check_cold(root, command, env, julia, requests, versioned):
@@ -125,6 +126,15 @@ def check_cold(root, command, env, julia, requests, versioned):
     assert not (depot / "registries").exists()
     requests.clear()
     smoke(project, depot, env, julia)
+    fresh = root / "plain"
+    settings = dict(env, RGV_CACHE_DIR=str(root / "unused"))
+    lock = project / ("Manifest-v1.12.toml" if versioned else "Manifest.toml")
+    unchanged = lock.stat().st_ctime_ns
+    restore(command, project, fresh, settings, "--offline", "--cache-dir", env["RGV_CACHE_DIR"],
+            "--registry", root / "missing-registry", locked=False)
+    assert lock.stat().st_ctime_ns == unchanged, "restore rewrote a current lock"
+    assert not (fresh / "compiled").exists() and not (fresh / "registries").exists()
+    smoke(project, fresh, settings, julia)
     assert not requests, requests
 
 

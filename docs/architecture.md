@@ -6,7 +6,7 @@ The [CLI](../src/main.rs) accepts a Julia executable or finds one on `PATH`. For
 
 In standalone mode, a workspace can [pin an exact release](../README.md#pin-julia-for-a-standalone-project). Implicit selection checks the pin against workspace constraints and the selected Manifest. A matching Julia on `PATH` takes precedence. On Linux x86-64 with glibc, RGV can also select a unique installation from its trusted official cache. Without a pin, cache lookup requires both an absent Julia on `PATH` and an unambiguous Manifest. RGV checks the runtime metadata and project lock locally. It never switches to a cached release after a failed explicit selection or a broken Juliaup configuration.
 
-The [resolver](../src/resolver/environment.rs) reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions and compatibility constraints. Plain `sync`, `precompile` and `run` check the workspace's Julia compatibility constraints before launch. A script can run without a Manifest. When a private build exists, `precompile` and `run` use the selected Julia version to find the matching Manifest and prepend its build depot.
+The [resolver](../src/resolver/environment.rs) reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions and compatibility constraints. `precompile` and `run` check the workspace's Julia compatibility constraints before launch. A script can run without a Manifest. When a private build exists, `precompile` and `run` use the selected Julia version to find the matching Manifest and prepend its build depot.
 
 [`rgv julia install [VERSION]`](../src/resolver/runtime/official.rs) accepts an exact version without a project. If the user omits the version, RGV uses the workspace pin or selects one exact `julia_version` from the workspace's applicable Manifests. It checks Julia compatibility and lock freshness before contacting the release index. Project commands never trigger this download.
 
@@ -18,9 +18,9 @@ With `--keep-archive`, the installer publishes the verified archive and selected
 
 [`rgv provision`](../src/resolver/provision.rs) selects the Julia 1.12 Manifest and checks the project hash before it contacts conda-forge. Rattler queries linux-64 and noarch, solves against the host virtual packages, and installs into `.rgv/env/`. RGV reads the resulting Julia distribution with the same runtime reader as `resolve`. The [locked reader](../src/resolver/environment/locked.rs) uses its standard libraries to distinguish bundled packages from registered trees. Pass `--julia` to use the provisioned executable with other commands.
 
-## Locked restores
+## Native restores
 
-`sync --locked` and `instantiate --locked` use the runtime reader and validate the selected Manifest before they call the [Rust installer](../src/resolver/install.rs). They skip registry lookup and dependency resolution. The installer checks the ordered depots first, then the cache, then the package server. It verifies each source tree before it reads the package's Artifact declarations. Only verified trees enter the first writable depot. A native error ends the restore.
+`sync` and `instantiate` use the runtime reader and validate the selected Manifest before they call the [Rust installer](../src/resolver/install.rs). A current lock skips registry lookup and dependency resolution. With `--locked`, a missing or stale Manifest stops both commands. The installer checks the ordered depots first, then the cache, then the package server. It verifies each source tree before it reads the package's Artifact declarations. Only verified trees enter the first writable depot. A native error ends the restore.
 
 ## Resolve and write
 
@@ -49,7 +49,7 @@ The [tree store](../src/resolver/install.rs) keeps downloaded archives in `downl
 | Serde, toml, serde_json, regex and uuid | Read project, registry and runtime metadata |
 | gix-hash and gix-object | Identify and verify Git trees |
 | rustix and tempfile | Stage and publish files safely on Linux |
-| Julia, Juliaup and Pkg | Select a runtime, run scripts, precompile and perform plain sync |
+| Julia, Juliaup and Pkg | Select a runtime, run scripts, and precompile |
 | Python 3 | Run CLI checks and compare results with Julia Pkg |
 
 [Cargo.lock](../Cargo.lock) records the resolved dependencies. The [historical reports](../profiles/README.md) document the retired solver and caches.
