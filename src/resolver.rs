@@ -48,11 +48,11 @@ pub struct Options {
     #[arg(long, value_name = "SHA1", requires = "registry_uuid")]
     registry_tree: Option<gix_hash::ObjectId>,
 
-    /// Use a local registry or a pinned cached snapshot and cached package sources only.
+    /// Disable downloads. Resolution needs a local registry or a pinned cached snapshot.
     #[arg(long)]
     offline: bool,
 
-    /// Override RGV_CACHE_DIR for registry snapshots and package sources.
+    /// Override RGV_CACHE_DIR for registry snapshots, package sources and Artifacts.
     #[arg(long, value_name = "DIR")]
     cache_dir: Option<PathBuf>,
 }
@@ -310,9 +310,13 @@ pub fn restore(
     cli: &crate::Cli,
     directory: &Path,
     depot_path: Option<&OsStr>,
-    options: &crate::Restore,
+    restore: &crate::Restore,
 ) -> anyhow::Result<()> {
+    let options = &restore.options;
     let runtime = runtime::Runtime::for_cli(cli, directory, depot_path)?;
+    if !restore.locked {
+        runtime.check_project(cli, directory)?;
+    }
     let lock = environment::locked::read_for(directory, &runtime.version)?
         .validate(&runtime.version, &runtime.stdlibs)?;
     let cache = options
@@ -329,8 +333,8 @@ pub fn restore(
         libc: "glibc",
         julia_version: &runtime.version.to_string(),
         tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
-        allow_build_scripts: options.allow_build_scripts,
-        selector: if options.allow_artifact_hooks {
+        allow_build_scripts: restore.allow_build_scripts,
+        selector: if restore.allow_artifact_hooks {
             Some(&select)
         } else {
             None
@@ -343,9 +347,9 @@ pub fn restore(
         &server,
         offline,
         target,
-        &options.prefetch_artifact,
+        &restore.prefetch_artifact,
     )?;
-    if options.allow_build_scripts {
+    if restore.allow_build_scripts {
         install::builds::run(&runtime, &lock, &installed, offline)?;
     }
     Ok(())

@@ -4,7 +4,7 @@
 
 RGV previews Julia dependencies, writes native Manifests and restores the versions you commit. You can review a package upgrade before you install anything.
 
-Rust reads the project and solves it with resolvo. Julia loads packages and runs your scripts. Plain `sync` and `precompile` still use Pkg. The workflow draws on [uv's project commands](https://docs.astral.sh/uv/guides/projects/). See the [roadmap](ROADMAP.md) for planned support.
+Rust reads the project and solves it with resolvo. Julia loads packages and runs your scripts. Only explicit `precompile` uses Pkg to warm the project. The workflow draws on [uv's project commands](https://docs.astral.sh/uv/guides/projects/). See the [roadmap](ROADMAP.md) for planned support.
 
 ## How RGV fits with Pixi
 
@@ -117,7 +117,7 @@ The [Zstd example](zstd-smoke/README.md#check-the-rust-installer) uses the same 
 
 For static Artifacts, RGV checks the CPU architecture, operating system, libc and `julia_version` without starting Julia. For other tags, such as the C++ string ABI, RGV asks the selected Julia runtime for its host tags once per restore. The query disables startup files and loads only standard libraries. Rust selects the compatible build and verifies the installed tree. If a tie depends on Julia's ordering of multiple extension tags, RGV reports an ambiguous match before it downloads the Artifact.
 
-To let Pkg install the environment and create or update the Manifest, use plain `sync`. It disables automatic precompilation. The `instantiate` command requires `--locked`.
+Plain `sync` and `instantiate` use the same Rust installer with a current Manifest. They accept `--offline` and `--cache-dir`. A current Manifest needs no registry. Use `--locked` to require the existing lock and to opt in to trusted hooks.
 
 ### Allow a package to select Artifacts
 

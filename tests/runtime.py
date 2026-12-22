@@ -64,7 +64,7 @@ def check_channels(root, default, selected, env):
         (["--channel", "recursive"], ["recursive", "launcher"]),
         (["--julia", chosen, "--channel", "chosen"], ["--channel", "Juliaup"]),
     ]:
-        for action in (["run", script, marker], ["precompile"], ["sync"]):
+        for action in (["run", script, marker], ["precompile"], ["sync"], ["instantiate"]):
             result = subprocess.run([*cli, *flags, *action], env=guard,
                                     text=True, capture_output=True, timeout=60)
             assert not log.exists(), log.read_text()
@@ -168,7 +168,7 @@ def check_pixi(root, default, selected, env):
     assert escape.resolve() == default
     assert not (workspace / "bin").exists()
     (project / "Project.toml").write_text('[compat]\njulia = "~1.12"\n')
-    for action in (["run", script, marker], ["precompile"], ["sync"]):
+    for action in (["run", script, marker], ["precompile"], ["sync"], ["instantiate"]):
         result = subprocess.run([*cli, *action], env=pixi, cwd=workspace,
                                 text=True, capture_output=True, timeout=60)
         assert result.returncode == 1 and "1.13.2" in result.stderr, result
@@ -207,7 +207,7 @@ exit(23)
     (member / "Project.toml").write_text("")
     with (project / "Project.toml").open("a") as file:
         file.write('[workspace]\nprojects = ["member"]\n')
-    for action in (["sync"], ["precompile"], run):
+    for action in (["sync"], ["instantiate"], ["precompile"], run):
         result = subprocess.run([RGV, "--project", member, "--julia", guard["JULIA"], *action],
                                 env=guard, text=True, capture_output=True, timeout=60)
         assert result.returncode == 1 and "compat" in result.stderr, result.stderr
@@ -238,7 +238,7 @@ def stdlib_project(root, env, selection):
 
 
 def check_commands(root, executable, env, guard, channel=()):
-    project, cli = stdlib_project(root, env, ["--julia", executable, *channel])
+    project, _ = stdlib_project(root, env, ["--julia", executable, *channel])
     depot = root / "depot"
     lock = project / "Manifest-v1.13.toml"
     manifest = lock.read_text()
@@ -258,7 +258,8 @@ def check_commands(root, executable, env, guard, channel=()):
     config.write_text('manifest = "selected.toml"\n' + config.read_text())
     for command in COMMANDS:
         restore(command, project, depot, guard, "--offline", *channel)
-    subprocess.run([*cli, "--reuse-depot", root / "shared", "sync"], check=True, env=env, timeout=180)
+        restore(command, project, depot, guard, *channel, locked=False,
+                global_args=("--reuse-depot", root / "shared"))
 
 
 def versioned_manifests(app):

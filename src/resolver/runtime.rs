@@ -315,13 +315,7 @@ pub(crate) fn julia_command(
     use anyhow::Context;
 
     let runtime = Runtime::for_cli(cli, project, depot_path)?;
-    super::environment::locked::check_julia(project, &runtime.version).with_context(|| {
-        let path = runtime.binary.display();
-        match &cli.channel {
-            Some(name) => format!("Juliaup channel {name} ({path})"),
-            None => format!("check Julia compatibility for {path}"),
-        }
-    })?;
+    runtime.check_project(cli, project)?;
     let mut command = Command::new(&runtime.binary);
     let mut project_arg = OsString::from("--project=");
     project_arg.push(project);
@@ -349,6 +343,17 @@ pub(crate) fn julia_command(
 }
 
 impl Runtime {
+    pub(super) fn check_project(&self, cli: &crate::Cli, project: &Path) -> anyhow::Result<()> {
+        use anyhow::Context;
+        super::environment::locked::check_julia(project, &self.version).with_context(|| {
+            let path = self.binary.display();
+            match &cli.channel {
+                Some(name) => format!("Juliaup channel {name} ({path})"),
+                None => format!("check Julia compatibility for {path}"),
+            }
+        })
+    }
+
     pub(super) fn select_artifacts(
         &self,
         script: &Path,
@@ -437,9 +442,7 @@ impl Runtime {
 
         let check_lock = matches!(
             cli.action,
-            crate::Action::Run { .. }
-                | crate::Action::Precompile { .. }
-                | crate::Action::Sync { locked: false, .. }
+            crate::Action::Run { .. } | crate::Action::Precompile { .. }
         );
         let pin = locked::pinned_julia(project, check_lock)?;
         let local = on_path(Path::new("julia"))
