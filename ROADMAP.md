@@ -60,7 +60,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. Milestones and dependencies
 
-C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. B1 through B5 are complete. B6 through B10 come next.
+C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. B1 through B5 are complete. B6 through B10 are under review. B11 through B15 take priority over F.
 
 ### A. Restore more Julia sources and Artifacts
 
@@ -101,7 +101,7 @@ After B6, run `rgv sync` or `rgv instantiate` without first creating a Manifest 
 projects = ["Ocean", "Atmosphere", "Coupler"]
 ```
 
-The commands keep their roles. With Julia, sources and registry inputs available, either restore command will solve and install. A valid lock skips the solve. `--locked` requires a valid lock and never rewrites it. Failures return native errors. `rgv resolve` previews, `rgv lock` writes without installing, and `rgv update [NAME]` upgrades a current lock for review. Users declare dependencies in Julia project files. RGV leaves those files unchanged.
+The commands keep their roles. With Julia, sources and registry inputs available, either restore command will solve and install. A valid lock skips the solve. `--locked` requires a valid lock and never rewrites it. Failures return native errors. `rgv resolve` previews, `rgv lock` writes without installing, and `rgv update [NAME]` upgrades a current lock for review. These commands, `run` and `precompile` leave project declarations unchanged. Only an explicit `init`, `add` or `remove` will create or edit them.
 
 Delivery follows the table order. B7 and B8 each need B6. Neither depends on the other.
 
@@ -112,6 +112,32 @@ Delivery follows the table order. B7 and B8 each need B6. Neither depends on the
 | B8. Workspaces | B6 | From the root or any member, solve all dependencies, local member references and compatibility bounds into the same selected Manifest. Identify the member and package on conflict. |
 | B9. Refresh and update | B7, B8 | Detect edits to local dependencies, sources, revisions and members. Keep compatible choices, source constraints and valid pins. Respect named and full update scopes. Reject drift in strict mode. Distinguish stale locks from corruption, wrong targets and conflicts. Preserve the old lock and verified cache on failure. Retry and repeat without extra changes. |
 | B10. Mixed project | B9 | Combine a path, Git subdirectory, workspace and registry package. Compare both commands against matching Pkg in separate copies on Julia 1.12 and 1.13. Exercise real Pixi first, installed Juliaup and RGV alone. Check creation, refresh, locked restore, relocation, blocked network, retry, loaded paths and results. Trace restores for Pkg calls. Protect the Pixi prefix, `pixi.lock`, example locks and B1 through B5 checks. |
+
+#### Planned project commands
+
+Today you declare dependencies by UUID in the project file. The planned workflow starts with Julia in an active Pixi environment and an available registry.
+
+```sh
+rgv init MyProject
+cd MyProject
+rgv add CSV DataFrames
+rgv add CSV@0.10
+printf '%s\n' 'using CSV, DataFrames' > check.jl
+rgv run check.jl
+rgv remove CSV
+```
+
+B11 and B12 can start with the current baseline. B14 needs B9 for source refresh, including B6 paths, B7 Git and B8 workspaces. B15 reuses the B10 comparison. The new commands run in Rust without a Pkg fallback.
+
+| Planned task | Direct prerequisites | Acceptance criteria |
+| --- | --- | --- |
+| B11. Create a project | None | `rgv init` uses the current directory. `rgv init MyProject` accepts a new or empty directory. Create a Julia environment without Julia or network access. Run a script and repeat safely without replacing user files. |
+| B12. Add registered packages | B5 | Resolve each name to one UUID. Accept `rgv add CSV`, batches and version bounds. Edit `[deps]` and applicable `[compat]`, solve and install with the selected Julia and registry, including offline inputs. Preserve valid pins, existing bounds, comments and unrelated settings. Reject missing or ambiguous names and conflicts as a batch. Run immediately after success. |
+| B13. Remove a direct dependency | B12 | `rgv remove CSV` removes only the selected direct dependency and its unused bounds and sources. Protect weak dependencies, extras, targets and extensions. Keep reachable packages in the Manifest. Report missing or indirect names without changes. Keep source files, other projects and shared caches intact. |
+| B14. Edit sources and members | B13, B9 | Read package identity for `rgv add --path ../OceanTools` and `rgv add --git URL --rev main` with optional `--subdir DIR`. Write relative paths or Git sources in `[sources]` and lock the exact tree. Apply the existing trust rules. Use `--project` to add or remove in one member and solve the shared lock for all members. |
+| B15. Check the full workflow | B11, B14, B10 | Run the example, update, sync, rebuild and retry offline across all sources. Check loaded paths and lock contents with Julia 1.12 and 1.13. Compare with Pkg in isolated copies. Test Pixi first with a read-only prefix and unchanged `pixi.lock`, then installed Juliaup and RGV alone. Trace child processes. |
+
+For every edit, check the project and the selected Manifest together. Compare bytes after failures, race two writers and interrupt publication between files. Retry without losing concurrent edits or leaving a mismatched pair.
 
 ### C. Update selected packages and retire the prototype solver
 
@@ -157,7 +183,7 @@ All paths read `Project.toml` and the selected Manifest. None requires `rgv.lock
 
 ### F. Warm with Julia and remove Pkg from production
 
-Explicit precompilation currently uses Pkg. With `JULIA_PKG_OFFLINE=true`, it skips implicit installation. Native precompilation and removal of Pkg from production follow B10. E4 binary reuse and E5 plugin evaluation are optional.
+Explicit precompilation currently uses Pkg. With `JULIA_PKG_OFFLINE=true`, it skips implicit installation. Native precompilation and removal of Pkg from production follow B15. E4 binary reuse and E5 plugin evaluation are optional.
 
 Users can run directly or warm explicitly with `precompile --jobs N`. Reuse [process and exit-code handling](src/main.rs) and the [StaticArrays assertions](profiles/precompile/StaticArrays/smoke.jl). The plan is for Rust to schedule packages, applicable extensions and required build steps. The selected Julia would produce and validate compiled caches. Test module initialization, triggered extensions, failed builds, precompile failures and invalidation after source or compile-time preferences change.
 
