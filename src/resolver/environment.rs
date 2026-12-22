@@ -319,12 +319,14 @@ fn validate_entries(
             if let Some(path) = &e.path {
                 if path.is_empty() || Path::new(path).is_absolute() {
                     return Err(io::Error::other(format!(
-                        "{name}: expected a nonempty relative path"
+                        "{name} ({}): expected a nonempty relative path, got {path:?}",
+                        e.uuid
                     )));
                 }
                 if e.tree.is_some() {
                     return Err(io::Error::other(format!(
-                        "{name}: path conflicts with git-tree-sha1"
+                        "{name} ({}): path {path:?} conflicts with git-tree-sha1",
+                        e.uuid
                     )));
                 }
             }
