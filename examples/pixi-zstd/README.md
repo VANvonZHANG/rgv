@@ -127,3 +127,23 @@ compares the project files, both locks and the contents of the entire prefix,
 including `conda-meta/`, after every RGV command. It checks file bytes, modes
 and symlink targets. Julia can update the timestamps of existing compiled
 files in a writable prefix.
+
+## Rebuild with RGV alone
+
+On Linux x86-64 with glibc, run the following check from the repository
+root with Python 3.11 or later and `strace`.
+
+```sh
+RGV="$PWD/target/release/rgv" python3 tests/codec_official.py
+```
+
+The test starts RGV with an empty home and `PATH`. It runs
+`rgv --project app julia install --keep-archive` and `sync --locked` online.
+It moves only the app, verified package and Artifact trees, Julia archive
+and metadata. The temporary installation and original depot go away.
+
+With sockets blocked, the test first checks that an online install fails.
+It then runs `rgv --project app julia install --offline`. Each locked command
+restores into a fresh depot before precompilation and the byte check.
+The [original Zstd test](../../zstd-smoke/README.md) keeps its own
+Zstd_jll 1.5.7+1 lock.
