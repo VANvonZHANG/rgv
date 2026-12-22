@@ -56,6 +56,12 @@ rgv run check.jl
 
 The command accepts the same registry, cache and offline options as `sync`. It solves and installs before it publishes changes to the project and selected Manifest. Failed solves and installs leave both files intact. A concurrent change can cause a conflict. Retry the edit to use the latest files. After an interruption, retry the command in the same workspace so RGV can recover the file pair. Keep any `.rgv-edit-*` recovery files until the retry completes.
 
+### Remove a direct dependency
+
+Run `rgv remove CSV` in the project directory. Use the same registry options as for `add`. RGV removes the direct declaration, clears bounds and sources that no other declaration needs, and solves the remaining dependencies. A package stays in the Manifest while another package needs it. You can still load that package through its dependents.
+
+A missing or indirect name leaves both files unchanged. If removal would leave a target or extension without its dependency, the command reports which one still needs it. Removal keeps shared caches, installed packages and source directories.
+
 ### Pin Julia for a standalone project
 
 To use an exact Julia release even when another version comes first on `PATH`, add a pin to `Project.toml`.

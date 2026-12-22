@@ -19,9 +19,13 @@ pub(in crate::resolver) fn edit(
     let path = environment::project_file(dir).context("missing project")?;
     let before = std::str::from_utf8(inputs.project_bytes(&path)?)?.to_owned();
     let mut document = before.parse::<DocumentMut>()?;
-    let mut registry = open_registry()?;
-    match edit {
+    let mut registry = match edit {
+        Edit::Remove(name) => {
+            remove(&mut document, name)?;
+            open_registry()?
+        }
         Edit::Add(packages) => {
+            let registry = open_registry()?;
             for spec in packages {
                 let (name, compat) = spec
                     .split_once('@')
@@ -33,8 +37,9 @@ pub(in crate::resolver) fn edit(
                 );
                 add(&mut document, name, id, compat)?;
             }
+            registry
         }
-    }
+    };
     let mut after = document.to_string();
     if before.contains("\r\n") {
         after = after.replace("\n", "\r\n");
@@ -75,6 +80,32 @@ fn table<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLik
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_like_mut()
         .with_context(|| format!("expected a [{key}] table"))
+}
+
+fn remove(doc: &mut DocumentMut, name: &str) -> Result<()> {
+    table(doc, "deps")?
+        .remove(name)
+        .with_context(|| format!("{name} is not a direct dependency of this project"))?;
+    let declared = |section: &str| doc.get(section).and_then(|t| t.get(name)).is_some();
+    let weak = declared("weakdeps");
+    let extra = declared("extras");
+    for (section, retained) in [("targets", weak || extra), ("extensions", weak)] {
+        if !retained && let Some(entries) = doc.get(section).and_then(Item::as_table_like) {
+            for (key, trigger) in entries.iter() {
+                let uses = trigger.as_str() == Some(name)
+                    || trigger
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name)));
+                ensure!(!uses, "[{section}] {key} still requires {name}");
+            }
+        }
+    }
+    for (section, retained) in [("compat", weak || extra), ("sources", extra)] {
+        if !retained && let Some(entries) = doc.get_mut(section).and_then(Item::as_table_like_mut) {
+            entries.remove(name);
+        }
+    }
+    Ok(())
 }
 
 fn add(doc: &mut DocumentMut, name: &str, id: Uuid, compat: Option<&str>) -> Result<()> {

@@ -133,6 +133,14 @@ enum Action {
         options: resolver::Options,
     },
 
+    /// Remove a direct dependency and refresh the Manifest without deleting cached packages.
+    Remove {
+        /// Name of a direct dependency of the selected project.
+        name: String,
+        #[command(flatten)]
+        options: resolver::Options,
+    },
+
     /// Manage official Julia releases.
     #[command(subcommand)]
     Julia(Julia),
@@ -302,6 +310,10 @@ impl Cli {
             Action::Sync(restore) | Action::Instantiate(restore) => {
                 Some(resolver::Request::Restore(restore))
             }
+            Action::Remove { name, options } => Some(resolver::Request::Edit(
+                options,
+                resolver::Edit::Remove(name),
+            )),
             Action::Add { packages, options } => Some(resolver::Request::Edit(
                 options,
                 resolver::Edit::Add(packages),
@@ -337,6 +349,7 @@ impl Cli {
             | Action::Lock(_)
             | Action::Update { .. }
             | Action::Add { .. }
+            | Action::Remove { .. }
             | Action::Sync(_)
             | Action::Instantiate(_) => unreachable!(),
             Action::Precompile { jobs } => {
