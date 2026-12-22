@@ -35,7 +35,7 @@ def prepare_portable(root):
             (cache / name).rename(destination / name)
 
 
-def check(root):
+def check(root, compare=replay):
     project, cache = root / "app", root / "cache"
     before = inputs(EXAMPLE / "app")
     assert inputs(project) == before
@@ -52,7 +52,7 @@ def check(root):
     assert installed.stdout.strip() == str(julia), installed
     assert julia.is_file() and julia.resolve() == julia
     assert inputs(project) == before
-    replay(root, [RGV], env, julia)
+    compare(root, [RGV], env, julia)
 
 
 if __name__ == "__main__":
