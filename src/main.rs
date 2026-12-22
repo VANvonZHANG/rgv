@@ -118,6 +118,12 @@ enum Julia {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Create a Julia project in a new or empty directory without launching Julia.
+    Init {
+        /// Project directory. Defaults to --project or the current directory.
+        dir: Option<PathBuf>,
+    },
+
     /// Manage official Julia releases.
     #[command(subcommand)]
     Julia(Julia),
@@ -172,6 +178,16 @@ fn main() -> ExitCode {
         .mut_subcommand("update", resolver::retired_flags)
         .get_matches();
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    if matches!(cli.action, Action::Init { dir: Some(_) })
+        && matches.value_source("project") == Some(clap::parser::ValueSource::CommandLine)
+    {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "choose either --project or the directory after init",
+            )
+            .exit();
+    }
     if let Some((_, args)) = matches.subcommand() {
         let shared = SharedDepots::from_arg_matches(args).unwrap_or_else(|error| error.exit());
         cli.shared.reuse_depot.extend(shared.reuse_depot);
@@ -202,6 +218,13 @@ impl Cli {
     }
 
     fn execute(&self) -> Result<ExitCode, String> {
+        if let Action::Init { dir } = &self.action {
+            let dir = dir.as_deref().unwrap_or(&self.project);
+            init(dir).map_err(|e| format!("initialize {}: {e}", dir.display()))?;
+            println!("Created {}", dir.join("Project.toml").display());
+            return Ok(ExitCode::SUCCESS);
+        }
+
         if let Action::Julia(Julia::Install {
             version,
             cache_dir,
@@ -284,7 +307,8 @@ impl Cli {
             .map_err(|error| format!("{error:#}"))?;
 
         let phase = match &self.action {
-            Action::Julia(_)
+            Action::Init { .. }
+            | Action::Julia(_)
             | Action::Provision
             | Action::Resolve(_)
             | Action::Lock(_)
@@ -318,6 +342,21 @@ impl Cli {
         let code = status.code().and_then(|code| u8::try_from(code).ok());
         Ok(ExitCode::from(code.unwrap_or(1)))
     }
+}
+
+fn init(dir: &Path) -> anyhow::Result<()> {
+    use std::io::Write;
+
+    fs::create_dir_all(dir)?;
+    anyhow::ensure!(
+        dir.read_dir()?.next().transpose()?.is_none(),
+        "directory is not empty"
+    );
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(b"[deps]\n")?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(dir.join("Project.toml"))?;
+    Ok(())
 }
 
 fn depot_path(writable: &Path, shared: &[PathBuf]) -> Result<OsString, String> {

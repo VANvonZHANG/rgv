@@ -28,6 +28,19 @@ On Linux x86-64 with glibc, standalone projects can also use [official Julia rel
 
 Install the CLI from GitHub with `cargo install --git https://github.com/VANvonZHANG/rgv --locked`. If you used the prototype, change `jv` to `rgv` in your commands.
 
+### Create a Julia project
+
+```sh
+rgv init MyProject
+cd MyProject
+printf '%s\n' 'println(Base.active_project())' > hello.jl
+rgv run hello.jl
+```
+
+`init` creates a `Project.toml` with an empty `[deps]` table. It needs no Julia installation or network connection. The directory must be new or empty. Repeating the command reports the nonempty directory and preserves its files.
+
+Use `rgv init` in the current directory or `rgv --project MyProject init` to select the directory by flag. With Julia available, the example prints the path to the new project file.
+
 ### Pin Julia for a standalone project
 
 To use an exact Julia release even when another version comes first on `PATH`, add a pin to `Project.toml`.
