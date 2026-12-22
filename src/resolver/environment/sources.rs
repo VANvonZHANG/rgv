@@ -181,11 +181,12 @@ impl super::ProjectSet<'_> {
             .uuid
             .context("source project has no package UUID")?;
         ensure!(
-            !name.is_empty()
-                && !name.contains(['/', '\\'])
-                && !name.chars().any(char::is_control)
-                && name != "."
-                && name != "..",
+            name.chars()
+                .next()
+                .is_some_and(|c| c == '_' || c.is_alphabetic() || !c.is_ascii())
+                && name.chars().all(|c| !c.is_whitespace()
+                    && !c.is_control()
+                    && (!c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '_' | '!'))),
             "invalid source package name"
         );
         let entry = metadata

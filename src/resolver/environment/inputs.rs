@@ -3,13 +3,30 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::resolver) enum SourceChange {
+    Add(PathBuf),
+    Remove(String),
+}
+
 pub(in crate::resolver) fn project_dirs(
     dir: &Path,
-    additional: Option<&Path>,
+    change: Option<&SourceChange>,
 ) -> io::Result<BTreeSet<PathBuf>> {
     let mut pending = workspace::collect(workspace_root(dir)?)?;
-    if let Some(path) = additional {
-        pending.insert(path.to_owned(), project_metadata(path)?);
+    match change {
+        Some(SourceChange::Add(path)) => {
+            pending.insert(path.clone(), project_metadata(path)?);
+        }
+        Some(SourceChange::Remove(name)) => {
+            let project = pending
+                .get_mut(dir)
+                .ok_or_else(|| io::Error::other("project left workspace"))?;
+            if !project.extras.contains_key(name) {
+                project.sources.remove(name);
+            }
+        }
+        None => {}
     }
     let mut dirs = BTreeSet::new();
     while let Some((dir, project)) = pending.pop_first() {

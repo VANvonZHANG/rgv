@@ -15,10 +15,12 @@ pub(in crate::resolver) fn edit(
     install: impl FnOnce(&locked::LockedEnvironment) -> Result<()>,
 ) -> Result<()> {
     publish::recover_pair(dir, version)?;
-    let inputs = match &edit {
-        Edit::Path(path) => Inputs::with_local(dir, version, Some(path))?,
-        _ => Inputs::read(dir, version)?,
+    let change = match &edit {
+        Edit::Path(path) => Some(environment::SourceChange::Add(path.clone())),
+        Edit::Remove(name) => Some(environment::SourceChange::Remove(name.to_string())),
+        _ => None,
     };
+    let inputs = Inputs::with_change(dir, version, change.as_ref())?;
     let mut projects = environment::ProjectSet::read(dir)?;
     let path = environment::project_file(dir).context("missing project")?;
     let before = std::str::from_utf8(inputs.project_bytes(&path)?)?.to_owned();
@@ -70,7 +72,7 @@ pub(in crate::resolver) fn edit(
     }
     projects.replace(dir, after.as_bytes())?;
     if let Some(bytes) = inputs.original_bytes() {
-        let current = locked::current_manifest(dir, version, &mut registry, bytes)?;
+        let current = locked::current_manifest(&projects, version, &mut registry, bytes)?;
         if current.is_some() && after == before {
             let lock = projects
                 .state(version, Some(bytes))?
@@ -132,10 +134,39 @@ fn add_source(
     Ok(())
 }
 
+fn remove_entry(doc: &mut DocumentMut, section: &str, name: &str) -> bool {
+    let Some(entries) = doc.get_mut(section).and_then(Item::as_table_like_mut) else {
+        return false;
+    };
+    let Some(index) = entries.iter().position(|(key, _)| key == name) else {
+        return false;
+    };
+    // toml_edit attaches standalone comments to the key that follows them.
+    let prefix = entries
+        .key(name)
+        .and_then(|key| key.leaf_decor().prefix())
+        .and_then(|s| s.as_str())
+        .and_then(|s| s.rsplit_once('\n'))
+        .map(|(lines, _)| format!("{lines}\n"));
+    entries.remove(name);
+    if let Some(lines) = prefix.filter(|s| s.contains('#')) {
+        if let Some((mut next, _)) = entries.iter_mut().nth(index) {
+            let decor = next.leaf_decor_mut();
+            let prior = decor.prefix().and_then(|s| s.as_str()).unwrap_or_default();
+            decor.set_prefix(format!("{lines}{prior}"));
+        } else {
+            let tail = doc.trailing().as_str().unwrap_or_default();
+            doc.set_trailing(format!("{lines}{tail}"));
+        }
+    }
+    true
+}
+
 fn remove(doc: &mut DocumentMut, name: &str) -> Result<()> {
-    table(doc, "deps")?
-        .remove(name)
-        .with_context(|| format!("{name} is not a direct dependency of this project"))?;
+    ensure!(
+        remove_entry(doc, "deps", name),
+        "{name} is not a direct dependency of this project"
+    );
     let declared = |section: &str| doc.get(section).and_then(|t| t.get(name)).is_some();
     let weak = declared("weakdeps");
     let extra = declared("extras");
@@ -150,15 +181,20 @@ fn remove(doc: &mut DocumentMut, name: &str) -> Result<()> {
             }
         }
     }
-    for (section, retained) in [("compat", weak || extra), ("sources", extra)] {
-        if !retained && let Some(entries) = doc.get_mut(section).and_then(Item::as_table_like_mut) {
-            entries.remove(name);
-        }
+    if !weak && !extra && name != "julia" {
+        remove_entry(doc, "compat", name);
+    }
+    if !extra {
+        remove_entry(doc, "sources", name);
     }
     Ok(())
 }
 
 fn add(doc: &mut DocumentMut, name: &str, id: Uuid, compat: Option<&str>) -> Result<()> {
+    ensure!(
+        name != "julia" && id.to_string() != crate::resolver::registry::JULIA,
+        "julia is reserved for runtime compatibility"
+    );
     ensure!(
         doc.get("uuid")
             .and_then(Item::as_str)

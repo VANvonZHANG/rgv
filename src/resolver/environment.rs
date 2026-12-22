@@ -11,7 +11,7 @@ use uuid::Uuid;
 mod inputs;
 pub(super) mod locked;
 mod sources;
-pub(super) use inputs::project_dirs;
+pub(super) use inputs::{SourceChange, project_dirs};
 pub(crate) use sources::Repo;
 pub(super) use sources::{Declaration, relative};
 

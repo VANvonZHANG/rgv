@@ -47,6 +47,11 @@ def check(root, julia, _mirror, registry, url, requests):
     edit(app, "add", "--path", bad, fail=True)
     (bad / "Project.toml").write_bytes((package / "Project.toml").read_bytes())
     assert "entry file" in edit(app, "add", "--path", bad, fail=True)
+    (bad / "src").mkdir()
+    for name in ("julia", "Bad Name"):
+        (bad / "Project.toml").write_text(f'name = "{name}"\nuuid = "{UUID}"\n')
+        (bad / f"src/{name}.jl").write_text("")
+        edit(app, "add", "--path", bad, fail=True)
     edit(app, "add", "--path", "../OceanTools", cwd=app)
     project = read(app)
     assert project["deps"] == {"OceanTools": UUID}
@@ -61,8 +66,29 @@ def check(root, julia, _mirror, registry, url, requests):
     julia_run(julia, app, depot, SMOKE + f"""
         @assert realpath(pathof(OceanTools)) == realpath(raw"{package}/src/OceanTools.jl")
     """)
+    config = app / "Project.toml"
+    with config.open("a") as stream:
+        stream.write('[compat]\n# Runtime requirements\nOceanTools = "0.2"\njulia = "1"\n')
+    hidden_path = package.rename(moved / "hidden-path")
     edit(app, "remove", "OceanTools", "--offline")
+    assert '# Runtime requirements\njulia = "1"' in config.read_text()
+    hidden_path.rename(package)
     assert inputs(package) == sources and not read(app).get("sources")
+
+    shared = root / "shared"
+    child = shared / "child"
+    child.mkdir(parents=True)
+    (shared / "Project.toml").write_text('[workspace]\nprojects = ["child"]\n')
+    (child / "Project.toml").write_text("[deps]\n")
+    for active in (shared, child):
+        edit(active, "add", "--path", package, "--offline")
+    before = inputs(shared)
+    hidden_path = package.rename(moved / "out-of-reach")
+    edit(child, "remove", "OceanTools", "--offline", fail=True)
+    assert inputs(shared) == before
+    hidden_path.rename(package)
+    edit(child, "remove", "OceanTools", "--offline")
+    assert "OceanTools" in read(shared, "Manifest.toml")["deps"]
 
     repo = moved / "models"
     shutil.copytree(package, repo / SUBDIR)
