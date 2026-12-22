@@ -12,6 +12,16 @@ The workflow serves a small registry and package archives locally. It checks the
 
 The preview checks cover UUIDs, weak dependencies, retained versions and conflicts. They compare project files before and after each call and check that the depot stays empty. The workflow also verifies migration tips and rejects retired flags before any network request, installation or lock change.
 
+## Create and refresh native Manifests
+
+Run the two restore commands against a local package server with Julia 1.12.7 and 1.13.2.
+
+```bash
+RGV="$PWD/target/release/rgv" python3 tests/plain_restore.py /path/to/1.12.7/bin/julia /path/to/1.13.2/bin/julia
+```
+
+The test checks Manifest 2.0 and 2.1, explicit and versioned paths, unchanged locks on a repeat, pins, conflicts and offline retry after an installation failure. A launch trap rejects Julia during restore. In separate copies, the matching Julia and Pkg verify the project hash, restore into a clean depot and load a real dependency.
+
 ## Select an installed Julia
 
 Pass the executables for Julia 1.12.7 and 1.13.2 in that order.

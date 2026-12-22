@@ -104,7 +104,7 @@ def check_dispatch(root, env):
     before = inputs(project)
     for command in ("lock", "update"):
         result = subprocess.run([*cli, command, "--offline"], env=env, text=True, capture_output=True)
-        assert result.returncode == 1 and "requires Julia 1.13" in result.stderr, result.stderr
+        assert result.returncode == 1 and "offline resolution requires" in result.stderr, result.stderr
         assert inputs(project) == before and not log.exists()
         assert not (root / "depot").exists() and not Path(env["RGV_CACHE_DIR"]).exists()
     warm = subprocess.run([*cli, "precompile"], env=env, text=True, capture_output=True)
