@@ -136,6 +136,7 @@ pub(super) struct Packages<'a> {
     pub git_refs: BTreeMap<PathBuf, String>,
     pub fixed: HashMap<String, FixedPackage>,
     base: &'a Path,
+    projects: &'a locked::workspace::Projects,
     entries: &'a Entries,
     git: Option<&'a (PathBuf, bool)>,
     update: Option<&'a Upgrade>,
@@ -147,8 +148,10 @@ impl<'a> Packages<'a> {
         entries: &'a Entries,
         git: Option<&'a (PathBuf, bool)>,
         update: Option<&'a Upgrade>,
+        projects: &'a locked::workspace::Projects,
     ) -> Self {
         Self {
+            projects,
             git_refs: BTreeMap::new(),
             fixed: HashMap::new(),
             base,
@@ -288,7 +291,15 @@ impl<'a> Packages<'a> {
             }
             return Ok(());
         }
-        let p = project_metadata(&root)?;
+        let external;
+        let projects = self.projects;
+        let p = match projects.get(&root) {
+            Some(project) => project,
+            None => {
+                external = project_metadata(&root)?;
+                &external
+            }
+        };
         if p.name.as_deref() != Some(name) || p.uuid != Some(uuid) {
             return Err(io::Error::other(format!(
                 "{}: package name or UUID mismatch, expected {name} ({id})",

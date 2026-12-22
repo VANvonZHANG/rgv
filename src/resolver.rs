@@ -60,7 +60,7 @@ pub fn retired_flags(command: clap::Command) -> clap::Command {
     let guidance = [
         (
             "add",
-            "Edit [deps] and [compat] in Project.toml, then run `rgv resolve` to preview and `rgv lock` to write the Manifest.",
+            "Use `rgv add NAME` to edit Project.toml and install, or edit a copy and run `rgv resolve` to preview.",
         ),
         (
             "update",
@@ -333,6 +333,15 @@ impl SolveTask {
     }
 }
 
+pub enum Edit<'a> {
+    Add(&'a [String]),
+}
+
+pub enum Request<'a> {
+    Restore(&'a crate::Restore),
+    Edit(&'a Options, Edit<'a>),
+}
+
 fn cache_root() -> Option<PathBuf> {
     ["RGV_CACHE_DIR", "JV_CACHE_DIR"]
         .into_iter()
@@ -370,16 +379,20 @@ fn enabled(variable: &str) -> bool {
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-pub fn restore(cli: &crate::Cli, directory: &Path, restore: &crate::Restore) -> anyhow::Result<()> {
-    let options = &restore.options;
+pub fn restore(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyhow::Result<()> {
+    let (options, restore) = match &request {
+        Request::Restore(restore) => (&restore.options, Some(*restore)),
+        Request::Edit(options, _) => (*options, None),
+    };
+    let locked = restore.is_some_and(|r| r.locked);
     let mut runtime = runtime::Runtime::for_cli(cli, directory, None)?;
-    if !restore.locked {
+    if !locked {
         runtime.check_project(cli, directory)?;
     }
     let version = &runtime.version;
-    let state = environment::locked::read_state(directory, version, None)?;
-    let current =
-        if restore.locked || matches!(state, environment::locked::RestoreState::Current(_)) {
+    let current = if restore.is_some() {
+        let state = environment::locked::read_state(directory, version, None)?;
+        if locked || matches!(state, environment::locked::RestoreState::Current(_)) {
             Some(
                 state
                     .require_current()?
@@ -387,7 +400,10 @@ pub fn restore(cli: &crate::Cli, directory: &Path, restore: &crate::Restore) -> 
             )
         } else {
             None
-        };
+        }
+    } else {
+        None
+    };
     if let Some(path) = cli.depot_path().map_err(anyhow::Error::msg)? {
         runtime.depots = runtime.depots_for(&path)?;
     }
@@ -399,14 +415,15 @@ pub fn restore(cli: &crate::Cli, directory: &Path, restore: &crate::Restore) -> 
     let (server, offline) = package_server(options.offline)?;
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
+    let allow_build_scripts = restore.is_some_and(|r| r.allow_build_scripts);
     let target = install::Target {
         arch: env::consts::ARCH,
         os: env::consts::OS,
         libc: "glibc",
         julia_version: &runtime.version.to_string(),
         tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
-        allow_build_scripts: restore.allow_build_scripts,
-        selector: if restore.allow_artifact_hooks {
+        allow_build_scripts,
+        selector: if restore.is_some_and(|r| r.allow_artifact_hooks) {
             Some(&select)
         } else {
             None
@@ -420,9 +437,9 @@ pub fn restore(cli: &crate::Cli, directory: &Path, restore: &crate::Restore) -> 
             &server,
             offline,
             target,
-            &restore.prefetch_artifact,
+            restore.map_or(&[], |r| r.prefetch_artifact.as_slice()),
         )?;
-        if restore.allow_build_scripts {
+        if allow_build_scripts {
             install::builds::run(&runtime, lock, &installed, offline)?;
         }
         Ok(())
@@ -430,13 +447,14 @@ pub fn restore(cli: &crate::Cli, directory: &Path, restore: &crate::Restore) -> 
     if let Some(lock) = current {
         return install(&lock);
     }
-    manifest::restore(
-        directory,
-        version,
-        || options.open_registry(&runtime, &cache, &server, offline),
-        install::package_sources(&cache, &server, offline),
-        install,
-    )
+    let registry = || options.open_registry(&runtime, &cache, &server, offline);
+    let source = install::package_sources(&cache, &server, offline);
+    match request {
+        Request::Restore(_) => manifest::restore(directory, version, registry, source, install),
+        Request::Edit(_, edit) => {
+            manifest::edit(directory, version, registry, edit, source, install)
+        }
+    }
 }
 
 #[cfg(not(all(
@@ -444,7 +462,7 @@ pub fn restore(cli: &crate::Cli, directory: &Path, restore: &crate::Restore) -> 
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 )))]
-pub fn restore(_: &crate::Cli, _: &Path, _: &crate::Restore) -> anyhow::Result<()> {
+pub fn restore(_: &crate::Cli, _: &Path, _: Request<'_>) -> anyhow::Result<()> {
     anyhow::bail!("native restore requires Linux x86-64 or ARM64 with glibc")
 }
 

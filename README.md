@@ -41,6 +41,21 @@ rgv run hello.jl
 
 Use `rgv init` in the current directory or `rgv --project MyProject init` to select the directory by flag. With Julia available, the example prints the path to the new project file.
 
+### Add dependencies by name
+
+With Julia selected, run these commands in the project directory.
+
+```sh
+rgv add CSV DataFrames
+rgv add CSV@0.10
+printf '%s\n' 'using CSV, DataFrames' > check.jl
+rgv run check.jl
+```
+
+`rgv add` looks up each name in the selected registry and Julia standard libraries. A missing or ambiguous name fails the entire batch. A suffix such as `@0.10` sets a Julia `[compat]` bound. A bare name keeps existing bounds. If one bound contains the other, RGV keeps the narrower one. Otherwise it reports a conflict. It preserves valid pins and unrelated settings.
+
+The command accepts the same registry, cache and offline options as `sync`. It solves and installs before it publishes changes to the project and selected Manifest. Failed solves and installs leave both files intact. A concurrent change can cause a conflict. Retry the edit to use the latest files. After an interruption, retry the command in the same workspace so RGV can recover the file pair. Keep any `.rgv-edit-*` recovery files until the retry completes.
+
 ### Pin Julia for a standalone project
 
 To use an exact Julia release even when another version comes first on `PATH`, add a pin to `Project.toml`.
@@ -109,7 +124,7 @@ Offline, specify either `--registry DIR` or both snapshot flags. Use `JULIA_PKG_
 | Retired option | How to proceed |
 | --- | --- |
 | `resolve --update NAME` | Use `resolve` to inspect the current project. Run `update NAME` only when you intend to **write** the Manifest. |
-| `resolve --add NAME` | Edit the dependencies and compatibility entries in Project.toml, then run `resolve`. Use a scratch copy for a trial. |
+| `resolve --add NAME` | Run `rgv add NAME` to edit and install. For a preview, edit a scratch copy and run `resolve`. |
 | `resolve --fetch` | Review the Manifest and install it with `sync --locked` or `instantiate --locked`. |
 | `--github-general` | Pin a registry UUID and tree as above. A Git commit hash and a registry tree hash identify different objects. |
 | Archive or descriptor passed to `--registry` | Use an unpacked registry directory or a verified server snapshot. |

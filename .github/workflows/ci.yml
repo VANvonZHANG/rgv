@@ -45,6 +45,8 @@ jobs:
         run: RGV="$PWD/target/release/rgv" python3 tests/runtime.py "$JULIA_112" "$(command -v julia)"
       - name: Create and refresh Manifests with both Julia releases
         run: RGV="$PWD/target/release/rgv" python3 tests/plain_restore.py "$JULIA_112" "$(command -v julia)"
+      - name: Add registered dependencies with both Julia releases
+        run: RGV="$PWD/target/release/rgv" python3 tests/add.py "$JULIA_112" "$(command -v julia)"
       - name: Solve local packages and move a checkout
         run: RGV="$PWD/target/release/rgv" python3 tests/local_sources.py "$JULIA_112" "$(command -v julia)"
       - name: Resolve Git revisions and reuse verified package trees

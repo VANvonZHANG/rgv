@@ -120,3 +120,24 @@ impl VersionSpec {
         }
     }
 }
+
+pub(in crate::resolver) fn narrow_compat(
+    name: &str,
+    old: &str,
+    requested: &str,
+) -> io::Result<bool> {
+    let mut shared = VersionSpec::parse(old)?;
+    let prior = shared.canonical();
+    let requested = VersionSpec::parse(requested)?;
+    shared.intersect(&requested);
+    let overlap = shared.canonical();
+    if overlap == prior {
+        Ok(false)
+    } else if overlap == requested.canonical() && !shared.0.is_empty() {
+        Ok(true)
+    } else {
+        Err(io::Error::other(format!(
+            "{name}: requested range conflicts with existing [compat] {old:?}"
+        )))
+    }
+}

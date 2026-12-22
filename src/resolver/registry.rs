@@ -274,6 +274,30 @@ impl Registry {
         }
     }
 
+    pub(super) fn uuid_for_name(&self, name: &str) -> anyhow::Result<uuid::Uuid> {
+        let ids = self
+            .index
+            .packages
+            .iter()
+            .filter(|(_, p)| p.name == name)
+            .map(|(id, _)| id)
+            .chain(
+                self.builtins
+                    .iter()
+                    .filter(|(_, p)| p.name == name)
+                    .map(|(id, _)| id),
+            )
+            .collect::<std::collections::BTreeSet<_>>();
+        match ids.len() {
+            0 => anyhow::bail!(
+                "no package named {name} in {} or the selected Julia standard libraries",
+                self.name()
+            ),
+            1 => Ok(ids.first().unwrap().parse()?),
+            _ => anyhow::bail!("ambiguous package name {name}: {ids:?}"),
+        }
+    }
+
     pub fn builtins(&self) -> &HashMap<String, Builtin> {
         &self.builtins
     }
