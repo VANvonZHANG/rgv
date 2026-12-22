@@ -92,6 +92,20 @@ jobs:
           tar -xzf "$tools/juliaup.tar.gz" -C "$tools"
           "$tools/juliaup" add 1.12.7
           python3 tests/codec_providers.py "$tools/julia" "$(command -v julia)"
+      - name: Compare mixed workspaces with Julia Pkg
+        env:
+          RGV: ${{ github.workspace }}/target/release/rgv
+          RGV_CACHE_DIR: ${{ runner.temp }}/rgv
+          JULIAUP_DEPOT_PATH: ${{ runner.temp }}/juliaup-depot
+        run: |
+          workspace=$(mktemp -d)
+          cp examples/pixi-zstd/{pixi.toml,pixi.lock} "$workspace"
+          pixi install --manifest-path "$workspace/pixi.toml" --locked -e zstd
+          python3 tests/mixed_sources.py --pixi "$workspace"
+          launcher="$RUNNER_TEMP/juliaup-bin/julia"
+          python3 tests/mixed_sources.py --juliaup "$launcher" 1.12.7
+          python3 tests/mixed_sources.py --official "$JULIA_112"
+          python3 tests/mixed_sources.py --official "$(command -v julia)"
       - name: Exercise dependency previews
         env:
           RUSTUP_TOOLCHAIN: '1.92.0'
