@@ -22,6 +22,74 @@ RGV="$PWD/target/release/rgv" python3 tests/plain_restore.py /path/to/1.12.7/bin
 
 The test checks Manifest 2.0 and 2.1, explicit and versioned paths, unchanged locks on a repeat, pins, conflicts and offline retry after an installation failure. A launch trap rejects Julia during restore. In separate copies, the matching Julia and Pkg verify the project hash, restore into a clean depot and load a real dependency.
 
+## Solve mixed sources with Pixi, Juliaup and RGV
+
+Use Linux x86-64 with glibc, Git, Python 3.11 or newer and `strace` with
+permission to trace child processes. The focused checks accept one or more
+Julia executables. Each runs against its own temporary package server.
+
+```bash
+export RGV="$PWD/target/release/rgv"
+for test in local_sources git_sources workspace_sources source_refresh; do
+    python3 "tests/$test.py" "$JULIA_112" "$JULIA_113"
+done
+```
+
+[The mixed test](mixed_sources.py) creates a workspace where an app imports
+Coupler. Coupler combines a sibling checkout of Wave with OceanTools from a
+Git subdirectory. Both use the same registered CoreLib. The test compares
+the complete parsed Manifests with a separate Pkg copy before and after
+adding Writer to the app. It runs both ordinary commands, checks strict
+refusals, blocks network access during a failed refresh and retries online.
+After moving the workspace and hiding the repository, it restores into
+a fresh depot offline. Julia checks the active project and package paths.
+Editing Wave in place changes the result from 50 to 51 without a lock write.
+
+For Pixi 0.86.0, start from a temporary copy of the example. The first run
+uses its existing lock. The second prepares a separate environment for Julia
+1.13.2. The test checks the prefix contents, modes and symlinks and compares
+both Pixi files before and after the commands.
+
+```bash
+work=$(mktemp -d)
+mkdir "$work/12" "$work/13"
+cp examples/pixi-zstd/pixi.toml examples/pixi-zstd/pixi.lock "$work/12/"
+sed 's/==1.12.7/==1.13.2/' examples/pixi-zstd/pixi.toml > "$work/13/pixi.toml"
+pixi install --manifest-path "$work/12/pixi.toml" --locked -e zstd
+pixi install --manifest-path "$work/13/pixi.toml" -e zstd
+for workspace in "$work/12" "$work/13"; do
+    python3 tests/mixed_sources.py --pixi "$workspace"
+done
+```
+
+For Juliaup 1.24.0, set `launcher` to the Juliaup launcher and choose two
+installed channels. Use the channel name that supplies each release on your
+machine. The test checks that the Juliaup configuration stays unchanged.
+
+```bash
+for channel in 1.12.7 1.13.2; do
+    python3 tests/mixed_sources.py --juliaup "$launcher" "$channel"
+done
+```
+
+For standalone RGV, prepare both releases in the same private runtime cache.
+The test gives RGV a PATH containing only Git tools. Each project pins its
+Julia release and uses a separate package cache.
+
+```bash
+export RGV_CACHE_DIR="$work/runtime"
+for version in 1.12.7 1.13.2; do
+    julia=$("$RGV" julia install "$version" --cache-dir "$RGV_CACHE_DIR")
+    python3 tests/mixed_sources.py --official "$julia"
+done
+```
+
+CI reuses Julia 1.12.7 with all three providers and Julia 1.13.2 with RGV.
+The full local matrix also exercises Pixi and Juliaup on 1.13.2. The trace
+allows Git during the initial fetch. Disconnected restores must launch no
+child process and make no internet socket attempts. A separate control must
+reach the injected network failure.
+
 ## Select an installed Julia
 
 Pass the executables for Julia 1.12.7 and 1.13.2 in that order.
