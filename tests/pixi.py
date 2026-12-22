@@ -9,8 +9,9 @@ import stat
 import subprocess
 from tempfile import TemporaryDirectory
 
+from codec_zstd import EXAMPLE, check_roundtrip
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/pixi-zstd"
+
 INPUTS = ["pixi.toml", "pixi.lock", "app/Project.toml", "app/Manifest.toml", "app/roundtrip.jl"]
 
 
@@ -99,16 +100,8 @@ def replay(workspace, name, prefix, case, *, offline=False):
             assert not cache.exists()
             run(cache, task)
             assert any(cache.iterdir())
-        codec, = depot.glob("packages/CodecZstd/*/src/CodecZstd.jl")
-        library, = depot.glob("artifacts/*/lib/libzstd.so.1.5.7")
         lines = run(cache, "roundtrip", *args, status=status)
-        assert f"Julia 1.12.7 at {prefix / 'bin'}" in lines
-        assert f"Project {workspace / 'app/Project.toml'}" in lines
-        assert f"Task directory {workspace}" in lines
-        assert f"CodecZstd 0.8.7 at {codec}" in lines
-        assert f"Zstd 10507 at {library}" in lines
-        assert "Round trip matched all 256 bytes" in lines
-        assert f"ARGS = {json.dumps(args)}" in lines
+        check_roundtrip(lines, prefix / "bin/julia", workspace / "app", depot, workspace, args)
         depot.rename(cache.parent / ("offline" if offline else "depot"))
 
 

@@ -61,6 +61,24 @@ precompilation. Look for Julia 1.12.7 inside the selected Pixi environment
 and the same 256-byte result as the online run. This procedure requires
 the installed Pixi environment on disk.
 
+## Take the Julia project outside Pixi
+
+Copy the [app directory](app) as a unit. Its Manifest pins Julia 1.12.7,
+CodecZstd 0.8.7 and Zstd_jll 1.5.7+2. The script checks the active project,
+the package sources and the loaded library. In a named Pixi environment it
+also checks that Julia runs from the selected prefix.
+
+From the repository root on Linux x86-64 with glibc, pass an installed
+Julia executable to the same check. Use Python 3.11 or later and `strace`.
+
+```sh
+RGV="$PWD/target/release/rgv" python3 tests/codec_zstd.py /path/to/1.12.7/bin/julia
+```
+
+The check fills a temporary cache online. It then blocks network sockets,
+restores into a new depot with each locked command, precompiles and runs
+the script without Pixi or Conda.
+
 ## Check stale locks
 
 From the repository root, run `python3 tests/pixi_locks.py` with the same
