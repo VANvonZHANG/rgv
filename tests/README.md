@@ -22,7 +22,7 @@ RGV="$PWD/target/release/rgv" python3 tests/plain_restore.py /path/to/1.12.7/bin
 
 The test checks Manifest 2.0 and 2.1, explicit and versioned paths, unchanged locks on a repeat, pins, conflicts and offline retry after an installation failure. A launch trap rejects Julia during restore. In separate copies, the matching Julia and Pkg verify the project hash, restore into a clean depot and load a real dependency.
 
-## Solve mixed sources with Pixi, Juliaup and RGV
+## Create and edit workspaces with Pixi, Juliaup and RGV
 
 Use Linux x86-64 with glibc, Git, Python 3.11 or newer and `strace` with
 permission to trace child processes. The focused checks accept one or more
@@ -30,7 +30,7 @@ Julia executables. Each runs against its own temporary package server.
 
 ```bash
 export RGV="$PWD/target/release/rgv"
-for test in local_sources git_sources workspace_sources source_refresh; do
+for test in local_sources git_sources workspace_sources source_refresh add remove edit_sources; do
     python3 "tests/$test.py" "$JULIA_112" "$JULIA_113"
 done
 ```
@@ -45,20 +45,40 @@ After moving the workspace and hiding the repository, it restores into
 a fresh depot offline. Julia checks the active project and package paths.
 Editing Wave in place changes the result from 50 to 51 without a lock write.
 
+[The project command test](project_commands.py) starts with `rgv init MyProject`.
+It adds registered packages by name, constrains Reader, upgrades Writer and
+removes CoreLib. A fresh Julia process must still load CoreLib through Reader
+while direct import is unavailable. The test adds Wave by path and OceanTools
+from Git, then moves Writer to a workspace member. Independent Pkg projects
+provide the expected registry and workspace Manifests. Failed edits must leave
+both files unchanged. After removing all three sources, another copy must
+still restore offline from the shared cache.
+
+Run `cargo test --locked` for concurrent initialization, interrupted project
+and Manifest writes, competing writers and recovery on retry.
+
 For Pixi 0.86.0, start from a temporary copy of the example. The first run
 uses its existing lock. The second prepares a separate environment for Julia
-1.13.2. The test checks the prefix contents, modes and symlinks and compares
-both Pixi files before and after the commands.
+1.13.2. Install without hard links so that making these temporary prefixes
+read-only cannot change shared cache permissions. Both tests check prefix
+contents, modes and symlinks and compare both Pixi files after the commands.
 
 ```bash
 work=$(mktemp -d)
 mkdir "$work/12" "$work/13"
 cp examples/pixi-zstd/pixi.toml examples/pixi-zstd/pixi.lock "$work/12/"
 sed 's/==1.12.7/==1.13.2/' examples/pixi-zstd/pixi.toml > "$work/13/pixi.toml"
-pixi install --manifest-path "$work/12/pixi.toml" --locked -e zstd
-pixi install --manifest-path "$work/13/pixi.toml" -e zstd
+pixi install --manifest-path "$work/12/pixi.toml" --no-hard-links --locked -e zstd
+pixi install --manifest-path "$work/13/pixi.toml" --no-hard-links -e zstd
 for workspace in "$work/12" "$work/13"; do
-    python3 tests/mixed_sources.py --pixi "$workspace"
+    (
+        set -e
+        prefix="$workspace/.pixi/envs/zstd"
+        trap 'chmod -R u+w "$prefix"' EXIT
+        chmod -R a-w "$prefix"
+        python3 tests/mixed_sources.py --pixi "$workspace"
+        python3 tests/project_commands.py --pixi "$workspace"
+    )
 done
 ```
 
@@ -69,6 +89,7 @@ machine. The test checks that the Juliaup configuration stays unchanged.
 ```bash
 for channel in 1.12.7 1.13.2; do
     python3 tests/mixed_sources.py --juliaup "$launcher" "$channel"
+    python3 tests/project_commands.py --juliaup "$launcher" "$channel"
 done
 ```
 
@@ -81,6 +102,7 @@ export RGV_CACHE_DIR="$work/runtime"
 for version in 1.12.7 1.13.2; do
     julia=$("$RGV" julia install "$version" --cache-dir "$RGV_CACHE_DIR")
     python3 tests/mixed_sources.py --official "$julia"
+    python3 tests/project_commands.py --official "$julia"
 done
 ```
 

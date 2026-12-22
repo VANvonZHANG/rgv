@@ -98,7 +98,7 @@ jobs:
           tar -xzf "$tools/juliaup.tar.gz" -C "$tools"
           "$tools/juliaup" add 1.12.7
           python3 tests/codec_providers.py "$tools/julia" "$(command -v julia)"
-      - name: Compare mixed workspaces with Julia Pkg
+      - name: Compare workspace restores and project edits with Julia Pkg
         env:
           RGV: ${{ github.workspace }}/target/release/rgv
           RGV_CACHE_DIR: ${{ runner.temp }}/rgv
@@ -106,12 +106,17 @@ jobs:
         run: |
           workspace=$(mktemp -d)
           cp examples/pixi-zstd/{pixi.toml,pixi.lock} "$workspace"
-          pixi install --manifest-path "$workspace/pixi.toml" --locked -e zstd
-          python3 tests/mixed_sources.py --pixi "$workspace"
+          pixi install --manifest-path "$workspace/pixi.toml" --no-hard-links --locked -e zstd
+          prefix="$workspace/.pixi/envs/zstd"
+          trap 'chmod -R u+w "$prefix"' EXIT
+          chmod -R a-w "$prefix"
           launcher="$RUNNER_TEMP/juliaup-bin/julia"
-          python3 tests/mixed_sources.py --juliaup "$launcher" 1.12.7
-          python3 tests/mixed_sources.py --official "$JULIA_112"
-          python3 tests/mixed_sources.py --official "$(command -v julia)"
+          for suite in tests/mixed_sources.py tests/project_commands.py; do
+            python3 "$suite" --pixi "$workspace"
+            python3 "$suite" --juliaup "$launcher" 1.12.7
+            python3 "$suite" --official "$JULIA_112"
+            python3 "$suite" --official "$(command -v julia)"
+          done
       - name: Exercise dependency previews
         env:
           RUSTUP_TOOLCHAIN: '1.92.0'

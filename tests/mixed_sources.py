@@ -30,7 +30,7 @@ Pkg.instantiate(; workspace=true, update_registry=false, allow_autoprecomp=false
 """
 
 
-def checkout(root, version):
+def source_packages(root):
     repo = root / "models"
     (repo / SUBDIR / "src").mkdir(parents=True)
     (repo / SUBDIR / "Project.toml").write_text(PACKAGE)
@@ -42,6 +42,10 @@ def checkout(root, version):
         f'name = "Wave"\nuuid = "{WAVE}"\nversion = "1.0.0"\n[deps]\n' + deps(["Reader"])
     )
     (wave / "src/Wave.jl").write_text("module Wave\nusing Reader\nvalue() = 8\nend\n")
+
+
+def checkout(root, version):
+    source_packages(root)
     workspace = root / "Climate"
     coupler = workspace / "Coupler"
     (coupler / "src").mkdir(parents=True)
@@ -193,7 +197,13 @@ def check(work, cli, env, julia, registry, requests, expected, command):
     print(f"{version} {command} matched Pkg twice and loaded relocated sources", flush=True)
 
 
-def suite(root, args):
+def compare(root, cli, env, julia, registry, requests, version):
+    expected = reference(root, julia, version, env["JULIA_PKG_SERVER"], registry)
+    for command in COMMANDS:
+        check(root / command, cli, env, julia, registry, requests, expected, command)
+
+
+def suite(root, args, scenario):
     env = dict(os.environ)
     env.pop("JULIA", None)
     if args.pixi:
@@ -230,9 +240,7 @@ def suite(root, args):
     mirror, registry = fixtures(root)
     with mirror_server(mirror) as (url, requests):
         env.update(JULIA_PKG_SERVER=url, JULIA_PKG_OFFLINE="false")
-        expected = reference(root, julia, version, url, registry)
-        for command in COMMANDS:
-            check(root / command, cli, env, julia, registry, requests, expected, command)
+        scenario(root, cli, env, julia, registry, requests, version)
         if args.pixi:
             for path, data in pixi_inputs.items():
                 assert (workspace / path).read_bytes() == data
@@ -241,11 +249,15 @@ def suite(root, args):
             assert config.read_bytes() == original_config
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def provider_test(description, scenario):
+    parser = argparse.ArgumentParser(description=description)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pixi", type=Path, metavar="WORKSPACE")
     mode.add_argument("--juliaup", nargs=2, metavar=("LAUNCHER", "CHANNEL"))
     mode.add_argument("--official", type=Path, metavar="JULIA")
     with TemporaryDirectory() as tmp:
-        suite(Path(tmp).resolve(), parser.parse_args())
+        suite(Path(tmp).resolve(), parser.parse_args(), scenario)
+
+
+if __name__ == "__main__":
+    provider_test(__doc__, compare)
