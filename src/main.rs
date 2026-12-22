@@ -134,10 +134,10 @@ enum Action {
     /// Preview a dependency solution and conflicts without changing the project.
     Resolve(resolver::Options),
 
-    /// Create or conservatively refresh a Julia 1.13 Manifest without installing.
+    /// Create or conservatively refresh a Julia 1.12 or 1.13 Manifest without installing.
     Lock(resolver::Options),
 
-    /// Upgrade all unpinned packages or one direct dependency in a current Julia 1.13 Manifest without installing.
+    /// Upgrade all unpinned packages or one direct dependency in a current Julia 1.12 or 1.13 Manifest without installing.
     Update {
         /// Direct dependency to upgrade, preserving unrelated versions.
         name: Option<String>,

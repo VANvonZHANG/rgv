@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub(super) fn render(
     graph: &SolveGraph,
     julia: &str,
+    format: &str,
     hash: &str,
     registry: &RegistryHeader,
     entries: &BTreeMap<String, Metadata>,
@@ -19,7 +20,7 @@ pub(super) fn render(
         "# This file is machine-generated - editing it directly is not advised\n"
     )?;
     writeln!(out, "julia_version = {}", quoted(julia))?;
-    writeln!(out, "manifest_format = \"2.1\"")?;
+    writeln!(out, "manifest_format = {}", quoted(format))?;
     writeln!(out, "project_hash = {}", quoted(hash))?;
     if groups.is_empty() {
         writeln!(out, "\n[deps]")?;
@@ -64,7 +65,9 @@ pub(super) fn render(
                 if metadata.pinned {
                     writeln!(out, "pinned = true")?;
                 }
-                writeln!(out, "registries = {}", quoted(&registry.name))?;
+                if format == "2.1" {
+                    writeln!(out, "registries = {}", quoted(&registry.name))?;
+                }
             }
             writeln!(out, "uuid = {}", quoted(id))?;
             writeln!(out, "version = {}", quoted(&pkg.version))?;
@@ -110,6 +113,8 @@ pub(super) fn render(
             graph.registry_uuid == registry.uuid,
             "registry UUID changed during resolution"
         );
+    }
+    if registered && format == "2.1" {
         writeln!(out, "\n[registries.{}]", toml_key(&registry.name))?;
         if let Some(url) = &registry.repo {
             writeln!(out, "url = {}", quoted(url))?;
@@ -254,6 +259,7 @@ mod tests {
         Ok(String::from_utf8(render(
             &graph,
             "1.13.5",
+            "2.1",
             &"f".repeat(40),
             &registry,
             &graph

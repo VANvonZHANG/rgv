@@ -158,10 +158,7 @@ fn generate(
     intent: LockIntent<'_>,
     source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
 ) -> Result<Option<Candidate>> {
-    ensure!(
-        matches!(version.core, [1, 13, _]),
-        "Manifest 2.1 generation requires Julia 1.13"
-    );
+    let format = locked::manifest_format(version)?;
     let inputs = Inputs::read(dir, version)?;
     if !matches!(intent, LockIntent::Refresh) {
         ensure!(
@@ -210,7 +207,14 @@ fn generate(
             entry.pinned = true;
         }
     }
-    let bytes = render::render(&graph, &task.julia, &hash, &registry.header()?, &entries)?;
+    let bytes = render::render(
+        &graph,
+        &task.julia,
+        format,
+        &hash,
+        &registry.header()?,
+        &entries,
+    )?;
     let lock = locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
     inputs.recheck(dir, version)?;
     Ok(Some(Candidate {

@@ -554,6 +554,16 @@ impl LockedProject {
     }
 }
 
+pub(in crate::resolver) fn manifest_format(version: &Release) -> io::Result<&'static str> {
+    match version.core {
+        [1, 12, _] => Ok("2.0"),
+        [1, 13, _] => Ok("2.1"),
+        _ => Err(io::Error::other(format!(
+            "native Manifests require Julia 1.12 or 1.13, got {version}"
+        ))),
+    }
+}
+
 impl Manifest {
     fn check_structure(&self, series: &Release) -> io::Result<()> {
         self.check_format(series)?;
@@ -582,15 +592,7 @@ impl Manifest {
     }
 
     fn check_format(&self, version: &Release) -> io::Result<()> {
-        let format = match version.core {
-            [1, 12, _] => "2.0",
-            [1, 13, _] => "2.1",
-            _ => {
-                return Err(io::Error::other(format!(
-                    "locked installs require Julia 1.12 or 1.13, got {version}"
-                )));
-            }
-        };
+        let format = manifest_format(version)?;
         if self.manifest_format != format {
             return Err(io::Error::other(format!(
                 "Julia {version} locked installs require manifest_format {format}, got {}",

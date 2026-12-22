@@ -18,7 +18,7 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. Use Julia 1.13 to write Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64).
+Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. Julia 1.12 writes Manifest 2.0 and Julia 1.13 writes Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64).
 
 When Pixi sets `PIXI_ENVIRONMENT_NAME`, RGV uses `$CONDA_PREFIX/bin/julia` even if another Julia comes first on `PATH`. An explicit `--julia` or `--channel` must resolve to a Julia executable inside that prefix. If Julia is missing, install it with Pixi. A plain Conda environment keeps the standalone selection rules below.
 
@@ -104,7 +104,9 @@ Offline, specify either `--registry DIR` or both snapshot flags. Use `JULIA_PKG_
 
 ## Restore a project in one command
 
-With Julia 1.13 selected, run `rgv sync` or `rgv instantiate` in a supported project. If the Manifest is missing, RGV resolves the project, writes Manifest 2.1 and installs the packages. If dependencies or `[compat]` change, RGV preserves compatible versions and pins. It replaces a stale lock only after installation succeeds. Corrupt locks and unsupported sources return errors. The commands accept the same registry options as `lock`. For offline creation, provide a local registry or a pinned cached snapshot and prepare all required objects first.
+With Julia 1.12 or 1.13 selected, run `rgv sync` or `rgv instantiate` in a supported project. If the Manifest is missing, RGV resolves the project, writes the format for your Julia version and installs the packages.
+
+If dependencies or `[compat]` change, RGV preserves compatible versions and pins. It replaces a stale lock only after installation succeeds. Corrupt locks and unsupported sources return errors. The commands accept the same registry options as `lock`. For offline creation, provide a local registry or a pinned cached snapshot and prepare all required objects first.
 
 ## Restore a locked project
 
