@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, CWD, Mode, OFlags, linkat, open, openat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{Read, Seek, Write};
@@ -35,8 +36,7 @@ impl Snapshot {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Inputs {
-    project: PathBuf,
-    config: Snapshot,
+    projects: BTreeMap<PathBuf, Snapshot>,
     pub(super) destination: PathBuf,
     parent: (u64, u64),
     original: Option<Snapshot>,
@@ -44,19 +44,24 @@ pub(super) struct Inputs {
 
 impl Inputs {
     pub(super) fn read(dir: &Path, version: &Release) -> Result<Self> {
-        let project = environment::project_file(dir).context("missing Julia project")?;
-        let config = Snapshot::read(File::open(&project)?)?;
         let destination = environment::write_destination(dir, version)?;
         let parent = fs::metadata(destination.parent().context("no Manifest parent")?)?;
-        let project_dir = fs::metadata(dir)?;
-        if parent.dev() == project_dir.dev() && parent.ino() == project_dir.ino() {
-            ensure!(
-                !matches!(
-                    destination.file_name().and_then(OsStr::to_str),
-                    Some("Project.toml" | "JuliaProject.toml")
-                ),
-                "Manifest would overwrite or shadow the project"
-            );
+        let mut projects = BTreeMap::new();
+        for dir in environment::project_dirs(dir)? {
+            if matches!(
+                destination.file_name().and_then(OsStr::to_str),
+                Some("Project.toml" | "JuliaProject.toml")
+            ) {
+                let project_dir = fs::metadata(&dir)?;
+                ensure!(
+                    parent.dev() != project_dir.dev() || parent.ino() != project_dir.ino(),
+                    "Manifest would overwrite or shadow the project at {}",
+                    dir.display()
+                );
+            }
+            let project = environment::project_file(&dir).context("missing Julia project")?;
+            let snapshot = Snapshot::read(File::open(&project)?)?;
+            projects.insert(project, snapshot);
         }
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let original = match open(&destination, flags, Mode::empty()) {
@@ -65,7 +70,7 @@ impl Inputs {
                 ensure!(file.metadata()?.nlink() == 1, "refusing linked Manifest");
                 let old = Snapshot::read(file)?;
                 ensure!(
-                    old.identity != config.identity,
+                    projects.values().all(|p| p.identity != old.identity),
                     "Manifest would overwrite the project"
                 );
                 Some(old)
@@ -74,8 +79,7 @@ impl Inputs {
             Err(err) => return Err(err).with_context(|| destination.display().to_string()),
         };
         Ok(Self {
-            project,
-            config,
+            projects,
             destination,
             parent: (parent.dev(), parent.ino()),
             original,

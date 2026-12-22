@@ -5,9 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub(super) type Projects = BTreeMap<PathBuf, ProjectFile>;
+pub(in crate::resolver::environment) type Projects = BTreeMap<PathBuf, ProjectFile>;
 
-pub(super) fn collect(root: &Path) -> io::Result<Projects> {
+pub(in crate::resolver::environment) fn collect(root: &Path) -> io::Result<Projects> {
     enum Visit {
         Enter(PathBuf),
         Leave(PathBuf),
