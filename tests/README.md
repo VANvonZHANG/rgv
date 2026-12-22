@@ -160,3 +160,20 @@ cooperate by locking the destination directory, then recheck paths, file
 identities and contents before publication. An external editor can bypass
 that advisory lock. A failure to sync the directory after publication is
 reported separately because the replacement is already visible.
+
+## Replay CodecZstd with Juliaup
+
+On Linux x86-64 with glibc, use Python 3.11 or later, strace and an installed
+Juliaup 1.12.7 channel. Pass the Juliaup launcher next to the juliaup binary
+and the executable of a separate Julia 1.13.2 installation.
+
+```bash
+RGV="$PWD/target/release/rgv" python3 tests/codec_juliaup.py \
+    "$HOME/.juliaup/bin/julia" /path/to/1.13.2/bin/julia
+```
+
+The test asks Juliaup for the channel path and puts Julia 1.13.2 first on
+`PATH`. RGV fills a package cache online with `--julia` and `--channel 1.12.7`.
+Both locked commands then restore into fresh depots with sockets blocked.
+The test traces which Julia precompiles and runs the app. A missing channel
+must fail without a download, a fallback or a change to Juliaup's configuration.
