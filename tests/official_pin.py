@@ -70,8 +70,8 @@ def check_pin(root, cache, julia12, julia13, proxy, requests):
                  RGV_CACHE_DIR=root / "empty") == expected[:2]
 
     lock.write_text(original.replace("project_hash = \"", "project_hash = \"0"))
-    for action in (["sync"], run, install):
-        check(*action, error="stale", PATH="")
+    for action in (["sync"], ["instantiate"], run, install):
+        check(*action, error="invalid project_hash", PATH="")
     lock.write_text(original.replace("1.12.7", "1.12.6"))
     for action in [run, install, *restores]:
         check(*action, error="1.12.6")

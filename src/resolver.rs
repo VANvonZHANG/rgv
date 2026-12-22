@@ -325,22 +325,6 @@ pub fn restore(
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
     let (server, offline) = package_server(options.offline)?;
-    let project = match state {
-        environment::locked::RestoreState::Missing(_) if !restore.locked => {
-            let sources = install::package_sources(&cache, &server, offline);
-            manifest::write(
-                directory,
-                version,
-                || options.open_registry(&runtime, &cache, &server, offline),
-                LockIntent::Refresh,
-                sources,
-                |_| Ok(()),
-            )?;
-            environment::locked::read_for(directory, version)?
-        }
-        state => state.require_current()?,
-    };
-    let lock = project.validate(version, &runtime.stdlibs)?;
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let target = install::Target {
@@ -356,19 +340,35 @@ pub fn restore(
             None
         },
     };
-    let installed = install::restore(
-        &lock,
-        &runtime.depots,
-        &cache,
-        &server,
-        offline,
-        target,
-        &restore.prefetch_artifact,
-    )?;
-    if restore.allow_build_scripts {
-        install::builds::run(&runtime, &lock, &installed, offline)?;
+    let install = |lock: &environment::locked::LockedEnvironment| {
+        cli.create_depot()?;
+        let installed = install::restore(
+            lock,
+            &runtime.depots,
+            &cache,
+            &server,
+            offline,
+            target,
+            &restore.prefetch_artifact,
+        )?;
+        if restore.allow_build_scripts {
+            install::builds::run(&runtime, lock, &installed, offline)?;
+        }
+        Ok(())
+    };
+    if restore.locked || matches!(state, environment::locked::RestoreState::Current(_)) {
+        let lock = state
+            .require_current()?
+            .validate(version, &runtime.stdlibs)?;
+        return install(&lock);
     }
-    Ok(())
+    manifest::restore(
+        directory,
+        version,
+        || options.open_registry(&runtime, &cache, &server, offline),
+        install::package_sources(&cache, &server, offline),
+        install,
+    )
 }
 
 #[cfg(not(all(

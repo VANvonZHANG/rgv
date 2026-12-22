@@ -34,6 +34,7 @@ def missing(root, julia, url, requests, snapshot):
         depot = work / "depot"
         requests.clear()
         run(command, app, depot, env, "--locked", *snapshot, error="missing Manifest")
+        assert not depot.exists() and not (work / "cache").exists()
         run(command, app, depot, env, "--offline", *snapshot, error=snapshot[-1])
         assert not requests and inputs(app) == {Path("Project.toml"): project()}
         run(command, app, depot, env, *snapshot)
@@ -59,6 +60,74 @@ def missing(root, julia, url, requests, snapshot):
         assert not lock.exists() and not requests
 
 
+def refresh(root, julia, url, requests, registry):
+    for command in COMMANDS:
+        work = root / f"refresh-{command}"
+        env = restore_env(work, url, julia)
+        app = work / "app"
+        app.mkdir()
+        config = app / "Project.toml"
+        config.write_bytes(project(other="1", pinned="1"))
+        depot = work / "depot"
+        options = ["--registry", registry]
+        run(command, app, depot, env, *options)
+        ordinary = app / "Manifest.toml"
+        lock = app / "Manifest-v1.13.toml"
+        lock.write_text(ordinary.read_text().replace("[[deps.Pinned]]", "[[deps.Pinned]]\npinned = true"))
+        old = lock.read_text()
+        trees = work / "cache/trees"
+        verified = inputs(trees)
+
+        def reject(error, *args):
+            requests.clear()
+            before = inputs(app)
+            stamp = lock.stat().st_ctime_ns
+            run(command, app, depot, env, *args, *options, error=error)
+            assert inputs(app) == before and lock.stat().st_ctime_ns == stamp
+            assert verified.items() <= inputs(trees).items()
+            assert not requests, requests
+
+        config.write_bytes(project(pinned="2"))
+        reject("Pinned")
+        config.write_bytes(project(reader="2", writer=True))
+        reject("stale", "--locked")
+        for broken, error in [
+            ("[", "Manifest"),
+            (old.replace('project_hash = "', 'project_hash = "0'), "project_hash"),
+            (old.replace('julia_version = "1.13.2"', 'julia_version = "1.12.7"'), "julia_version"),
+            (old.replace('deps = ["CoreLib",', 'deps = ["Absent",'), "Absent"),
+            (old.replace('git-tree-sha1 = "', 'git-tree-sha1 = "0'), "tree"),
+        ]:
+            assert broken != old
+            lock.write_text(broken)
+            reject(error)
+        lock.write_text(old)
+        config.write_bytes(config.read_bytes() + b'\n[sources]\nReader = {path = "../dev"}\n')
+        reject("sources")
+        config.write_bytes(project(reader="2", writer=True))
+        reject("offline", "--offline")
+        blocked = work / "broken"
+        blocked.mkdir()
+        (blocked / "packages").touch()
+        before = inputs(app)
+        run(command, app, blocked, env, *options, error="install ")
+        assert inputs(app) == before
+        requests.clear()
+        run(command, app, depot, env, *options, "--offline")
+        assert not requests and verified.items() <= inputs(trees).items()
+        result = tomllib.loads(lock.read_text())
+        assert result["project_hash"] != tomllib.loads(old)["project_hash"]
+        deps = result["deps"]
+        assert deps["Pinned"][0]["pinned"]
+        assert deps["Pinned"][0]["version"] == "1.0.0+1"
+        assert deps["Other"][0]["version"] == "1.0.0"
+        assert deps["Reader"][0]["version"] == deps["CoreLib"][0]["version"] == "2.0.0"
+        assert "Writer" in deps
+        assert ordinary.read_text() == old.replace("pinned = true\n", "")
+        run(command, app, depot, env, "--locked", "--offline")
+        julia_run(julia, app, depot, "using Reader, Writer; @assert pkgversion(Reader.CoreLib) == v\"2.0.0\"")
+
+
 if __name__ == "__main__":
     julia = Path(sys.argv[1]).resolve()
     with TemporaryDirectory() as tmp:
@@ -67,3 +136,4 @@ if __name__ == "__main__":
         _, _, uuid, tree = (mirror / "registries").read_text().strip().split("/")
         with mirror_server(mirror) as (url, requests):
             missing(root, julia, url, requests, ["--registry-uuid", uuid, "--registry-tree", tree])
+            refresh(root, julia, url, requests, registry)

@@ -22,6 +22,8 @@ With `--keep-archive`, the installer publishes the verified archive and selected
 
 `sync` and `instantiate` use the runtime reader and validate the selected Manifest before they call the [Rust installer](../src/resolver/install.rs). A current lock skips registry lookup and dependency resolution. With `--locked`, a missing or stale Manifest stops both commands. The installer checks the ordered depots first, then the cache, then the package server. It verifies each source tree before it reads the package's Artifact declarations. Only verified trees enter the first writable depot. A native error ends the restore.
 
+For ordinary restore, a missing Manifest triggers the same solve as `lock`. RGV publishes the validated lock before installation so a retry can reuse it. If the project hash changes, the writer validates the old graph against the registry and prepares a replacement. RGV installs from the validated replacement before publishing it. The publisher rechecks the inputs to avoid overwriting concurrent edits. Other validation errors stop the restore.
+
 ## Resolve and write
 
 The [resolvo provider](../src/resolver/resolvo.rs) identifies packages by UUID. It orders versions, including numeric JLL builds, from the [registry](../src/resolver/registry.rs). It skips yanked releases and constrains a weak dependency only when the graph includes it. The project, Julia runtime and pinned versions limit the choices in every mode.

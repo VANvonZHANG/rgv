@@ -194,6 +194,15 @@ fn main() -> ExitCode {
 }
 
 impl Cli {
+    fn create_depot(&self) -> anyhow::Result<()> {
+        use anyhow::Context;
+        if let Some(path) = &self.depot {
+            fs::create_dir_all(path)
+                .with_context(|| format!("create writable depot {}", path.display()))?;
+        }
+        Ok(())
+    }
+
     fn execute(&self) -> Result<ExitCode, String> {
         if let Action::Julia(Julia::Install {
             version,
@@ -277,6 +286,7 @@ impl Cli {
             eprintln!("rgv: native restore {:.3} s", start.elapsed().as_secs_f64());
             return Ok(ExitCode::SUCCESS);
         }
+        self.create_depot().map_err(|e| format!("{e:#}"))?;
         let mut julia = resolver::julia_command(self, &project, depots.as_deref())
             .map_err(|error| format!("{error:#}"))?;
 
@@ -330,11 +340,11 @@ fn depot_path(writable: &Path, shared: &[PathBuf]) -> Result<OsString, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    fs::create_dir_all(writable)
-        .map_err(|error| format!("create writable depot {}: {error}", writable.display()))?;
-    let writable = writable
-        .canonicalize()
-        .map_err(|error| format!("open writable depot {}: {error}", writable.display()))?;
+    let writable = match writable.canonicalize() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::path::absolute(writable),
+        result => result,
+    }
+    .map_err(|error| format!("open writable depot {}: {error}", writable.display()))?;
     if shared.contains(&writable) {
         return Err(format!(
             "writable depot also listed for reuse: {}",

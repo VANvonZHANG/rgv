@@ -239,6 +239,10 @@ fn pinned_target(
 }
 
 pub(in crate::resolver) fn read_for_install(dir: &Path) -> io::Result<JuliaTarget> {
+    target_for(dir, true)
+}
+
+pub(in crate::resolver) fn target_for(dir: &Path, check_lock: bool) -> io::Result<JuliaTarget> {
     let hint = |e: io::Error| {
         io::Error::other(format!(
             "{e}. Specify a release with rgv julia install VERSION"
@@ -248,16 +252,15 @@ pub(in crate::resolver) fn read_for_install(dir: &Path) -> io::Result<JuliaTarge
     let root = super::workspace_root(&dir)?;
     let projects = workspace::collect(root).map_err(hint)?;
     if let Some(version) = workspace_pin(&projects)? {
-        return pinned_target(root, &projects, version, true);
+        return pinned_target(root, &projects, version, check_lock);
     }
     let (path, version) =
         install_manifest(root, projects[root].manifest.as_deref()).map_err(hint)?;
     check_compat(&projects, &version, "rgv julia install VERSION")?;
-    let lock = checked_lock(root, &projects, path, &version)?;
-    Ok(JuliaTarget {
-        version,
-        lock: Some(lock),
-    })
+    let lock = check_lock
+        .then(|| checked_lock(root, &projects, path, &version))
+        .transpose()?;
+    Ok(JuliaTarget { version, lock })
 }
 
 fn checked_lock(
@@ -275,7 +278,8 @@ fn checked_lock(
         requirements: Requirements::from_projects(projects)?,
         lock,
     }
-    .checked(version, projects, &projects[root])
+    .classify(version, projects, &projects[root])?
+    .require_current()
 }
 
 fn manifest_release(path: &Path) -> io::Result<Release> {
@@ -339,12 +343,17 @@ fn install_manifest(root: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf
 pub(in crate::resolver) enum RestoreState {
     Current(LockedProject),
     Missing(PathBuf),
+    Stale(PathBuf),
 }
 
 impl RestoreState {
     pub(in crate::resolver) fn require_current(self) -> io::Result<LockedProject> {
         match self {
             Self::Current(project) => Ok(project),
+            Self::Stale(path) => Err(io::Error::other(format!(
+                "{}: stale project_hash, check the project's dependencies and [compat]",
+                path.display()
+            ))),
             Self::Missing(path) => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("missing Manifest at {}", path.display()),
@@ -371,11 +380,10 @@ pub(in crate::resolver) fn validate_bytes(
     version: &Release,
     stdlibs: &HashMap<String, Builtin>,
     bytes: &[u8],
-) -> io::Result<()> {
+) -> io::Result<LockedEnvironment> {
     read_state(dir, version, Some(bytes))?
         .require_current()?
-        .validate(version, stdlibs)?;
-    Ok(())
+        .validate(version, stdlibs)
 }
 
 pub(in crate::resolver) fn read_state(
@@ -402,29 +410,26 @@ pub(in crate::resolver) fn read_state(
         requirements,
         lock,
     }
-    .checked(version, &projects, project)
-    .map(RestoreState::Current)
+    .classify(version, &projects, project)
 }
 
 impl LockedProject {
-    fn checked(
+    fn classify(
         self,
         version: &Release,
         projects: &Projects,
         root: &ProjectFile,
-    ) -> io::Result<Self> {
-        self.check(version, projects, root)
-            .map_err(|e| io::Error::other(format!("{}: {e}", self.manifest.display())))?;
-        Ok(self)
+    ) -> io::Result<RestoreState> {
+        let context = |e| io::Error::other(format!("{}: {e}", self.manifest.display()));
+        self.lock.check_structure(version).map_err(context)?;
+        if self.lock.project_hash != project_hash(root, &self.requirements) {
+            return Ok(RestoreState::Stale(self.manifest));
+        }
+        self.check_members(version, projects).map_err(context)?;
+        Ok(RestoreState::Current(self))
     }
 
-    fn check(&self, series: &Release, projects: &Projects, root: &ProjectFile) -> io::Result<()> {
-        self.lock.check_structure(series)?;
-        if self.lock.project_hash != project_hash(root, &self.requirements) {
-            return Err(io::Error::other(
-                "stale project_hash, check the project's dependencies and [compat]",
-            ));
-        }
+    fn check_members(&self, series: &Release, projects: &Projects) -> io::Result<()> {
         workspace::check_members(projects, &self.lock, self.manifest.parent().unwrap())?;
         for (name, group) in &self.lock.deps {
             for entry in group {
@@ -552,6 +557,17 @@ impl LockedProject {
 impl Manifest {
     fn check_structure(&self, series: &Release) -> io::Result<()> {
         self.check_format(series)?;
+        if self.project_hash.len() != 40
+            || !self.project_hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(io::Error::other("invalid project_hash"));
+        }
+        if Release::parse(&self.julia_version)?.core[..2] != series.core[..2] {
+            return Err(io::Error::other(format!(
+                "julia_version {} does not match Julia {series}",
+                self.julia_version
+            )));
+        }
         for name in self.deps.keys() {
             if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\', '\0']) {
                 return Err(io::Error::other(format!("invalid package name {name:?}")));
@@ -635,12 +651,6 @@ impl Manifest {
         stdlibs: &HashMap<String, Builtin>,
         manifest_dir: &Path,
     ) -> io::Result<BTreeMap<Uuid, LockedPackage>> {
-        if Release::parse(&self.julia_version)?.core[..2] != version.core[..2] {
-            return Err(io::Error::other(format!(
-                "julia_version {} does not match Julia {version}",
-                self.julia_version
-            )));
-        }
         if let Some(spec) = project.specs.get("julia") {
             spec.check("julia", version)?;
         }

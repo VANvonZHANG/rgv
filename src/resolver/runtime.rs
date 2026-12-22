@@ -459,7 +459,8 @@ impl Runtime {
                     return Ok(runtime);
                 }
                 use anyhow::Context;
-                locked::read_for_install(project).context(
+                let ordinary = matches!(&cli.action, crate::Action::Sync(args) | crate::Action::Instantiate(args) if !args.locked);
+                locked::target_for(project, !ordinary).context(
                     "no Julia on PATH, select an executable with --julia or supply a locked project",
                 )?
             }

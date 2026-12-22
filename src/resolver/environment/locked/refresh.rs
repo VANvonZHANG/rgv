@@ -42,10 +42,6 @@ pub(in crate::resolver) fn current_manifest(
 ) -> Result<Option<CurrentManifest>> {
     let lock: Manifest = toml::from_slice(bytes)?;
     lock.check_structure(version)?;
-    ensure!(
-        lock.project_hash.len() == 40 && lock.project_hash.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid project_hash"
-    );
     let current = lock.project_hash == hash;
     let requirements = if current {
         Requirements::from_projects(&workspace::collect(dir)?)?

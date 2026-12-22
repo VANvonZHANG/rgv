@@ -16,6 +16,7 @@ mod tests;
 
 struct Candidate {
     inputs: Inputs,
+    lock: locked::LockedEnvironment,
     bytes: Vec<u8>,
     changes: Vec<u8>,
 }
@@ -120,8 +121,8 @@ pub(super) fn write(
 ) -> Result<()> {
     use std::io::{self, Write};
     if let Some(candidate) = generate(dir, version, open_registry, intent, source)? {
-        let changes = candidate.publish(dir, version, checkpoint)?;
-        io::stdout().lock().write_all(&changes)?;
+        candidate.publish(dir, version, checkpoint)?;
+        io::stdout().lock().write_all(&candidate.changes)?;
     } else {
         match intent {
             LockIntent::Refresh => println!("Manifest is current"),
@@ -130,6 +131,24 @@ pub(super) fn write(
         }
     }
     Ok(())
+}
+
+pub(super) fn restore(
+    dir: &Path,
+    version: &Release,
+    open_registry: impl FnOnce() -> Result<Registry>,
+    source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
+    install: impl FnOnce(&locked::LockedEnvironment) -> Result<()>,
+) -> Result<()> {
+    let candidate = generate(dir, version, open_registry, LockIntent::Refresh, source)?
+        .context("Manifest changed during restore, retry the command")?;
+    if candidate.inputs.original_bytes().is_some() {
+        install(&candidate.lock)?;
+        candidate.publish(dir, version, |_| Ok(()))
+    } else {
+        candidate.publish(dir, version, |_| Ok(()))?;
+        install(&candidate.lock)
+    }
 }
 
 fn generate(
@@ -192,10 +211,11 @@ fn generate(
         }
     }
     let bytes = render::render(&graph, &task.julia, &hash, &registry.header()?, &entries)?;
-    locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
+    let lock = locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
     inputs.recheck(dir, version)?;
     Ok(Some(Candidate {
         inputs,
+        lock,
         bytes,
         changes,
     }))

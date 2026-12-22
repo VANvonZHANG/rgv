@@ -89,7 +89,7 @@ def check_invalid(root, env, requests):
         for command in COMMANDS:
             error = restore(command, app, depot, env, succeeds=False)
             assert all(s in error for s in ("LocalPkg", "../LocalPkg", reason)), error
-            assert not requests and not any(depot.iterdir())
+            assert not requests and not depot.exists()
 
 
 def check_dependencies(root, env, julia, requests):
@@ -123,7 +123,7 @@ end
         for command in COMMANDS:
             error = restore(command, app, invalid, env, succeeds=False)
             assert all(s in error for s in ("LocalPkg", "../LocalPkg", detail)), error
-            assert not requests and not any(invalid.iterdir())
+            assert not requests and not invalid.exists()
             assert not Path(env["RGV_CACHE_DIR"]).exists()
             assert metadata.read_text() == PACKAGE + changed
 

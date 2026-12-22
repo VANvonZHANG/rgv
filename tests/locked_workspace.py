@@ -52,7 +52,7 @@ def check_invalid(root, project, env, requests):
         for command in COMMANDS:
             error = restore(command, project, depot, env, succeeds=False)
             assert reason in error, error
-            assert not requests and not any(depot.iterdir())
+            assert not requests and not depot.exists()
             assert not Path(env["RGV_CACHE_DIR"]).exists()
     metadata.write_text(original)
 
@@ -129,7 +129,7 @@ def check_nested(root, env, julia, requests):
             depot = root / "broken"
             error = restore(command, app, depot, env, succeeds=False)
             assert reason in error and str(moved) in error, error
-            assert not any(depot.iterdir())
+            assert not depot.exists()
     assert not requests, requests
 
 
