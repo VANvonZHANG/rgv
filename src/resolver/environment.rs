@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 use uuid::Uuid;
 
+mod inputs;
 pub(super) mod locked;
 mod sources;
+pub(super) use inputs::project_dirs;
 pub(super) use sources::Repo;
 
 pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
@@ -359,24 +361,13 @@ fn project_metadata(dir: &Path) -> io::Result<ProjectFile> {
 }
 
 pub(super) fn write_destination(dir: &Path, version: &Release) -> io::Result<PathBuf> {
-    let project = read_project(dir, version)?;
+    let dir = workspace_root(dir)?;
+    let project = project_metadata(dir)?;
     Ok(manifest_destination(
         dir,
         version,
         project.manifest.as_deref(),
     ))
-}
-
-fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
-    let p = project_metadata(dir)?;
-    if !p.workspace.projects.is_empty()
-        || (version.core >= [1, 12, 0] && workspace_root(dir)? != dir)
-    {
-        return Err(io::Error::other(
-            "workspace projects are outside this resolver's supported inputs",
-        ));
-    }
-    Ok(p)
 }
 
 fn validate_project(p: &mut ProjectFile) -> io::Result<()> {
@@ -444,38 +435,65 @@ pub(super) fn load(
     mut registry: Registry,
     update: Option<NamedUpgrade>,
 ) -> io::Result<SolveTask> {
-    let p = read_project(dir, version)?;
-    let destination = manifest_destination(dir, version, p.manifest.as_deref());
+    let root = workspace_root(dir)?;
+    let projects = locked::workspace::collect(root)?;
+    let p = &projects[root];
+    let destination = manifest_destination(root, version, p.manifest.as_deref());
     let base = destination.parent().unwrap();
-    let mut reqs = p.requirements()?;
+    let mut reqs = Vec::new();
     let entries = manifest(&destination, registry.builtins())?;
     let mut packages = sources::Packages::new(base, &entries, registry.git.as_ref());
-    if let (Some(name), Some(id)) = (&p.name, p.uuid) {
-        packages.add(
-            name,
-            id,
-            sources::Declaration::Path {
-                path: dir.canonicalize()?,
-            },
-        )?;
-        reqs.push(Requirement {
-            uuid: id.to_string(),
-            optional: false,
-            spec: vec!["*".into()],
-        });
-    }
-    for (name, id, path) in p.declarations(dir)? {
-        packages.add(name, id, path)?;
+    for (dir, project) in &projects {
+        reqs.extend(project.requirements()?);
+        if let (Some(name), Some(id)) = (&project.name, project.uuid) {
+            packages.add(
+                name,
+                id,
+                sources::Declaration::Path {
+                    path: dir.canonicalize()?,
+                },
+            )?;
+            reqs.push(Requirement {
+                uuid: id.to_string(),
+                optional: false,
+                spec: vec!["*".into()],
+            });
+        } else {
+            for (name, id, source) in project.declarations(dir)? {
+                packages.add(name, id, source)?;
+            }
+        }
     }
     packages.include_locked()?;
     let locked = locked_versions(&entries, registry.builtins())?;
     registry.set_fixed(packages.fixed)?;
+    let mut dependencies = registry.encode(reqs)?;
+    if projects.len() > 1 {
+        for edge in &mut dependencies.edges {
+            let name = if edge.package.uuid == JULIA {
+                "julia"
+            } else {
+                &edge.package.name
+            };
+            let constraints = projects
+                .iter()
+                .filter_map(|(dir, p)| {
+                    p.compat
+                        .get(name)
+                        .map(|range| format!("{} requires {name} {range}", dir.display()))
+                })
+                .collect::<Vec<_>>();
+            if !constraints.is_empty() {
+                edge.compat = constraints.join(", ");
+            }
+        }
+    }
     Ok(SolveTask {
-        project: p.name.unwrap_or_else(|| "project".into()),
+        project: p.name.clone().unwrap_or_else(|| "project".into()),
         julia: version.to_string(),
         locked,
         update,
-        dependencies: registry.encode(reqs)?,
+        dependencies,
         registry: registry.into(),
     })
 }
