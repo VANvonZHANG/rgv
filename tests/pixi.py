@@ -1,5 +1,6 @@
 """Replay the locked Pixi Zstd example before and after moving the workspace."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -105,15 +106,21 @@ def replay(workspace, name, prefix, case, *, offline=False):
         depot.rename(cache.parent / ("offline" if offline else "depot"))
 
 
-def replay_readonly(workspace, name, prefix, case):
+@contextmanager
+def readonly(prefix):
     try:
         subprocess.run(["chmod", "-R", "a-w", prefix], check=True)
         for path in [prefix, prefix / "bin/julia", prefix / "conda-meta"]:
             assert not os.access(path, os.W_OK), "Run this test as an unprivileged user"
-        replay(workspace, name, prefix, case)
-        replay(workspace, name, prefix, case, offline=True)
+        yield
     finally:
         subprocess.run(["chmod", "-R", "u+w", prefix], check=True)
+
+
+def replay_readonly(workspace, name, prefix, case):
+    with readonly(prefix):
+        replay(workspace, name, prefix, case)
+        replay(workspace, name, prefix, case, offline=True)
 
 
 def check(root):

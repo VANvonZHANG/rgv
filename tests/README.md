@@ -177,3 +177,29 @@ The test asks Juliaup for the channel path and puts Julia 1.13.2 first on
 Both locked commands then restore into fresh depots with sockets blocked.
 The test traces which Julia precompiles and runs the app. A missing channel
 must fail without a download, a fallback or a change to Juliaup's configuration.
+
+## Compare three offline restores of the same project
+
+Use the Juliaup prerequisites above, Pixi 0.86.0 and a non-root account.
+The online step needs access to conda-forge, the Julia package server
+and the official Julia releases.
+
+```bash
+RGV="$PWD/target/release/rgv" python3 tests/codec_providers.py \
+    "$HOME/.juliaup/bin/julia" /path/to/1.13.2/bin/julia
+```
+
+The check installs the locked Pixi environment and prepares one RGV object
+cache. After the original installation and depot are gone, it runs the same
+[app](../examples/pixi-zstd/app) with three sources of Julia 1.12.7.
+
+- Pixi runs RGV in the existing read-only named environment.
+- Juliaup provides the installed channel despite a competing Julia on `PATH`.
+- RGV rebuilds the official release offline from the retained archive.
+
+Each provider gets a fresh depot for `sync --locked` and another for
+`instantiate --locked`. The check traces precompilation and execution,
+compares the loaded package and library paths, and requires the same
+256-byte result with Zstd 10507. It checks the project, locks, Pixi prefix
+and shared object trees for changes. A deliberate online install must hit
+the socket block. Every offline command must make zero network attempts.
