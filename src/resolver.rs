@@ -335,6 +335,7 @@ impl SolveTask {
 
 pub enum Edit<'a> {
     Add(&'a [String]),
+    Remove(&'a str),
 }
 
 pub enum Request<'a> {
