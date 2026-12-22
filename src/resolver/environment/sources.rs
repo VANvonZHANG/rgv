@@ -257,8 +257,17 @@ impl<'a> Packages<'a> {
                     tree,
                     root,
                     reference,
-                } = git_package(cache, *offline, repo, self.base, locked)
-                    .map_err(|e| io::Error::other(format!("{name} ({uuid}): {e:#}")))?;
+                } = git_package(
+                    cache,
+                    *offline,
+                    &repo.source(self.base)?,
+                    repo.rev.as_deref(),
+                    locked
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(io::Error::other)?,
+                )
+                .map_err(|e| io::Error::other(format!("{name} ({uuid}): {e:#}")))?;
                 if let Some(path) = reference {
                     self.git_refs.insert(path, tree.clone());
                 }
@@ -316,33 +325,19 @@ impl<'a> Packages<'a> {
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-fn git_package(
-    cache: &Path,
-    offline: bool,
-    repo: &Repo,
-    base: &Path,
-    locked: Option<&str>,
-) -> anyhow::Result<GitPackage> {
-    crate::resolver::install::git_package(
-        cache,
-        offline,
-        &repo.source(base)?,
-        repo.rev.as_deref(),
-        locked.map(str::parse).transpose()?,
-    )
-}
+pub(super) use crate::resolver::install::git_package;
 
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 )))]
-fn git_package(
+pub(super) fn git_package(
     _: &Path,
     _: bool,
-    _: &Repo,
-    _: &Path,
+    _: &locked::GitSource,
     _: Option<&str>,
+    _: Option<gix_hash::ObjectId>,
 ) -> anyhow::Result<GitPackage> {
     anyhow::bail!("Git sources require native restore support")
 }

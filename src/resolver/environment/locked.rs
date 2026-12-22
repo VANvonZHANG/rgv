@@ -66,6 +66,28 @@ pub(crate) struct LockedPackage {
     pub deps: BTreeMap<String, Uuid>,
 }
 
+impl LockedPackage {
+    pub(in crate::resolver) fn check_git(
+        &self,
+        uuid: Uuid,
+        version: &Release,
+        root: &Path,
+    ) -> io::Result<()> {
+        let project = project_metadata(root)?;
+        if project.name.as_ref() != Some(&self.name)
+            || project.uuid != Some(uuid)
+            || Release::parse(project.version.as_deref().unwrap_or("0.0.0"))? != *version
+            || project.deps != self.deps
+        {
+            return Err(io::Error::other(format!(
+                "{} ({uuid}): locked identity, version or dependencies differ from the Git tree",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Source {
     Stdlib,
@@ -468,22 +490,26 @@ impl LockedProject {
                 )));
             }
         }
+        let mut invalid = None;
         for (name, group) in &self.lock.deps {
             for entry in group {
                 if let Some(path) = &entry.path {
                     let context = |reason: &str| {
                         format!("{name} ({}) at path {path:?}: {reason}", entry.uuid)
                     };
-                    if let Some(reason) = self
-                        .check_local(name, entry, path, projects, version)
-                        .map_err(|e| io::Error::other(context(&e.to_string())))?
-                    {
-                        return Ok(Some(context(&reason)));
+                    match self.check_local(name, entry, path, projects, version) {
+                        Ok(Some(reason)) => return Ok(Some(context(&reason))),
+                        Ok(None) => {}
+                        Err(err) => {
+                            // A later declaration may replace this path in the new graph.
+                            invalid
+                                .get_or_insert_with(|| io::Error::other(context(&err.to_string())));
+                        }
                     }
                 }
             }
         }
-        Ok(None)
+        invalid.map_or(Ok(None), Err)
     }
 
     fn check_local(
@@ -535,6 +561,9 @@ impl LockedProject {
             return Ok(Some(format!(
                 "local version {current} differs from {locked}"
             )));
+        }
+        if local.path.as_ref().or(local.entryfile.as_ref()) != entry.entryfile.as_ref() {
+            return Ok(Some("local entryfile changed".into()));
         }
         if local.extensions != entry.extensions {
             return Ok(Some("local [extensions] changed".into()));
