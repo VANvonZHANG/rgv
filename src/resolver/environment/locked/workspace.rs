@@ -56,7 +56,7 @@ pub(super) struct Requirements {
     pub deps: BTreeMap<String, Uuid>,
     pub weakdeps: BTreeMap<String, Uuid>,
     pub specs: BTreeMap<String, VersionSpec>,
-    pub paths: BTreeMap<String, (Uuid, PathBuf)>,
+    pub sources: BTreeMap<String, (Uuid, super::super::sources::Declaration)>,
 }
 
 impl Requirements {
@@ -92,8 +92,8 @@ impl Requirements {
                     .and_modify(|existing| existing.intersect(&spec))
                     .or_insert(spec);
             }
-            for (name, id, root) in project.paths(dir)? {
-                if let Some(old) = all.paths.insert(name.into(), (id, root.clone()))
+            for (name, id, root) in project.declarations(dir)? {
+                if let Some(old) = all.sources.insert(name.into(), (id, root.clone()))
                     && old != (id, root)
                 {
                     return Err(io::Error::other(format!(

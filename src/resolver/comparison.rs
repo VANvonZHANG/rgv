@@ -54,7 +54,7 @@ fn write_graph(graph: &SolveGraph, prefix: &str) -> anyhow::Result<()> {
     let mut out = fs::File::create(format!("{prefix}graph.tsv"))?;
     for (uuid, package) in &graph.packages {
         let source = match &package.source {
-            Source::Registered { tree } => tree.as_str(),
+            Source::Registered { tree } | Source::Git { tree, .. } => tree.as_str(),
             Source::Path { path, .. } => path.as_str(),
             Source::Stdlib => "stdlib",
         };

@@ -31,7 +31,7 @@ fn generate() -> Result<()> {
     super::write(
         &dir,
         &runtime.version,
-        || Ok(registry),
+        || Ok(registry.with_git(&cache, false)),
         intent,
         sources,
         checkpoint,
