@@ -22,7 +22,7 @@ See the [current architecture](docs/architecture.md) for the CLI. Section 2 reco
 | Implemented | On Linux x86-64 with glibc, `rgv julia install` selects, verifies and caches official Julia. A retained archive can rebuild a missing installation offline. Project commands can also select an external executable or an installed Juliaup channel. | [Selection](src/resolver/runtime.rs) · [Installation](src/resolver/runtime/official.rs) · [Offline replay](tests/official_relocated.py) |
 | Implemented | Pixi 0.86.0 on Linux x86-64 provides Julia 1.12.7. RGV restores, precompiles and runs CodecZstd offline from prepared objects with the existing environment read-only. | [Example](examples/pixi-zstd/README.md) · [Replay](tests/pixi.py) · [Lock checks](tests/pixi_locks.py) |
 | Verified locally | Pixi 0.86.0 uses an existing read-only environment, Juliaup 1.24.0 supplies an installed channel and RGV rebuilds official Julia offline. Both locked commands share one prepared object cache across six clean depots. Julia 1.12.7 precompiles and runs CodecZstd 0.8.7. Zstd 10507 round-trips all 256 bytes with no offline network attempts or changes to project or lock bytes. | [Comparison](https://github.com/VANvonZHANG/rgv/pull/147) |
-| Partial | RGV can install supported local paths, Git trees and workspaces from current locks. A path in a Manifest already works. An ordinary project with a matching path in `[sources]` can still fail even with that lock. B6 through B9 cover source declarations, fresh solves and refresh. | [Paths](tests/locked_paths.py) · [Git](tests/locked_git.py) · [Workspaces](tests/locked_workspace.py) |
+| Partial | RGV can install supported local paths, Git trees and workspaces from current locks. RGV also solves local packages from relative `[sources]` paths. B7 through B9 cover Git, workspaces and refresh. | [Paths](tests/locked_paths.py) · [Git](tests/locked_git.py) · [Workspaces](tests/locked_workspace.py) |
 
 **First checkout.** Follow the README to build the release binary and run the Rust and Python checks. The Python registry uses placeholder tree hashes. Use it to test selection policy. Use the [Zstd fixture](zstd-smoke/README.md#check-the-rust-installer) to check both locked commands. Ordinary development does not require the historical General archive used for the extraction benchmark. [Build and checks](README.md) · [Preview fixture](tests/resolve.py) · [Benchmark inputs](profiles/README.md)
 
@@ -60,7 +60,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. Milestones and dependencies
 
-C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. B1 through B5 are complete. B6 through B10 come next.
+C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. B1 through B6 are complete. B7 through B10 are under review. B11 through B15 take priority over F.
 
 ### A. Restore more Julia sources and Artifacts
 
@@ -82,9 +82,9 @@ Users can move a checkout with relative dependencies, restore fixed Git trees an
 
 [Plain restore tests](tests/plain_restore.py) cover both formats. The [provider comparison](tests/codec_providers.py) keeps the [CodecZstd example](examples/pixi-zstd/app) intact. It checks CodecZstd 0.8.7, `Zstd_jll 1.5.7+2`, library version 10507 and all 256 round-trip bytes on Julia 1.12.7.
 
-#### Planned support for local packages, Git and workspaces
+#### Local packages and planned Git and workspace support
 
-Today, given a supported Manifest with a relative path, run `rgv sync --locked` or `rgv instantiate --locked`. For a new project like this one, the current solver rejects the source declaration.
+With [B6](https://github.com/VANvonZHANG/rgv/pull/167) merged, run `rgv sync` or `rgv instantiate` on a new project like this one. A supported current Manifest also works with `--locked`.
 
 ```toml
 [deps]
@@ -94,24 +94,50 @@ OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
 OceanTools = { path = "../OceanTools" }
 ```
 
-After B6, run `rgv sync` or `rgv instantiate` without first creating a Manifest in Pkg. B7 will also accept a Git source in place of the path, for example `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`. B8 will accept a workspace root like this one.
+B7 will also accept a Git source in place of the path, for example `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`. B8 will accept a workspace root like this one.
 
 ```toml
 [workspace]
 projects = ["Ocean", "Atmosphere", "Coupler"]
 ```
 
-The commands keep their roles. With Julia, sources and registry inputs available, either restore command will solve and install. A valid lock skips the solve. `--locked` requires a valid lock and never rewrites it. Failures return native errors. `rgv resolve` previews, `rgv lock` writes without installing, and `rgv update [NAME]` upgrades a current lock for review. Users declare dependencies in Julia project files. RGV leaves those files unchanged.
+The commands keep their roles. With Julia, sources and registry inputs available, either restore command will solve and install. A valid lock skips the solve. `--locked` requires a valid lock and never rewrites it. Failures return native errors. `rgv resolve` previews, `rgv lock` writes without installing, and `rgv update [NAME]` upgrades a current lock for review. These commands, `run` and `precompile` leave project declarations unchanged. Only an explicit `init`, `add` or `remove` will create or edit them.
 
 Delivery follows the table order. B7 and B8 each need B6. Neither depends on the other.
 
-| Planned task | Direct prerequisites | Acceptance criteria |
+| Task | Direct prerequisites | Acceptance criteria |
 | --- | --- | --- |
-| B6. Local packages | B5 | Solve a package root and relative path sources with registry packages and stdlibs. Read each package's dependencies and compatibility bounds. Resolve paths from the declaring project and write them relative to the selected Manifest. Move the checkout, edit code and load in place. Reject missing paths and mismatched names, UUIDs or sources. |
+| B6. Local packages (merged) | B5 | Solve a package root and relative path sources with registry packages and stdlibs. Read each package's dependencies and compatibility bounds. Resolve paths from the declaring project and write them relative to the selected Manifest. Move the checkout, edit code and load in place. Reject missing paths and mismatched names, UUIDs or sources. |
 | B7. Git sources | B6 | Read metadata at a branch or commit and optional subdirectory. Lock and verify the selected tree. Reuse it offline and keep it when a branch advances until an eligible update or declaration change. Support local repositories, `file://` and public HTTPS without user credentials or trust changes. |
 | B8. Workspaces | B6 | From the root or any member, solve all dependencies, local member references and compatibility bounds into the same selected Manifest. Identify the member and package on conflict. |
 | B9. Refresh and update | B7, B8 | Detect edits to local dependencies, sources, revisions and members. Keep compatible choices, source constraints and valid pins. Respect named and full update scopes. Reject drift in strict mode. Distinguish stale locks from corruption, wrong targets and conflicts. Preserve the old lock and verified cache on failure. Retry and repeat without extra changes. |
 | B10. Mixed project | B9 | Combine a path, Git subdirectory, workspace and registry package. Compare both commands against matching Pkg in separate copies on Julia 1.12 and 1.13. Exercise real Pixi first, installed Juliaup and RGV alone. Check creation, refresh, locked restore, relocation, blocked network, retry, loaded paths and results. Trace restores for Pkg calls. Protect the Pixi prefix, `pixi.lock`, example locks and B1 through B5 checks. |
+
+#### Planned project commands
+
+Today you declare dependencies by UUID in the project file. The planned workflow starts with Julia in an active Pixi environment and an available registry.
+
+```sh
+rgv init MyProject
+cd MyProject
+rgv add CSV DataFrames
+rgv add CSV@0.10
+printf '%s\n' 'using CSV, DataFrames' > check.jl
+rgv run check.jl
+rgv remove CSV
+```
+
+B11 and B12 can start with the current baseline. B14 needs B9 for source refresh, including B6 paths, B7 Git and B8 workspaces. B15 reuses the B10 comparison. The new commands run in Rust without a Pkg fallback.
+
+| Planned task | Direct prerequisites | Acceptance criteria |
+| --- | --- | --- |
+| B11. Create a project | None | `rgv init` uses the current directory. `rgv init MyProject` accepts a new or empty directory. Create a Julia environment without Julia or network access. Run a script and repeat safely without replacing user files. |
+| B12. Add registered packages | B5 | Resolve each name to one UUID. Accept `rgv add CSV`, batches and version bounds. Edit `[deps]` and applicable `[compat]`, solve and install with the selected Julia and registry, including offline inputs. Preserve valid pins, existing bounds, comments and unrelated settings. Reject missing or ambiguous names and conflicts as a batch. Run immediately after success. |
+| B13. Remove a direct dependency | B12 | `rgv remove CSV` removes only the selected direct dependency and its unused bounds and sources. Protect weak dependencies, extras, targets and extensions. Keep reachable packages in the Manifest. Report missing or indirect names without changes. Keep source files, other projects and shared caches intact. |
+| B14. Edit sources and members | B13, B9 | Read package identity for `rgv add --path ../OceanTools` and `rgv add --git URL --rev main` with optional `--subdir DIR`. Write relative paths or Git sources in `[sources]` and lock the exact tree. Apply the existing trust rules. Use `--project` to add or remove in one member and solve the shared lock for all members. |
+| B15. Check the full workflow | B11, B14, B10 | Run the example, update, sync, rebuild and retry offline across all sources. Check loaded paths and lock contents with Julia 1.12 and 1.13. Compare with Pkg in isolated copies. Test Pixi first with a read-only prefix and unchanged `pixi.lock`, then installed Juliaup and RGV alone. Trace child processes. |
+
+For every edit, check the project and the selected Manifest together. Compare bytes after failures, race two writers and interrupt publication between files. Retry without losing concurrent edits or leaving a mismatched pair.
 
 ### C. Update selected packages and retire the prototype solver
 
@@ -157,7 +183,7 @@ All paths read `Project.toml` and the selected Manifest. None requires `rgv.lock
 
 ### F. Warm with Julia and remove Pkg from production
 
-Explicit precompilation currently uses Pkg. With `JULIA_PKG_OFFLINE=true`, it skips implicit installation. Native precompilation and removal of Pkg from production follow B10. E4 binary reuse and E5 plugin evaluation are optional.
+Explicit precompilation currently uses Pkg. With `JULIA_PKG_OFFLINE=true`, it skips implicit installation. Native precompilation and removal of Pkg from production follow B15. E4 binary reuse and E5 plugin evaluation are optional.
 
 Users can run directly or warm explicitly with `precompile --jobs N`. Reuse [process and exit-code handling](src/main.rs) and the [StaticArrays assertions](profiles/precompile/StaticArrays/smoke.jl). The plan is for Rust to schedule packages, applicable extensions and required build steps. The selected Julia would produce and validate compiled caches. Test module initialization, triggered extensions, failed builds, precompile failures and invalidation after source or compile-time preferences change.
 
