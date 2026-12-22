@@ -459,8 +459,12 @@ impl Runtime {
                     return Ok(runtime);
                 }
                 use anyhow::Context;
-                let ordinary = matches!(&cli.action, crate::Action::Sync(args) | crate::Action::Instantiate(args) if !args.locked);
-                locked::target_for(project, !ordinary).context(
+                let refresh = match &cli.action {
+                    crate::Action::Sync(args) | crate::Action::Instantiate(args) => !args.locked,
+                    crate::Action::Add { .. } | crate::Action::Remove { .. } => true,
+                    _ => false,
+                };
+                locked::target_for(project, !refresh).context(
                     "no Julia on PATH, select an executable with --julia or supply a locked project",
                 )?
             }

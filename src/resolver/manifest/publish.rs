@@ -43,14 +43,23 @@ pub(super) struct Inputs {
     pub(super) destination: PathBuf,
     parent: (u64, u64),
     original: Option<Snapshot>,
+    change: Option<environment::SourceChange>,
 }
 
 impl Inputs {
     pub(super) fn read(dir: &Path, version: &Release) -> Result<Self> {
+        Self::with_change(dir, version, None)
+    }
+
+    pub(super) fn with_change(
+        dir: &Path,
+        version: &Release,
+        change: Option<&environment::SourceChange>,
+    ) -> Result<Self> {
         let destination = environment::write_destination(dir, version)?;
         let parent = fs::metadata(destination.parent().context("no Manifest parent")?)?;
         let mut projects = BTreeMap::new();
-        for dir in environment::project_dirs(dir)? {
+        for dir in environment::project_dirs(dir, change)? {
             if matches!(
                 destination.file_name().and_then(OsStr::to_str),
                 Some("Project.toml" | "JuliaProject.toml")
@@ -86,6 +95,7 @@ impl Inputs {
             destination,
             parent: (parent.dev(), parent.ino()),
             original,
+            change: change.cloned(),
         })
     }
 
@@ -102,7 +112,8 @@ impl Inputs {
     }
 
     pub(super) fn recheck(&self, dir: &Path, version: &Release) -> Result<()> {
-        let now = Self::read(dir, version).context("project or Manifest changed")?;
+        let now = Self::with_change(dir, version, self.change.as_ref())
+            .context("project or Manifest changed")?;
         ensure!(
             *self == now,
             "project or Manifest changed before publication"

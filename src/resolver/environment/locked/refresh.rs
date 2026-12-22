@@ -2,7 +2,6 @@ use super::{LockedPackage, Manifest, Origin, Requirements, RestoreState, Source}
 use crate::resolver::{NamedUpgrade, Registry, registry::JULIA, versions::Release};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use uuid::Uuid;
 
 pub(in crate::resolver) struct CurrentManifest {
@@ -34,12 +33,12 @@ impl CurrentManifest {
 }
 
 pub(in crate::resolver) fn current_manifest(
-    dir: &Path,
+    projects: &super::super::ProjectSet<'_>,
     version: &Release,
     registry: &mut Registry,
     bytes: &[u8],
 ) -> Result<Option<CurrentManifest>> {
-    let (project, current) = match super::read_state(dir, version, Some(bytes))? {
+    let (project, current) = match projects.state(version, Some(bytes))? {
         RestoreState::Current(project) => (project, true),
         RestoreState::Stale(project, _) => (project, false),
         RestoreState::Missing(_) => unreachable!("provided Manifest bytes"),

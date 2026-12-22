@@ -174,7 +174,7 @@ fn generate(
     let projects = environment::ProjectSet::read(dir)?;
     let mut registry = open_registry()?;
     let current = match inputs.original_bytes() {
-        Some(bytes) => locked::current_manifest(dir, version, &mut registry, bytes)?,
+        Some(bytes) => locked::current_manifest(&projects, version, &mut registry, bytes)?,
         None => None,
     };
     let update = match intent {

@@ -2,7 +2,7 @@
 
 <img src="assets/rgv-wordmark.png" alt="A tricolor parcel beside a red R, green G and violet V" width="320">
 
-RGV previews Julia dependencies, writes native Manifests and restores the versions you commit. You can review a package upgrade before you install anything.
+RGV creates Julia projects, adds and removes dependencies, writes native Manifests and restores the versions you commit. You can review a package upgrade before you install anything.
 
 Rust reads the project and solves it with resolvo. Julia loads packages and runs your scripts. Only explicit `precompile` uses Pkg to warm the project. The workflow draws on [uv's project commands](https://docs.astral.sh/uv/guides/projects/). See the [roadmap](ROADMAP.md) for planned support.
 
@@ -61,6 +61,14 @@ The command accepts the same registry, cache and offline options as `sync`. It s
 Run `rgv remove CSV` in the project directory. Use the same registry options as for `add`. RGV removes the direct declaration, clears bounds and sources that no other declaration needs, and solves the remaining dependencies. A package stays in the Manifest while another package needs it. You can still load that package through its dependents.
 
 A missing or indirect name leaves both files unchanged. If removal would leave a target or extension without its dependency, the command reports which one still needs it. Removal keeps shared caches, installed packages and source directories.
+
+### Add a local or Git package
+
+Choose one source for each command. For a checkout you develop locally, run `rgv add --path ../OceanTools`. For a Git repository, run `rgv add --git https://example.org/OceanTools.jl.git --rev main`. If the package lives in a subdirectory, use `rgv add --git ../models --rev main --subdir packages/OceanTools`.
+
+RGV reads the name and UUID from the package. Local arguments start at your current directory, including when you pass `--project`. RGV writes a relative path in `[sources]` for local development. For Git it records the repository, optional revision and subdirectory, then locks the exact tree. Repeating the command keeps the locked tree. To follow a branch, run `rgv update OceanTools` and then `rgv sync`.
+
+In a [workspace](#restore-a-julia-workspace), use `rgv --project App add OceanTools` to depend on a named member, or `rgv --project App remove OceanTools` to remove that declaration. RGV edits only the selected project and solves the shared Manifest for all members. A name must identify one UUID across the workspace, registry and standard libraries. To change an explicit source, remove that dependency and add it again.
 
 ### Pin Julia for a standalone project
 
@@ -224,7 +232,7 @@ rgv --project App run App/main.jl
 
 ### Restore a package from Git
 
-In `Project.toml`, list the package UUID in `[deps]` and its repository in `[sources]`. Set `rev` to a branch or commit. Omit `subdir` for a package at the repository root.
+The Git example above produces the following declarations. Omit `--subdir` for a package at the repository root.
 
 ```toml
 [deps]
@@ -248,7 +256,7 @@ Once you have restored the project, you can reuse a verified source tree from th
 
 ### Edit a local package in place
 
-Run `rgv sync` or `rgv instantiate` in a package project to solve its dependencies. To use that checkout in another project, declare the package in the other project's `Project.toml`. Use the UUID from the package itself.
+Run `rgv sync` or `rgv instantiate` in a package project to solve its dependencies. In another project, `rgv add --path ../OceanTools` writes these declarations and installs the dependencies.
 
 ```toml
 [deps]

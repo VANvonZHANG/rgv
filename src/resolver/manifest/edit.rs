@@ -1,5 +1,5 @@
 use super::{Inputs, Registry, Release, environment, locked, publish, resolve};
-use crate::resolver::Edit;
+use crate::resolver::{Edit, environment::Declaration};
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,11 +15,34 @@ pub(in crate::resolver) fn edit(
     install: impl FnOnce(&locked::LockedEnvironment) -> Result<()>,
 ) -> Result<()> {
     publish::recover_pair(dir, version)?;
-    let inputs = Inputs::read(dir, version)?;
+    let change = match &edit {
+        Edit::Path(path) => Some(environment::SourceChange::Add(path.clone())),
+        Edit::Remove(name) => Some(environment::SourceChange::Remove(name.to_string())),
+        _ => None,
+    };
+    let inputs = Inputs::with_change(dir, version, change.as_ref())?;
+    let mut projects = environment::ProjectSet::read(dir)?;
     let path = environment::project_file(dir).context("missing project")?;
     let before = std::str::from_utf8(inputs.project_bytes(&path)?)?.to_owned();
     let mut document = before.parse::<DocumentMut>()?;
     let mut registry = match edit {
+        Edit::Path(root) => {
+            let path = environment::relative(&root, dir)?.into();
+            add_source(
+                &mut document,
+                &projects,
+                dir,
+                &root,
+                Declaration::Path { path },
+            )?;
+            open_registry()?
+        }
+        Edit::Git(repo) => {
+            let registry = open_registry()?;
+            let (root, source) = projects.prepare_git(repo, &inputs.destination, &registry)?;
+            add_source(&mut document, &projects, dir, &root, source)?;
+            registry
+        }
         Edit::Remove(name) => {
             remove(&mut document, name)?;
             open_registry()?
@@ -30,7 +53,7 @@ pub(in crate::resolver) fn edit(
                 let (name, compat) = spec
                     .split_once('@')
                     .map_or((spec.as_str(), None), |(n, c)| (n, Some(c)));
-                let id = registry.uuid_for_name(name)?;
+                let id = registry.uuid_for_name(name, projects.member_ids(name))?;
                 ensure!(
                     document.get("sources").and_then(|s| s.get(name)).is_none(),
                     "{name} has an explicit source"
@@ -47,10 +70,9 @@ pub(in crate::resolver) fn edit(
     if !before.is_empty() && !before.ends_with('\n') {
         after = after.trim_end_matches(['\r', '\n']).to_owned();
     }
-    let mut projects = environment::ProjectSet::read(dir)?;
     projects.replace(dir, after.as_bytes())?;
     if let Some(bytes) = inputs.original_bytes() {
-        let current = locked::current_manifest(dir, version, &mut registry, bytes)?;
+        let current = locked::current_manifest(&projects, version, &mut registry, bytes)?;
         if current.is_some() && after == before {
             let lock = projects
                 .state(version, Some(bytes))?
@@ -82,10 +104,69 @@ fn table<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLik
         .with_context(|| format!("expected a [{key}] table"))
 }
 
+fn add_source(
+    doc: &mut DocumentMut,
+    projects: &environment::ProjectSet<'_>,
+    dir: &Path,
+    root: &Path,
+    source: Declaration,
+) -> Result<()> {
+    let (name, id, insert) = projects.source_identity(dir, root, &source)?;
+    add(doc, &name, id, None)?;
+    if insert {
+        let mut entry = toml_edit::InlineTable::new();
+        match source {
+            Declaration::Path { path } => {
+                entry.insert("path", path.to_str().context("non-UTF-8 path")?.into());
+            }
+            Declaration::Git(repo) => {
+                entry.insert("url", repo.url.into());
+                if let Some(rev) = repo.rev {
+                    entry.insert("rev", rev.into());
+                }
+                if let Some(subdir) = repo.subdir {
+                    entry.insert("subdir", subdir.into());
+                }
+            }
+        }
+        table(doc, "sources")?.insert(&name, value(entry));
+    }
+    Ok(())
+}
+
+fn remove_entry(doc: &mut DocumentMut, section: &str, name: &str) -> bool {
+    let Some(entries) = doc.get_mut(section).and_then(Item::as_table_like_mut) else {
+        return false;
+    };
+    let Some(index) = entries.iter().position(|(key, _)| key == name) else {
+        return false;
+    };
+    // toml_edit attaches standalone comments to the key that follows them.
+    let prefix = entries
+        .key(name)
+        .and_then(|key| key.leaf_decor().prefix())
+        .and_then(|s| s.as_str())
+        .and_then(|s| s.rsplit_once('\n'))
+        .map(|(lines, _)| format!("{lines}\n"));
+    entries.remove(name);
+    if let Some(lines) = prefix.filter(|s| s.contains('#')) {
+        if let Some((mut next, _)) = entries.iter_mut().nth(index) {
+            let decor = next.leaf_decor_mut();
+            let prior = decor.prefix().and_then(|s| s.as_str()).unwrap_or_default();
+            decor.set_prefix(format!("{lines}{prior}"));
+        } else {
+            let tail = doc.trailing().as_str().unwrap_or_default();
+            doc.set_trailing(format!("{lines}{tail}"));
+        }
+    }
+    true
+}
+
 fn remove(doc: &mut DocumentMut, name: &str) -> Result<()> {
-    table(doc, "deps")?
-        .remove(name)
-        .with_context(|| format!("{name} is not a direct dependency of this project"))?;
+    ensure!(
+        remove_entry(doc, "deps", name),
+        "{name} is not a direct dependency of this project"
+    );
     let declared = |section: &str| doc.get(section).and_then(|t| t.get(name)).is_some();
     let weak = declared("weakdeps");
     let extra = declared("extras");
@@ -100,15 +181,20 @@ fn remove(doc: &mut DocumentMut, name: &str) -> Result<()> {
             }
         }
     }
-    for (section, retained) in [("compat", weak || extra), ("sources", extra)] {
-        if !retained && let Some(entries) = doc.get_mut(section).and_then(Item::as_table_like_mut) {
-            entries.remove(name);
-        }
+    if !weak && !extra && name != "julia" {
+        remove_entry(doc, "compat", name);
+    }
+    if !extra {
+        remove_entry(doc, "sources", name);
     }
     Ok(())
 }
 
 fn add(doc: &mut DocumentMut, name: &str, id: Uuid, compat: Option<&str>) -> Result<()> {
+    ensure!(
+        name != "julia" && id.to_string() != crate::resolver::registry::JULIA,
+        "julia is reserved for runtime compatibility"
+    );
     ensure!(
         doc.get("uuid")
             .and_then(Item::as_str)
