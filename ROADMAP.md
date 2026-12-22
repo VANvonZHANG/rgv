@@ -2,7 +2,7 @@
 
 [简体中文](ROADMAP.zh-CN.md)
 
-**All three paths passed the local offline comparison with `--locked`.** Start with Pixi on Linux x86-64 with glibc. Users with an installed Juliaup channel or only RGV can run the [same CodecZstd project](examples/pixi-zstd/app). [Acceptance PR #147](https://github.com/VANvonZHANG/rgv/pull/147) · [Reproduce the comparison](https://github.com/VANvonZHANG/rgv/blob/e95a5f13204ecb764db17ea9488a4b29923cd652/tests/README.md#compare-three-offline-restores-of-the-same-project)
+Start with Pixi. With Julia selected and registry inputs available, `rgv sync` or `rgv instantiate` can restore registered packages and stdlibs from `Project.toml` alone. Rust creates a missing Manifest, refreshes a stale one or installs a current one unchanged. [Ordinary restores](https://github.com/VANvonZHANG/rgv/pull/160) · [Strict restores](https://github.com/VANvonZHANG/rgv/pull/147)
 
 **Runtime ownership.** Pixi manages the named environment and `pixi.lock`. Juliaup users select an installed channel. RGV can also install official Julia itself. All three paths use the same Rust installer for locked Julia dependencies and use native JLL Artifacts by default.
 
@@ -12,8 +12,8 @@ See the [current architecture](docs/architecture.md) for the CLI. Section 2 reco
 
 | Status | What a developer can rely on | Evidence |
 | --- | --- | --- |
-| Implemented | Plain `sync`, `precompile` and `run` start Julia with the selected project and ordered depots. Plain sync uses Pkg with automatic precompilation disabled. Explicit warm-up calls `Pkg.precompile`. Run forwards script arguments and the exit status. | [CLI and depot setup](src/main.rs) |
-| Implemented | `resolve` previews with resolvo. On Julia 1.13, `lock` writes Manifest 2.1 and `update [NAME]` upgrades a direct dependency or all eligible packages. These commands keep registered pins and leave installation to the user. Use Pkg for workspaces, source overrides, paths and Git dependencies. | [Provider](src/resolver/resolvo.rs) · [Writer](src/resolver/manifest.rs) · [CLI checks](tests/workflow.py) |
+| Implemented | Both restore commands use Rust. Only explicit `precompile` calls Pkg for warm-up. `run` forwards script arguments and the exit status. | [CLI and depot setup](src/main.rs) |
+| Implemented | `resolve` previews the solution. `lock` writes Manifest 2.0 for Julia 1.12 and 2.1 for 1.13. `update [NAME]` upgrades eligible packages from a current lock. These commands leave installation to a separate step. | [Writer](src/resolver/manifest.rs) · [CLI checks](tests/workflow.py) |
 | Implemented | RGV verifies registry snapshots by UUID and Git tree, rechecks cached contents offline and can refill damaged snapshots online. | [Snapshots](src/resolver/registry/snapshot.rs) · [Usage](README.md#reuse-a-verified-registry-snapshot) |
 | Implemented | On Linux x86-64, `rgv provision` installs the Julia 1.12 release recorded in the selected Manifest and checks it against the installed standard libraries. | [Rattler integration](src/resolver/provision.rs) · [CLI checks](tests/provision.rs) |
 | Experiment only | On Linux x86-64 with Julia 1.13.2, the fixed StochParticles snapshot produced the same 304 non-stdlib UUID/version pairs as Pkg. A JSON trial reused four source trees offline. StaticArrays has five paired cold/warm trials with an assertion on the computed result. | [Registry report](profiles/2026-12-10/report.md) · [Replay materials](profiles/README.md) · [Precompile trials](profiles/precompile/README.md) |
@@ -22,7 +22,7 @@ See the [current architecture](docs/architecture.md) for the CLI. Section 2 reco
 | Implemented | On Linux x86-64 with glibc, `rgv julia install` selects, verifies and caches official Julia. A retained archive can rebuild a missing installation offline. Project commands can also select an external executable or an installed Juliaup channel. | [Selection](src/resolver/runtime.rs) · [Installation](src/resolver/runtime/official.rs) · [Offline replay](tests/official_relocated.py) |
 | Implemented | Pixi 0.86.0 on Linux x86-64 provides Julia 1.12.7. RGV restores, precompiles and runs CodecZstd offline from prepared objects with the existing environment read-only. | [Example](examples/pixi-zstd/README.md) · [Replay](tests/pixi.py) · [Lock checks](tests/pixi_locks.py) |
 | Verified locally | Pixi 0.86.0 uses an existing read-only environment, Juliaup 1.24.0 supplies an installed channel and RGV rebuilds official Julia offline. Both locked commands share one prepared object cache across six clean depots. Julia 1.12.7 precompiles and runs CodecZstd 0.8.7. Zstd 10507 round-trips all 256 bytes with no offline network attempts or changes to project or lock bytes. | [Comparison](https://github.com/VANvonZHANG/rgv/pull/147) |
-| Planned | Plain native restore and precompilation without Pkg. Plain `sync` still uses Pkg and `instantiate` requires `--locked`. | [Current commands](src/main.rs) · [Target contracts](docs/native-design.md#commands-and-locks) |
+| Partial | RGV can install supported local paths, Git trees and workspaces from current locks. A path in a Manifest already works. An ordinary project with a matching path in `[sources]` can still fail even with that lock. B6 through B9 cover source declarations, fresh solves and refresh. | [Paths](tests/locked_paths.py) · [Git](tests/locked_git.py) · [Workspaces](tests/locked_workspace.py) |
 
 **First checkout.** Follow the README to build the release binary and run the Rust and Python checks. The Python registry uses placeholder tree hashes. Use it to test selection policy. Use the [Zstd fixture](zstd-smoke/README.md#check-the-rust-installer) to check both locked commands. Ordinary development does not require the historical General archive used for the extraction benchmark. [Build and checks](README.md) · [Preview fixture](tests/resolve.py) · [Benchmark inputs](profiles/README.md)
 
@@ -60,7 +60,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. Milestones and dependencies
 
-C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. Plain native restore and resolution of more complex sources remain open.
+C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. B1 through B5 are complete. B6 through B10 come next.
 
 ### A. Restore more Julia sources and Artifacts
 
@@ -70,29 +70,48 @@ Users can move a checkout with relative dependencies, restore fixed Git trees an
 
 ### B. Solve Julia dependencies and write native Manifests
 
-Today, `rgv resolve` previews changes and `rgv lock` writes a Manifest for Julia 1.13. Plain `sync` still calls Pkg and `instantiate` requires `--locked`.
+#### Completed restores for registered packages and stdlibs
 
-#### Native restore in one command comes first
+| Step | Behavior | Evidence |
+| --- | --- | --- |
+| B1 | Share the native installer and reject missing or stale locks under `--locked`. | [#155](https://github.com/VANvonZHANG/rgv/pull/155) |
+| B2 | Create a missing Julia 1.13 lock and install. | [#156](https://github.com/VANvonZHANG/rgv/pull/156) |
+| B3 | Refresh stale locks, preserve compatible choices and pins, and replace the old lock only after a successful restore. | [#158](https://github.com/VANvonZHANG/rgv/pull/158) |
+| B4 | Write Julia 1.12 locks and check both formats against Pkg. | [#159](https://github.com/VANvonZHANG/rgv/pull/159) |
+| B5 | Compare both ordinary commands with Pixi, an installed Juliaup channel and RGV alone. | [#160](https://github.com/VANvonZHANG/rgv/pull/160) |
 
-Start with standard projects that use registered packages and stdlibs. With Julia selected and the required registry inputs available, a project needs only `Project.toml`. The goal is for one `rgv sync` or `rgv instantiate` to solve, write the Manifest and install. Pixi remains the first choice. Only the Julia provider varies across the three paths. All use the same Rust restore code without Pkg.
+[Plain restore tests](tests/plain_restore.py) cover both formats. The [provider comparison](tests/codec_providers.py) keeps the [CodecZstd example](examples/pixi-zstd/app) intact. It checks CodecZstd 0.8.7, `Zstd_jll 1.5.7+2`, library version 10507 and all 256 round-trip bytes on Julia 1.12.7.
+
+#### Planned support for local packages, Git and workspaces
+
+Today, given a supported Manifest with a relative path, run `rgv sync --locked` or `rgv instantiate --locked`. For a new project like this one, the current solver rejects the source declaration.
+
+```toml
+[deps]
+OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
+
+[sources]
+OceanTools = { path = "../OceanTools" }
+```
+
+After B6, run `rgv sync` or `rgv instantiate` without first creating a Manifest in Pkg. B7 will also accept a Git source in place of the path, for example `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`. B8 will accept a workspace root like this one.
+
+```toml
+[workspace]
+projects = ["Ocean", "Atmosphere", "Coupler"]
+```
+
+The commands keep their roles. With Julia, sources and registry inputs available, either restore command will solve and install. A valid lock skips the solve. `--locked` requires a valid lock and never rewrites it. Failures return native errors. `rgv resolve` previews, `rgv lock` writes without installing, and `rgv update [NAME]` upgrades a current lock for review. Users declare dependencies in Julia project files. RGV leaves those files unchanged.
+
+Delivery follows the table order. B7 and B8 each need B6. Neither depends on the other.
 
 | Planned task | Direct prerequisites | Acceptance criteria |
 | --- | --- | --- |
-| B1. Share the restore entry point | Existing strict restore | Install a current lock without a solve, unnecessary registry access or a rewrite. With `--locked`, both commands reject missing or stale locks before solving, writing or installing. Keep existing commands and hook trust rules. |
-| B2. Create a missing lock | B1 | Reuse `lock` to write the selected Manifest 2.1 for Julia 1.13, then install. Check default, versioned and explicit paths. A repeat leaves the lock intact. |
-| B3. Refresh a stale lock | B2 | Change only necessary entries after dependency or `compat` edits. Preserve compatible versions and pins. Report corrupt locks, conflicts, wrong targets and unsupported sources. Failure preserves the old lock and verified cache for a retry. |
-| B4. Write locks for Julia 1.12 | B3 | Create and refresh Manifest 2.0 for Julia 1.12.7. Keep 2.1 for Julia 1.13. Use matching Julia and Pkg versions to read, restore and run independent copies. Keep the checked-in locks intact. |
-| B5. Compare ordinary restores | B4, D5, E3 | Run both plain commands with real Pixi, an installed Juliaup channel and RGV alone. Keep the existing `--locked` checks. |
-
-B5 uses isolated copies of [the same project](examples/pixi-zstd/app), a fixed registry snapshot and real objects. Check that new locks select CodecZstd 0.8.7 and `Zstd_jll 1.5.7+2` on Julia 1.12.7. Prepare online, block network access externally and confirm the block with a known request. Restore offline, retry after a failure and trace restore to rule out Pkg calls. Check lock integrity, the loaded package and library paths, Zstd version 10507 and all 256 round-trip bytes. Keep the Pixi prefix read-only and `pixi.lock` byte-identical.
-
-#### After ordinary restore
-
-Extend A and B to solve complex sources from scratch, then implement native precompilation and remove production Pkg calls in F. Explicit `precompile` may still use Pkg during B1 through B5. E4 binary reuse and E5 plugin evaluation remain optional.
-
-Store raw General or private registry snapshots by registry UUID and tree. Supply generic resolvo with Julia UUIDs, versions including JLL build numbers, target stdlibs, compat predicates, weak dependencies and candidate ordering. Extend the existing [registry rules](src/resolver/registry.rs), [version ordering](src/resolver/versions.rs) and [compat parsing](src/resolver/compat.rs). The writer must preserve source identity, pins, dependencies, weakdeps/extensions and workspace relationships.
-
-**Done when** fixed Julia/Pkg and registry inputs agree on the expected UUIDs, versions and trees for reference cases. Cover same-name/different-UUID packages, optional weak dependencies, activated extensions, path declaration changes, Git, pins, workspace and unsatisfiable cases with a conflict chain. Preview may cache solver metadata. It writes no project files, locks, package sources or Artifacts. Repeated lock on a current graph keeps original bytes. Julia loads from the result and Pkg reads and restores a copy. Serialize competing writers and inject interruption during lock replacement. A retry must yield a complete Manifest for the current project.
+| B6. Local packages | B5 | Solve a package root and relative path sources with registry packages and stdlibs. Read each package's dependencies and compatibility bounds. Resolve paths from the declaring project and write them relative to the selected Manifest. Move the checkout, edit code and load in place. Reject missing paths and mismatched names, UUIDs or sources. |
+| B7. Git sources | B6 | Read metadata at a branch or commit and optional subdirectory. Lock and verify the selected tree. Reuse it offline and keep it when a branch advances until an eligible update or declaration change. Support local repositories, `file://` and public HTTPS without user credentials or trust changes. |
+| B8. Workspaces | B6 | From the root or any member, solve all dependencies, local member references and compatibility bounds into the same selected Manifest. Identify the member and package on conflict. |
+| B9. Refresh and update | B7, B8 | Detect edits to local dependencies, sources, revisions and members. Keep compatible choices, source constraints and valid pins. Respect named and full update scopes. Reject drift in strict mode. Distinguish stale locks from corruption, wrong targets and conflicts. Preserve the old lock and verified cache on failure. Retry and repeat without extra changes. |
+| B10. Mixed project | B9 | Combine a path, Git subdirectory, workspace and registry package. Compare both commands against matching Pkg in separate copies on Julia 1.12 and 1.13. Exercise real Pixi first, installed Juliaup and RGV alone. Check creation, refresh, locked restore, relocation, blocked network, retry, loaded paths and results. Trace restores for Pkg calls. Protect the Pixi prefix, `pixi.lock`, example locks and B1 through B5 checks. |
 
 ### C. Update selected packages and retire the prototype solver
 
@@ -102,7 +121,7 @@ Keep the [preview](tests/resolve.py) and [public workflow](tests/workflow.py) re
 
 ### D. Manage Julia runtimes
 
-The official installer supports Linux x86-64 with glibc. D5 uses Manifest 2.0 and Julia 1.12.7. The native writer currently supports only Julia 1.13 and Manifest 2.1. B4 adds planned support for writing 2.0 on Julia 1.12.
+The official installer supports Linux x86-64 with glibc. D5 uses Manifest 2.0 and Julia 1.12.7. Since B4, Rust writes Manifest 2.0 for Julia 1.12 and 2.1 for 1.13.
 
 | Path | Who provides Julia | What RGV does |
 | --- | --- | --- |
@@ -138,11 +157,11 @@ All paths read `Project.toml` and the selected Manifest. None requires `rgv.lock
 
 ### F. Warm with Julia and remove Pkg from production
 
-Explicit precompilation currently uses Pkg. With `JULIA_PKG_OFFLINE=true`, it skips implicit installation. Removing Pkg still depends on plain native restore and the core A through D paths. E1 through E3 are complete. E4 and E5 are optional.
+Explicit precompilation currently uses Pkg. With `JULIA_PKG_OFFLINE=true`, it skips implicit installation. Native precompilation and removal of Pkg from production follow B10. E4 binary reuse and E5 plugin evaluation are optional.
 
 Users can run directly or warm explicitly with `precompile --jobs N`. Reuse [process and exit-code handling](src/main.rs) and the [StaticArrays assertions](profiles/precompile/StaticArrays/smoke.jl). The plan is for Rust to schedule packages, applicable extensions and required build steps. The selected Julia would produce and validate compiled caches. Test module initialization, triggered extensions, failed builds, precompile failures and invalidation after source or compile-time preferences change.
 
-**Exit test.** Prepare one project with only Project and a fixed registry snapshot, and another with an existing lock. Seed the required objects, disconnect the network, use an empty first writable depot and cover both standalone and Pixi. Solve or read the lock, install, precompile and run real assertions. For fixtures that do not themselves depend on Pkg, trace child arguments and module loads in every managed Julia helper, including at startup and exit. Inject a conflict, damaged object and unsupported hook. Each must return its native failure without invoking Pkg. Remove production Pkg instantiate/precompile calls and fallback switches. Rerun against the release binary. Independent Pkg comparison tests can remain. Report package-authored imports separately from rgv's own calls.
+**Exit test.** Prepare one project with only Project and a fixed registry snapshot, and another with an existing lock. Seed the required objects, disconnect the network, use an empty first writable depot and cover both standalone and Pixi. Solve or read the lock, install, precompile and run real assertions. For fixtures that do not themselves depend on Pkg, trace child arguments and module loads in every managed Julia helper, including at startup and exit. Inject a conflict, damaged object and unsupported hook. Each must return its native failure without invoking Pkg. Remove the remaining Pkg warm-up code. Rerun against the release binary. Independent Pkg comparison tests can remain. Report package-authored imports separately from rgv's own calls.
 
 ## 4. Filesystem and lock acceptance tests
 
