@@ -2,7 +2,7 @@
 
 [English roadmap](ROADMAP.md)
 
-**三条路径已通过带 `--locked` 的本地离线对照。** 在 Linux x86-64（glibc）上，优先用 Pixi。已有 Juliaup 通道或只安装 RGV 的用户也能运行[同一个 CodecZstd 项目](examples/pixi-zstd/app)。[验收改动 #147](https://github.com/VANvonZHANG/rgv/pull/147) · [复现步骤](https://github.com/VANvonZHANG/rgv/blob/e95a5f13204ecb764db17ea9488a4b29923cd652/tests/README.md#compare-three-offline-restores-of-the-same-project)
+优先用 Pixi。选好 Julia 并备好注册表输入后，只有注册表包和标准库的项目可以只凭 `Project.toml` 运行 `rgv sync` 或 `rgv instantiate`。Rust 在缺锁时建锁，锁过期时刷新，有效时直接安装并保留原字节。[普通恢复](https://github.com/VANvonZHANG/rgv/pull/160) · [严格恢复](https://github.com/VANvonZHANG/rgv/pull/147)
 
 **运行时分工。** Pixi 管理命名环境和 `pixi.lock`。使用 Juliaup 时选择已安装的通道。RGV 也可以自行安装官方 Julia。三条路径都用同一个 Rust 安装器按锁恢复 Julia 包，默认使用 JLL 的原生 Artifact。
 
@@ -12,9 +12,9 @@
 
 | 状态 | 能力 | 接手时要知道的事实与证据 |
 | --- | --- | --- |
-| 已实现 | 试算、写锁与升级 | `resolve` 用 resolvo 只读试算。Julia 1.13 上，`lock` 生成或刷新 Manifest 2.1，`update [NAME]` 定向或全量升级。三个命令均保留已固定的注册表包，安装需单独执行。工作区、来源覆盖、路径及 Git 依赖仍用 Pkg 求解。[求解器](src/resolver/resolvo.rs) · [写锁](src/resolver/manifest.rs) · [CLI 回归](tests/workflow.py) |
+| 已实现 | 试算、写锁与升级 | `resolve` 预览解。`lock` 为 Julia 1.12 写 Manifest 2.0，为 1.13 写 2.1。`update [NAME]` 从有效锁升级。安装另行执行。[写锁](src/resolver/manifest.rs) · [CLI 回归](tests/workflow.py) |
 | 已实现 | 注册表快照 | 按 UUID 和 Git 树哈希校验快照。离线复用时重新校验，损坏后可联网补齐。[快照](src/resolver/registry/snapshot.rs) · [示例](README.md#reuse-a-verified-registry-snapshot) |
-| 已实现 | 同步、预热、执行 | 不带 `--locked` 的 `sync` 调用 `Pkg.instantiate()` 并关闭自动预编译。`precompile --jobs N` 设置 worker 数并调用严格的 `Pkg.precompile`。`run` 直接启动指定 Julia，传递项目、脚本参数和退出状态。可指定首个可写 depot，再追加可信共享 depot。[CLI 与 depot 拼装](src/main.rs) |
+| 已实现 | 同步、预热、执行 | 两条恢复命令共用 Rust 实现。只有显式 `precompile` 调用 Pkg 预热。`run` 转发脚本参数和退出状态。[CLI 与 depot](src/main.rs) |
 | 已实现 | 现有 Conda 安装命令 | Linux x86-64 上，`rgv provision` 用 Rattler 安装所选 Manifest 指定的 Julia 1.12 发行版和系统依赖，再用安装后的标准库校验 Manifest。[运行时安装](src/resolver/provision.rs) · [命令行测试](tests/provision.rs) |
 | 仅实验验证 | 固定快照的试算、元数据和源码复用 | Linux x86-64、Julia 1.13.2 下，StochParticles 的 304 个非标准库包在该快照上与 Pkg 选出的 UUID、版本一致。另一组 JSON 实验验证了四棵源码树的离线复用。可重放成功与冲突两类输入。[报告](profiles/2026-12-10/report.md) · [重放材料和测量条件](profiles/README.md) |
 | 仅实验验证 | 加载、缓存和跨语言环境 | StaticArrays 的五组冷热试验校验了计算、参数和缓存写入。另有 Linux x86-64 上 Zstd 原生 Artifact 与手工 Conda 覆盖的实际加载记录，以及 Pixi 在已有 Conda 缓存、预热 depot 上运行 CodecZstd 的往返测试。三者分别检验 Julia 缓存、二进制来源和任务调用。[StaticArrays 夹具与数据](profiles/precompile/README.md) · [Zstd 和 Pixi 实验摘要](docs/native-design.md#observations-used-to-design-acceptance-tests) |
@@ -22,7 +22,7 @@
 | 已实现 | 官方 Julia 与现有通道 | Linux x86-64（glibc）上，`rgv julia install` 选择、校验和缓存官方 Julia。保留归档后可以离线重建。项目命令也可指定已有的可执行文件或 Juliaup 通道。[选择](src/resolver/runtime.rs) · [安装](src/resolver/runtime/official.rs) · [离线重放](tests/official_relocated.py) |
 | 已实现 | Pixi 已有环境离线运行 | Linux x86-64 上由 Pixi 0.86.0 提供 Julia 1.12.7。RGV 在只读环境中用备好的对象离线恢复、预编译和运行 CodecZstd。[样例](examples/pixi-zstd/README.md) · [重放](tests/pixi.py) · [双锁检查](tests/pixi_locks.py) |
 | 已实测 | 三条路径共用包缓存 | Pixi 0.86.0 使用已有只读环境，Juliaup 1.24.0 提供已安装通道，纯 RGV 离线重建官方 Julia。三者共用一次准备的包对象，分别用两个按锁命令恢复到六个空 depot。预编译和运行都使用 Julia 1.12.7。CodecZstd 0.8.7 加载 Zstd 10507，全部 256 个字节往返一致。断网阶段无联网尝试，项目与锁文件逐字节不变。[对照验收](https://github.com/VANvonZHANG/rgv/pull/147) |
-| 待开发 | 普通恢复 | `instantiate` 目前要求 `--locked`。两个普通恢复入口尚需接入原生写锁与安装流程。[子命令定义](src/main.rs) · [目标命令契约](docs/native-design.md#commands-and-locks) |
+| 部分支持 | 复杂来源 | 已能按有效锁恢复支持的本地路径、Git 树和工作区。仅在 Manifest 中记录路径可以安装。普通项目另在 `[sources]` 声明相同路径，即使有锁仍可能被拒绝。B6 至 B9 将补齐来源声明、从零求解和刷新。[路径](tests/locked_paths.py) · [Git](tests/locked_git.py) · [工作区](tests/locked_workspace.py) |
 | 待开发 | 不依赖 Pkg 的预编译 | 当前显式预编译仍调用 Pkg。[当前命令](src/main.rs) · [后续设计](docs/native-design.md#commands-and-locks) |
 
 **开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。用 [Zstd 夹具](zstd-smoke/README.md#check-the-rust-installer)验证两个严格恢复命令。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
@@ -61,7 +61,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. 后续里程碑与依赖
 
-C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。已有 Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。普通原生恢复和复杂来源求解仍待完成。
+C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。已有 Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。B1 至 B5 已完成，接下来依次交付 B6 至 B10。
 
 ### A · 扩展原生安装
 
@@ -75,29 +75,48 @@ C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安�
 
 ### B · 原生求解与写锁
 
-目前，`rgv resolve` 可预览变更，`rgv lock` 可为 Julia 1.13 写锁。普通 `sync` 仍调用 Pkg，`instantiate` 仍要求 `--locked`。
+#### 已完成的注册表包与标准库恢复
 
-#### 下一步 · 一条命令完成原生恢复
-
-计划先支持注册表包和标准库组成的普通项目。选好 Julia 并提供所需的注册表输入后，只凭 `Project.toml`，执行一次 `rgv sync` 或 `rgv instantiate` 即可求解、写锁并安装。优先使用 Pixi。三条路径只在 Julia 来源上有区别，恢复共用 Rust 逻辑，全程不调用 Pkg。
-
-| 计划任务 | 直接依赖 | 验收标准 |
+| 步骤 | 行为 | 证据 |
 | --- | --- | --- |
-| B1. 统一入口 | 现有严格恢复 | 有效锁直接安装，不求解、不打开多余的注册表、不改写锁。两条命令带 `--locked` 时遇到缺锁或过期均在求解、写入和安装前失败。保留现有命令和钩子信任规则。 |
-| B2. 生成缺失的锁 | B1 | 在 Julia 1.13 下复用 `lock` 写入选定的 Manifest 2.1，再安装。检查默认、版本化和显式路径。重跑不改写锁。 |
-| B3. 刷新过期的锁 | B2 | 依赖或 `compat` 变化时只改必要条目，保留兼容版本和固定版本。锁损坏、约束冲突、目标不符或来源不支持时明确报错。失败后旧锁及已验证缓存可用，修复后能重试。 |
-| B4. 为 Julia 1.12 写锁 | B3 | 用 Julia 1.12.7 生成和刷新 Manifest 2.0，保留 1.13 的 2.1。用对应版本的 Julia 和 Pkg 在独立副本上读锁、恢复并运行。保留仓库中的示例锁。 |
-| B5. 对照三条普通恢复路径 | B4、D5、E3 | 用真实 Pixi、已安装的 Juliaup 通道和纯 RGV 分别运行两条普通命令。保留原有 `--locked` 验收。 |
+| B1 | 共用原生安装器，`--locked` 拒绝缺锁和过期锁。 | [#155](https://github.com/VANvonZHANG/rgv/pull/155) |
+| B2 | 为 Julia 1.13 新建锁并安装。 | [#156](https://github.com/VANvonZHANG/rgv/pull/156) |
+| B3 | 刷新过期锁，保留兼容版本和固定包，恢复成功后才替换旧锁。 | [#158](https://github.com/VANvonZHANG/rgv/pull/158) |
+| B4 | 写入 Julia 1.12 的锁，两种格式均与 Pkg 对照。 | [#159](https://github.com/VANvonZHANG/rgv/pull/159) |
+| B5 | 在 Pixi、已有 Juliaup 通道和纯 RGV 下对照两条普通命令。 | [#160](https://github.com/VANvonZHANG/rgv/pull/160) |
 
-B5 使用[同一项目](examples/pixi-zstd/app)的隔离副本、固定注册表快照和真实对象。用 Julia 1.12.7 验证新锁中的 CodecZstd 0.8.7 和 `Zstd_jll 1.5.7+2`。联网准备后，在外部拦截网络，先用一次已知联网请求验证拦截生效。离线恢复并测试失败后重试，跟踪恢复过程以排除 Pkg 调用。核对锁的完整性、实际加载的包与库、Zstd 版本 10507 和全部 256 个字节的往返结果。Pixi 前缀保持只读，`pixi.lock` 字节不变。
+[普通恢复测试](tests/plain_restore.py)覆盖两种格式。[运行时对照](tests/codec_providers.py)保留 [CodecZstd 示例](examples/pixi-zstd/app)的原始文件。在 Julia 1.12.7 上核对 CodecZstd 0.8.7、`Zstd_jll 1.5.7+2`、库版本 10507 和全部 256 个字节的往返结果。
 
-#### 普通恢复之后
+#### 计划支持本地包、Git 和工作区
 
-接下来按 A 和 B 扩展复杂来源的全新求解，再按 F 实现原生预编译并移除生产流程中的 Pkg。此轮保留显式 `precompile` 对 Pkg 的调用。E4 的 Pixi 二进制复用和 E5 的插件评估均可选。
+现在，若已有受支持的相对路径锁，可以执行 `rgv sync --locked` 或 `rgv instantiate --locked`。对下面这样的新项目，当前求解器会拒绝来源声明。
 
-**实现与复用。** [快照读取器](src/resolver/registry/snapshot.rs)以注册表 UUID 和树哈希寻址 General 或私有注册表原始快照，复用[注册表 TOML 规则](src/resolver/registry.rs)、[版本排序](src/resolver/versions.rs)、[compat 解析](src/resolver/compat.rs)和 stdlib 识别。为通用 resolvo 提供 UUID 候选、Julia/JLL 版本、弱依赖、compat 及保留顺序，按原生格式写 project_hash、树、来源、依赖、weakdeps、extensions、pin 与 workspace 信息。
+```toml
+[deps]
+OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
 
-**验收。** 固定 Julia 和快照，以 Pkg 作独立对照：比较已知解的 UUID、版本、树，报告冲突链。覆盖同名不同 UUID、JLL 构建号、弱依赖可缺席、扩展可加载，以及 Git、开发包声明变化和 workspace。预览前后项目字节不变且不安装。有效锁再次 `lock` 保持原字节。修改 compat 只改必要条目。新锁由 Julia 加载，并经 Pkg 在项目副本读取、恢复。串行提交写锁。在写临时文件和替换文件时注入故障，重试后所选 Manifest 必须完整且对应当前项目。
+[sources]
+OceanTools = { path = "../OceanTools" }
+```
+
+B6 完成后，直接执行 `rgv sync` 或 `rgv instantiate`，无需先用 Pkg 建锁。B7 将允许把路径一行换成 Git 来源，例如 `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`。B8 将支持如下工作区根项目。
+
+```toml
+[workspace]
+projects = ["Ocean", "Atmosphere", "Coupler"]
+```
+
+命令分工保持不变。选好 Julia 并提供源码和注册表输入后，任一恢复命令都将求解并安装。有效锁跳过求解。`--locked` 要求有效锁，绝不改写。失败直接报告原生错误。`rgv resolve` 只预览，`rgv lock` 写锁不安装，`rgv update [NAME]` 从有效锁升级，供安装前审查。用户在 Julia 项目文件中声明依赖，RGV 不改写项目文件。
+
+按表中顺序交付。B7 和 B8 都需要 B6，两者互不依赖。
+
+| 计划任务 | 直接前置 | 验收标准 |
+| --- | --- | --- |
+| B6 本地包 | B5 | 将根包、相对路径来源与注册表包、标准库一起求解。读取各包的实际依赖和兼容条件。按声明所在项目解析路径，按所选 Manifest 的位置写相对路径。整体搬迁、编辑源码后仍能就地加载。路径缺失或包名、UUID、来源不符时报错。 |
+| B7 Git 来源 | B6 | 读取分支或提交下指定子目录或仓库根的包元数据。锁定并校验实际源码树，离线复用。分支前进后仍按锁安装，直到更新范围包含该包或声明改变。支持本地仓库、`file://` 与公开 HTTPS，不读用户凭据，不改信任设置。 |
+| B8 工作区 | B6 | 从根或任一成员出发，将全部依赖、成员间的本地引用和兼容条件联合求解，写入同一份选定的 Manifest。冲突须指明成员与包。 |
+| B9 刷新与升级 | B7、B8 | 识别本地依赖、来源、修订和成员声明的改动。保留兼容选择、来源约束和有效的固定包。遵循定向与全量升级范围。严格模式拒绝漂移。区分过期、损坏、错误目标与冲突。失败保留旧锁和已校验缓存，重试成功后重复执行无额外改动。 |
+| B10 混合项目 | B9 | 混合路径包、Git 子目录、工作区和注册表包。在 Julia 1.12、1.13 下，用独立副本与对应 Pkg 对照两条命令。优先实测 Pixi，再测已有 Juliaup 和纯 RGV。覆盖建锁、刷新、按锁恢复、迁移、断网和重试。核对加载路径与结果，跟踪恢复以排除 Pkg 调用。保护 Pixi 前缀、`pixi.lock`、示例锁和 B1 至 B5 回归。 |
 
 ### C · 定向更新与原型退役
 
@@ -107,7 +126,7 @@ B5 使用[同一项目](examples/pixi-zstd/app)的隔离副本、固定注册表
 
 ### D · 管理 Julia 运行时
 
-官方安装器支持 Linux x86-64（glibc）。D5 使用 Manifest 2.0 和 Julia 1.12.7。目前只有 Julia 1.13 可原生写锁，格式为 Manifest 2.1。B4 计划补齐 1.12 的 2.0 写锁。
+官方安装器支持 Linux x86-64（glibc）。D5 使用 Manifest 2.0 和 Julia 1.12.7。B4 已为 Julia 1.12 实现原生写锁，格式为 Manifest 2.0。Julia 1.13 使用 2.1。
 
 | 使用路径 | 谁提供 Julia | RGV 的职责 |
 | --- | --- | --- |
@@ -143,7 +162,7 @@ B5 使用[同一项目](examples/pixi-zstd/app)的隔离副本、固定注册表
 
 ### F · Julia 预热与 Pkg 退出
 
-当前显式预编译仍调用 Pkg。设置 `JULIA_PKG_OFFLINE=true` 会跳过隐式安装。移除 Pkg 仍依赖普通原生恢复和 A 至 D 的核心路径。E1 至 E3 已完成，E4 和 E5 可选。
+当前显式预编译仍调用 Pkg。设置 `JULIA_PKG_OFFLINE=true` 会跳过隐式安装。B10 之后再实现原生预编译并从生产流程移除 Pkg。E4 二进制复用与 E5 插件评估均可选。
 
 `precompile --jobs N` 显式预热，`run` 在新进程执行脚本并转发参数和退出码。用户也可以直接运行，由 Julia 按需编译。
 
@@ -151,7 +170,7 @@ B5 使用[同一项目](examples/pixi-zstd/app)的隔离副本、固定注册表
 
 **验收。** 测扩展触发、初始化副作用、失败的构建和预热、源码或编译期 preferences 变化后缓存失效。错误须定位到包，保留子进程失败状态。执行下述退出检查，再删过渡后端并以发布构建重跑。
 
-**Pkg 退出检查（目标行为）。** 准备两套输入：只有 Project 和固定注册表快照的项目，以及已锁定的项目。预先备齐所需对象，再断网，分别使用空的首个可写 depot，走完“求解并写锁 / 直接读锁 → 安装 → 预热 → 执行断言”。独立、Pixi 模式均记录所选运行时、锁摘要和后端。用自身不依赖 Pkg 的小包，在每个受管理的 Julia 进程入口和结束时检查已加载模块并记录加载事件。结合子进程参数追踪和生产源码审计，确认管理路径未导入或调用 Pkg。故意损坏对象、制造冲突和提供不支持的钩子，均须报告原生错误，追踪中不得出现切换后端。删除普通实例化及批量预热的 Pkg 片段，移除回退开关。测试可独立启动 Pkg 作兼容性对照。用户脚本或第三方构建钩子显式依赖 Pkg 时单列包名与调用方。[退出条件与兼容界限](docs/native-design.md)
+**Pkg 退出检查（目标行为）。** 准备两套输入：只有 Project 和固定注册表快照的项目，以及已锁定的项目。预先备齐所需对象，再断网，分别使用空的首个可写 depot，走完“求解并写锁 / 直接读锁 → 安装 → 预热 → 执行断言”。独立、Pixi 模式均记录所选运行时、锁摘要和后端。用自身不依赖 Pkg 的小包，在每个受管理的 Julia 进程入口和结束时检查已加载模块并记录加载事件。结合子进程参数追踪和生产源码审计，确认管理路径未导入或调用 Pkg。故意损坏对象、制造冲突和提供不支持的钩子，均须报告原生错误，追踪中不得出现切换后端。删除剩余的 Pkg 预热代码。测试可独立启动 Pkg 作兼容性对照。用户脚本或第三方构建钩子显式依赖 Pkg 时单列包名与调用方。[退出条件与兼容界限](docs/native-design.md)
 
 ## 4. 路径与锁的验收
 
