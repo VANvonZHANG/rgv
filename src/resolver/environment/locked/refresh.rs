@@ -62,6 +62,22 @@ pub(in crate::resolver) fn current_manifest(
             "registry identity mismatch for {name}"
         );
     }
+    if current {
+        for (&uuid, package) in &packages {
+            if let Source::Tree {
+                version,
+                tree,
+                origin: Origin::Git(source),
+            } = &package.source
+            {
+                let (cache, offline) = registry.git.as_ref().context("missing Git cache")?;
+                let verified =
+                    super::super::sources::git_package(cache, *offline, source, None, Some(*tree))
+                        .with_context(|| format!("verify {} ({uuid}, {tree})", package.name))?;
+                package.check_git(uuid, version, &verified.root)?;
+            }
+        }
+    }
     let ordinals = check_sources(registry, &packages)?;
     check_links(&lock, registry, &ordinals)?;
     Ok(current.then_some(CurrentManifest {

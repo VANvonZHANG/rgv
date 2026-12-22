@@ -91,9 +91,13 @@ pub(super) fn restore(
                     ),
                     Origin::Git(source) => Fetch::Git(source),
                 };
-                store
-                    .install(depots, &paths, id, fetch)
-                    .with_context(|| format!("install {} {version} ({uuid}, {id})", package.name))?
+                let root = store.install(depots, &paths, id, fetch).with_context(|| {
+                    format!("install {} {version} ({uuid}, {id})", package.name)
+                })?;
+                if matches!(origin, Origin::Git(_)) {
+                    package.check_git(uuid, version, &root)?;
+                }
+                root
             }
         };
         if root.join("deps/build.jl").try_exists()? {

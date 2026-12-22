@@ -61,6 +61,23 @@ def local_changes(root, julia, registry, url, requests):
         @assert realpath(pathof(OceanTools)) == realpath(raw"{alternate}/src/OceanTools.jl")
     """)
 
+    core = shutil.copytree(root.parent / "sources/CoreLib/2.0.0", root / "Core")
+    metadata = alternate / "Project.toml"
+    metadata.write_text(metadata.read_text() + '[sources]\nCoreLib = {path = "../Core"}\n')
+    run("sync", app, depot, env, *options)
+    core.rename(root / "Moved")
+    metadata.write_text(metadata.read_text().replace("../Core", "../Moved"))
+    restore("sync", app, depot, env, succeeds=False)
+    run("instantiate", app, depot, env, *options, "--offline")
+    assert entries(lock)["CoreLib"]["path"] == "../Moved"
+
+    (alternate / "src/OceanTools.jl").rename(alternate / "src/Ocean.jl")
+    metadata.write_text('entryfile = "src/Ocean.jl"\n' + metadata.read_text())
+    restore("instantiate", app, depot, env, succeeds=False)
+    run("sync", app, depot, env, *options, "--offline")
+    assert entries(lock)["OceanTools"]["entryfile"] == "src/Ocean.jl"
+    julia_run(julia, app, depot, SMOKE.replace("1.0.0", "2.0.0"))
+
     (app / "Project.toml").write_text(APP.replace("../OceanTools", str(package)))
     run("lock", app, depot, env, *options, error="relative")
     (app / "Project.toml").write_text(APP.replace("[deps]", "[extras]"))
@@ -126,6 +143,16 @@ def git_changes(root, julia, registry, url):
         restore("sync", app, depot, env, "--offline")
         julia_run(julia, app, depot, LOAD.replace("42", str(value)))
 
+    original = lock.read_text()
+    for broken in (original.replace(tree, "0" * 40),
+                   original.replace('deps = ["CoreLib", "Libdl"]', 'deps = ["Libdl"]')):
+        assert broken != original
+        lock.write_text(broken)
+        restore("sync", app, depot, env, succeeds=False)
+        run("update", app, depot, env, "OceanTools", *options, error="OceanTools")
+        run("lock", app, depot, env, *options, error="OceanTools")
+        assert lock.read_text() == broken
+    lock.write_text(original)
     (repo / SUBDIR / "Project.toml").write_text(PACKAGE.replace("Libdl", "WrongLib"))
     commit(repo, 46)
     prior = lock.read_bytes()
