@@ -221,7 +221,7 @@ fn pinned_target(
     check_compat(projects, &version, "[rgv] julia")?;
     let explicit = projects[root].manifest.as_deref();
     let path = manifest_destination(root, &version, explicit);
-    let lock = if explicit.is_none() && !path.try_exists()? {
+    let lock = if (!check_lock || explicit.is_none()) && !path.try_exists()? {
         None
     } else {
         let selected = manifest_release(&path)?;
@@ -336,19 +336,25 @@ fn install_manifest(root: &Path, explicit: Option<&Path>) -> io::Result<(PathBuf
     selected.ok_or_else(|| io::Error::other(format!("missing Manifest in {}", root.display())))
 }
 
+pub(in crate::resolver) enum RestoreState {
+    Current(LockedProject),
+    Missing(PathBuf),
+}
+
+impl RestoreState {
+    pub(in crate::resolver) fn require_current(self) -> io::Result<LockedProject> {
+        match self {
+            Self::Current(project) => Ok(project),
+            Self::Missing(path) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("missing Manifest at {}", path.display()),
+            )),
+        }
+    }
+}
+
 pub(crate) fn read_for(dir: &Path, version: &Release) -> io::Result<LockedProject> {
-    read_with(dir, version, |path| {
-        read_toml(path).map_err(|err| {
-            if err.kind() == io::ErrorKind::NotFound {
-                io::Error::new(
-                    err.kind(),
-                    format!("missing Manifest at {}", path.display()),
-                )
-            } else {
-                err
-            }
-        })
-    })
+    read_state(dir, version, None)?.require_current()
 }
 
 pub(in crate::resolver) fn hash_for(dir: &Path) -> io::Result<String> {
@@ -366,30 +372,38 @@ pub(in crate::resolver) fn validate_bytes(
     stdlibs: &HashMap<String, Builtin>,
     bytes: &[u8],
 ) -> io::Result<()> {
-    let lock = read_with(dir, version, |_| {
-        toml::from_slice(bytes).map_err(io::Error::other)
-    })?;
-    lock.validate(version, stdlibs)?;
+    read_state(dir, version, Some(bytes))?
+        .require_current()?
+        .validate(version, stdlibs)?;
     Ok(())
 }
 
-fn read_with(
+pub(in crate::resolver) fn read_state(
     dir: &Path,
     version: &Release,
-    read_lock: impl FnOnce(&Path) -> io::Result<Manifest>,
-) -> io::Result<LockedProject> {
+    candidate: Option<&[u8]>,
+) -> io::Result<RestoreState> {
     let dir = super::workspace_root(dir)?;
     let projects = workspace::collect(dir)?;
     let project = &projects[dir];
     let requirements = Requirements::from_projects(&projects)?;
     let manifest = manifest_destination(dir, version, project.manifest.as_deref());
-    let lock = read_lock(&manifest)?;
+    let lock = match candidate {
+        Some(bytes) => toml::from_slice(bytes).map_err(io::Error::other)?,
+        None => match read_toml(&manifest) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok(RestoreState::Missing(manifest));
+            }
+            result => result?,
+        },
+    };
     LockedProject {
         manifest,
         requirements,
         lock,
     }
     .checked(version, &projects, project)
+    .map(RestoreState::Current)
 }
 
 impl LockedProject {

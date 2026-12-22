@@ -96,7 +96,7 @@ impl Files {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Builtin {
     pub(super) name: String,
     pub(super) version: String,
