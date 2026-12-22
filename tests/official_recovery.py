@@ -22,7 +22,7 @@ SHA256 = "4e7e9e776634d24835250de67cde39b0d4af15bc432eb20697e6be6c28ea69e8"
 SIZE = 289971949
 
 
-def release_server(root):
+def release_server(root, *, index_responses=None):
     mirror = root / "mirror"
     archive = mirror / ARCHIVE.lstrip("/")
     archive.parent.mkdir(parents=True)
@@ -45,6 +45,17 @@ def release_server(root):
     tls.load_cert_chain(cert, key)
 
     class Proxy(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/bin/versions.json" or not index_responses:
+                return super().do_GET()
+            status, body = index_responses.pop(0)
+            self.send_response(status)
+            if status == 302:
+                self.send_header("Location", "/unexpected")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_CONNECT(self):
             if self.path != f"{HOST}:443":
                 self.send_error(403)
