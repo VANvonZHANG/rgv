@@ -122,7 +122,7 @@ fn only_publishes_a_verified_distribution_without_overwriting_an_installation() 
         format!("[deps]\nTOML = '{uuid}'"),
     )
     .unwrap();
-    let hash = locked::hash_for(&parent).unwrap();
+    let hash = locked::hash_for(&parent, &Release::parse("1.12.7").unwrap()).unwrap();
     let lock = |version: &str| {
         let manifest = format!(
             "julia_version = '1.12.7'

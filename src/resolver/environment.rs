@@ -9,6 +9,7 @@ use std::{env, fs, io};
 use uuid::Uuid;
 
 pub(super) mod locked;
+mod sources;
 
 pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
     ["JuliaProject.toml", "Project.toml"]
@@ -34,7 +35,7 @@ struct ProjectFile {
     extras: BTreeMap<String, Uuid>,
     compat: BTreeMap<String, String>,
     targets: BTreeMap<String, Vec<String>>,
-    sources: toml::Table,
+    sources: BTreeMap<String, sources::Declaration>,
     workspace: Workspace,
     rgv: toml::Table,
 }
@@ -212,7 +213,11 @@ fn check_links(links: &Links, weak: bool, entries: &Entries) -> io::Result<()> {
     Ok(())
 }
 
-fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<LockedVersion>> {
+fn manifest(
+    path: &Path,
+    builtins: &HashMap<String, Builtin>,
+    packages: &mut sources::Packages,
+) -> io::Result<Vec<LockedVersion>> {
     let mut raw: toml::Table = match read_toml(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         other => other?,
@@ -240,11 +245,19 @@ fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Vec<
     let mut locked = Vec::new();
     for (name, group) in entries {
         for e in group {
-            if e.path.is_some() {
-                return Err(io::Error::other(format!(
-                    "{name} ({}) uses an unsupported path for dependency previews",
-                    e.uuid
-                )));
+            if let Some(local) = &e.path {
+                if e.tree.is_some() || local.is_empty() || Path::new(local).is_absolute() {
+                    return Err(io::Error::other(format!(
+                        "{name}: invalid local path in Manifest"
+                    )));
+                }
+                let base = path.parent().unwrap();
+                if !packages.fixed.contains_key(&e.uuid.to_string()) {
+                    let root = base.join(local).canonicalize().map_err(|err| {
+                        io::Error::other(format!("{name}: missing path {local}: {err}"))
+                    })?;
+                    packages.add(&name, e.uuid, root, base)?;
+                }
             }
             if e.url.is_some() {
                 return Err(io::Error::other(format!(
@@ -358,11 +371,6 @@ fn project_metadata(dir: &Path) -> io::Result<ProjectFile> {
 
 pub(super) fn write_destination(dir: &Path, version: &Release) -> io::Result<PathBuf> {
     let project = read_project(dir, version)?;
-    if project.name.is_some() && project.uuid.is_some() {
-        return Err(io::Error::other(
-            "writing a package project's local root entry is unsupported",
-        ));
-    }
     Ok(manifest_destination(
         dir,
         version,
@@ -378,9 +386,6 @@ fn read_project(dir: &Path, version: &Release) -> io::Result<ProjectFile> {
         return Err(io::Error::other(
             "workspace projects are outside this resolver's supported inputs",
         ));
-    }
-    if !p.sources.is_empty() {
-        return Err(io::Error::other("[sources] requires Pkg's resolver"));
     }
     Ok(p)
 }
@@ -419,6 +424,31 @@ fn validate_project(p: &mut ProjectFile) -> io::Result<()> {
     Ok(())
 }
 
+impl ProjectFile {
+    fn requirements(&self) -> io::Result<Vec<Requirement>> {
+        let mut specs = HashMap::new();
+        for (name, raw) in &self.compat {
+            specs.insert(name.as_str(), project_ranges(raw)?);
+        }
+        let ranges = |name: &str| specs.get(name).cloned().unwrap_or_else(|| vec!["*".into()]);
+        let mut reqs = vec![Requirement {
+            uuid: JULIA.into(),
+            optional: false,
+            spec: ranges("julia"),
+        }];
+        for (table, optional) in [(&self.deps, false), (&self.weakdeps, true)] {
+            for (name, id) in table {
+                reqs.push(Requirement {
+                    uuid: id.to_string(),
+                    optional,
+                    spec: ranges(name),
+                });
+            }
+        }
+        Ok(reqs)
+    }
+}
+
 pub(super) fn load(
     dir: &Path,
     version: &Release,
@@ -426,27 +456,23 @@ pub(super) fn load(
     update: Option<NamedUpgrade>,
 ) -> io::Result<SolveTask> {
     let p = read_project(dir, version)?;
-    let mut specs = HashMap::new();
-    for (name, raw) in &p.compat {
-        specs.insert(name.as_str(), project_ranges(raw)?);
-    }
-    let ranges = |name: &str| specs.get(name).cloned().unwrap_or_else(|| vec!["*".into()]);
-    let mut reqs = vec![Requirement {
-        uuid: JULIA.into(),
-        optional: false,
-        spec: ranges("julia"),
-    }];
-    for (table, optional) in [(&p.deps, false), (&p.weakdeps, true)] {
-        for (name, id) in table {
-            reqs.push(Requirement {
-                uuid: id.to_string(),
-                optional,
-                spec: ranges(name),
-            });
-        }
-    }
     let destination = manifest_destination(dir, version, p.manifest.as_deref());
-    let locked = manifest(&destination, registry.builtins())?;
+    let base = destination.parent().unwrap();
+    let mut reqs = p.requirements()?;
+    let mut packages = sources::Packages::default();
+    if let (Some(name), Some(id)) = (&p.name, p.uuid) {
+        packages.add(name, id, dir.canonicalize()?, base)?;
+        reqs.push(Requirement {
+            uuid: id.to_string(),
+            optional: false,
+            spec: vec!["*".into()],
+        });
+    }
+    for (name, id, path) in p.paths(dir)? {
+        packages.add(name, id, path, base)?;
+    }
+    let locked = manifest(&destination, registry.builtins(), &mut packages)?;
+    registry.set_fixed(packages.fixed)?;
     Ok(SolveTask {
         project: p.name.unwrap_or_else(|| "project".into()),
         julia: version.to_string(),

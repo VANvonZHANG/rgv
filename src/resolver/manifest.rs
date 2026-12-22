@@ -84,6 +84,7 @@ fn package_metadata(
             Source::Registered { tree } => {
                 source(uuid, tree).with_context(|| format!("verify {name} ({uuid}, {tree})"))?
             }
+            Source::Path { root, .. } => root.clone(),
             Source::Stdlib => registry.builtins()[id].directory.clone(),
         };
         let path = environment::project_file(&root)
@@ -100,7 +101,8 @@ fn package_metadata(
             );
         } else {
             ensure!(
-                matches!(package.source, Source::Stdlib),
+                matches!(package.source, Source::Stdlib)
+                    || matches!(package.source, Source::Path { .. }) && package.version == "0.0.0",
                 "missing source version for {name}"
             );
         }
@@ -166,7 +168,7 @@ fn generate(
             "updating requires a current Manifest, run `rgv lock` first"
         );
     }
-    let hash = locked::hash_for(dir)?;
+    let hash = locked::hash_for(dir, version)?;
     let mut registry = open_registry()?;
     let current = match inputs.original_bytes() {
         Some(bytes) => locked::current_manifest(dir, version, &mut registry, bytes, &hash)?,

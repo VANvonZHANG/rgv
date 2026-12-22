@@ -59,15 +59,19 @@ pub(super) fn render(
             if let Some(entry) = &metadata.entryfile {
                 writeln!(out, "entryfile = {}", quoted(entry))?;
             }
-            if let Source::Registered { tree } = &pkg.source {
-                registered = true;
-                writeln!(out, "git-tree-sha1 = {}", quoted(tree))?;
-                if metadata.pinned {
-                    writeln!(out, "pinned = true")?;
+            match &pkg.source {
+                Source::Registered { tree } => {
+                    registered = true;
+                    writeln!(out, "git-tree-sha1 = {}", quoted(tree))?;
                 }
-                if format == "2.1" {
-                    writeln!(out, "registries = {}", quoted(&registry.name))?;
-                }
+                Source::Path { path, .. } => writeln!(out, "path = {}", quoted(path))?,
+                Source::Stdlib => {}
+            }
+            if metadata.pinned {
+                writeln!(out, "pinned = true")?;
+            }
+            if format == "2.1" && matches!(pkg.source, Source::Registered { .. }) {
+                writeln!(out, "registries = {}", quoted(&registry.name))?;
             }
             writeln!(out, "uuid = {}", quoted(id))?;
             writeln!(out, "version = {}", quoted(&pkg.version))?;
