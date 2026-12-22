@@ -135,13 +135,29 @@ pub(crate) fn install_julia(
         .build()?;
     let index = runtime
         .block_on(async {
-            client
-                .get(INDEX)
-                .send()
-                .await?
-                .error_for_status()?
-                .bytes()
-                .await
+            let mut revalidate = false;
+            loop {
+                let mut request = client.get(INDEX);
+                if revalidate {
+                    request = request.header(reqwest::header::CACHE_CONTROL, "no-cache");
+                }
+                let response = request.send().await?.error_for_status()?;
+                let status = response.status();
+                let body = response.bytes().await?;
+                if body.is_empty() {
+                    ensure!(
+                        !revalidate,
+                        "empty response from {INDEX} after retry (HTTP {status})"
+                    );
+                    revalidate = true;
+                    continue;
+                }
+                ensure!(
+                    status == reqwest::StatusCode::OK,
+                    "unexpected HTTP {status} from {INDEX}"
+                );
+                break Ok(body);
+            }
         })
         .with_context(|| format!("fetch official Julia release metadata for {version}"))?;
     let archive = Archive::select(&index, release)

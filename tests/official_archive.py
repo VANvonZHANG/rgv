@@ -23,7 +23,8 @@ def retention(root, archive):
     dest = cache / "julia-v1" / key
     saved = cache / "julia-archives-v1" / key
     metadata, data = saved / "metadata.json", saved / "archive.tar.gz"
-    server, cert, cached = release_server(root)
+    index_responses = []
+    server, cert, cached = release_server(root, index_responses=index_responses)
     index = root / "mirror/bin/versions.json"
     expected = json.loads(index.read_text())
     files = expected["1.12.7"]["files"]
@@ -47,10 +48,11 @@ def retention(root, archive):
             return subprocess.run([*cmd, *args], env=env, capture_output=True,
                                   text=True, timeout=180)
 
-        def install(args, *, download=False, error=None):
+        def install(args, *, download=False, error=None, index_requests=1):
             requests.clear()
             check(run(args), error)
-            assert requests == ["/bin/versions.json"] + ([ARCHIVE] if download else []), requests
+            expected_paths = ["/bin/versions.json"] * index_requests
+            assert requests == expected_paths + ([ARCHIVE] if download else []), requests
 
         def check_saved():
             assert json.loads(metadata.read_text()) == expected
@@ -60,6 +62,17 @@ def retention(root, archive):
 
         conflict = run([*keep, "--offline"])
         assert conflict.returncode == 2 and not requests, conflict
+        for responses, error in [
+            ([(200, b""), (200, b"")], "200 OK"),
+            ([(302, b""), (204, b"")], "204 No Content"),
+            ([(302, index.read_bytes())], "302 Found"),
+            ([(200, b"{")], "EOF while parsing an object"),
+            ([(503, b"")], "503 Service Unavailable"),
+        ]:
+            index_responses.extend(responses)
+            install(keep, error=error, index_requests=len(responses))
+            assert not cache.exists()
+
         redirected = root / "redirected"
         redirected.mkdir()
         link = cache / "julia-archives-v1"
@@ -75,7 +88,8 @@ def retention(root, archive):
         install(keep, download=True, error="SHA-256 mismatch")
         assert not saved.exists() and not dest.exists()
         shutil.copyfile(archive, cached)
-        install(["1.12.7", *keep], download=True)
+        index_responses.append((200, b""))
+        install(["1.12.7", *keep], download=True, index_requests=2)
         check_saved()
         verify(dest)
         shutil.rmtree(dest)
