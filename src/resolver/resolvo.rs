@@ -51,6 +51,7 @@ struct Domain {
 enum Attempt<'a> {
     Preserve,
     Favor,
+    UpgradeAll,
     Upgrade {
         ordinal: usize,
         scope: &'a NamedUpgrade,
@@ -60,6 +61,7 @@ enum Attempt<'a> {
 impl Attempt<'_> {
     fn uses_lock(self, lock: &LockedVersion) -> bool {
         match self {
+            Self::UpgradeAll => lock.kind != LockKind::Ordinary,
             Self::Upgrade { scope, .. } if lock.kind == LockKind::Ordinary => {
                 !scope.indirect.contains(&lock.package.uuid)
             }
@@ -296,7 +298,10 @@ impl DependencyProvider for JuliaProvider<'_> {
 
 impl SolveTask {
     pub(super) fn solve_resolvo(&self) -> Result<SolveGraph, SolveError> {
-        if let Some(scope) = &self.update
+        if matches!(self.update, Some(super::Upgrade::All)) {
+            return self.solve_or_error(Attempt::UpgradeAll);
+        }
+        if let Some(super::Upgrade::Named(scope)) = &self.update
             && let Some(prior) = self.locked_version(&scope.target)
             && prior.kind == LockKind::Ordinary
             && let Some(target) = self
@@ -319,7 +324,11 @@ impl SolveTask {
         {
             return Ok(graph);
         }
-        match self.resolvo_attempt(Attempt::Favor)? {
+        self.solve_or_error(Attempt::Favor)
+    }
+
+    fn solve_or_error(&self, attempt: Attempt<'_>) -> Result<SolveGraph, SolveError> {
+        match self.resolvo_attempt(attempt)? {
             Resolution::Solved(graph) => Ok(graph),
             Resolution::Conflict { message, .. } => Err(SolveError::Conflict(format!(
                 "no compatible dependency resolution for Julia {}\n{message}",
@@ -335,6 +344,11 @@ impl SolveTask {
         prior: &LockedVersion,
     ) -> Result<SolveGraph, SolveError> {
         let uuid = &target.package.uuid;
+        // A Git revision selects a single tree. Its version may be unchanged,
+        // and a conflict cannot be resolved by trying an older release.
+        if prior.git_tree.is_some() {
+            return self.solve_or_error(Attempt::Upgrade { ordinal: 1, scope });
+        }
         let versions = self
             .registry
             .borrow_mut()
