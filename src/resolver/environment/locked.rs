@@ -91,7 +91,7 @@ pub(crate) struct GitSource {
     pub subdir: Option<String>,
 }
 
-fn repository(raw: &str, manifest_dir: &Path) -> io::Result<String> {
+pub(super) fn repository(raw: &str, manifest_dir: &Path) -> io::Result<String> {
     let invalid = || io::Error::other("expected a local Git path or a public HTTPS repo-url");
     if raw.trim().is_empty() || raw.chars().any(char::is_control) {
         return Err(invalid());
@@ -442,7 +442,7 @@ impl LockedProject {
 
     fn check_members(&self, series: &Release, projects: &Projects) -> io::Result<()> {
         workspace::check_members(projects, &self.lock, self.manifest.parent().unwrap())?;
-        for (name, (id, root)) in &self.requirements.paths {
+        for (name, (id, source)) in &self.requirements.sources {
             let entry = self
                 .lock
                 .deps
@@ -453,12 +453,9 @@ impl LockedProject {
             if entry.is_none() && !self.requirements.deps.contains_key(name) {
                 continue;
             }
-            let path = entry
-                .and_then(|e| e.path.as_ref())
-                .and_then(|p| self.manifest.parent().unwrap().join(p).canonicalize().ok());
-            if path.as_ref() != Some(root) {
+            if !entry.is_some_and(|e| source.matches(e, self.manifest.parent().unwrap())) {
                 return Err(io::Error::other(format!(
-                    "[sources] {name} ({id}) does not match the locked path"
+                    "[sources] {name} ({id}) does not match the locked source"
                 )));
             }
         }
@@ -828,11 +825,10 @@ fn project_hash(
         };
         hash.update(format!("{name}={spec}\n"));
     }
-    if version.core >= [1, 13, 0] && !project.paths.is_empty() {
+    if version.core >= [1, 13, 0] && !project.sources.is_empty() {
         hash.update(b"\n");
-        for (name, (_, dir)) in &project.paths {
-            let path = super::sources::relative(dir, base)?;
-            hash.update(format!("{name}=path={path}\n"));
+        for (name, (_, source)) in &project.sources {
+            hash.update(format!("{name}={}\n", source.hash_record(base)?));
         }
     }
     Ok(format!("{:x}", hash.finalize()))

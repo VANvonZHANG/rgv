@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 pub(super) mod locked;
 mod sources;
+pub(super) use sources::Repo;
 
 pub(super) fn project_file(dir: &Path) -> Option<PathBuf> {
     ["JuliaProject.toml", "Project.toml"]
@@ -213,13 +214,9 @@ fn check_links(links: &Links, weak: bool, entries: &Entries) -> io::Result<()> {
     Ok(())
 }
 
-fn manifest(
-    path: &Path,
-    builtins: &HashMap<String, Builtin>,
-    packages: &mut sources::Packages,
-) -> io::Result<Vec<LockedVersion>> {
+fn manifest(path: &Path, builtins: &HashMap<String, Builtin>) -> io::Result<Entries> {
     let mut raw: toml::Table = match read_toml(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Entries::new()),
         other => other?,
     };
     let data = if raw.get("manifest_format").is_some_and(toml::Value::is_str) {
@@ -242,36 +239,25 @@ fn manifest(
     validate_entries(&entries, |entry| {
         entry.version.is_some() && !builtins.contains_key(&entry.uuid.to_string())
     })?;
+    Ok(entries)
+}
+
+fn locked_versions(
+    entries: &Entries,
+    builtins: &HashMap<String, Builtin>,
+) -> io::Result<Vec<LockedVersion>> {
     let mut locked = Vec::new();
     for (name, group) in entries {
         for e in group {
-            if let Some(local) = &e.path {
-                if e.tree.is_some() || local.is_empty() || Path::new(local).is_absolute() {
-                    return Err(io::Error::other(format!(
-                        "{name}: invalid local path in Manifest"
-                    )));
-                }
-                let base = path.parent().unwrap();
-                if !packages.fixed.contains_key(&e.uuid.to_string()) {
-                    let root = base.join(local).canonicalize().map_err(|err| {
-                        io::Error::other(format!("{name}: missing path {local}: {err}"))
-                    })?;
-                    packages.add(&name, e.uuid, root, base)?;
-                }
-            }
-            if e.url.is_some() {
-                return Err(io::Error::other(format!(
-                    "{name} ({}) uses an unsupported Git source for dependency previews",
-                    e.uuid
-                )));
-            }
             let uuid = e.uuid.to_string();
             if let Some(v) = &e.version {
                 let version = Release::parse(v)?.to_string();
                 if !builtins.contains_key(&uuid) {
                     locked.push(LockedVersion {
                         kind: if e.pinned {
-                            LockKind::Pinned { tree: e.tree }
+                            LockKind::Pinned {
+                                tree: e.tree.clone(),
+                            }
                         } else {
                             LockKind::Ordinary
                         },
@@ -286,6 +272,12 @@ fn manifest(
         }
     }
     Ok(locked)
+}
+
+fn invalid_subdir(dir: &str) -> bool {
+    dir.chars().any(char::is_control)
+        || dir.contains('\\')
+        || dir.split('/').any(|c| matches!(c, "" | "." | ".."))
 }
 
 fn validate_entries(
@@ -307,10 +299,7 @@ fn validate_entries(
                 )));
             }
             if let Some(dir) = &e.subdir
-                && (e.url.is_none()
-                    || dir.chars().any(char::is_control)
-                    || dir.contains('\\')
-                    || dir.split('/').any(|c| matches!(c, "" | "." | "..")))
+                && (e.url.is_none() || invalid_subdir(dir))
             {
                 return Err(io::Error::other(format!(
                     "invalid repo-subdir {dir:?} for {name}: expected a relative directory and repo-url"
@@ -459,19 +448,27 @@ pub(super) fn load(
     let destination = manifest_destination(dir, version, p.manifest.as_deref());
     let base = destination.parent().unwrap();
     let mut reqs = p.requirements()?;
-    let mut packages = sources::Packages::default();
+    let entries = manifest(&destination, registry.builtins())?;
+    let mut packages = sources::Packages::new(base, &entries, registry.git.as_ref());
     if let (Some(name), Some(id)) = (&p.name, p.uuid) {
-        packages.add(name, id, dir.canonicalize()?, base)?;
+        packages.add(
+            name,
+            id,
+            sources::Declaration::Path {
+                path: dir.canonicalize()?,
+            },
+        )?;
         reqs.push(Requirement {
             uuid: id.to_string(),
             optional: false,
             spec: vec!["*".into()],
         });
     }
-    for (name, id, path) in p.paths(dir)? {
-        packages.add(name, id, path, base)?;
+    for (name, id, path) in p.declarations(dir)? {
+        packages.add(name, id, path)?;
     }
-    let locked = manifest(&destination, registry.builtins(), &mut packages)?;
+    packages.include_locked()?;
+    let locked = locked_versions(&entries, registry.builtins())?;
     registry.set_fixed(packages.fixed)?;
     Ok(SolveTask {
         project: p.name.unwrap_or_else(|| "project".into()),

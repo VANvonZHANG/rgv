@@ -1,6 +1,6 @@
 use super::{LockedPackage, Manifest, Origin, Requirements, Source, workspace};
 use crate::resolver::{NamedUpgrade, Registry, registry::JULIA, versions::Release};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use uuid::Uuid;
@@ -105,8 +105,11 @@ fn check_sources(
                 );
                 index + 1
             }
-            Source::Local { .. } => continue,
-            _ => bail!("{name}: cannot refresh path or Git dependencies"),
+            Source::Local { .. }
+            | Source::Tree {
+                origin: Origin::Git(_),
+                ..
+            } => continue,
         };
         ordinals.insert(id, ordinal);
     }
@@ -121,7 +124,7 @@ fn check_links(
     for (name, group) in &lock.deps {
         for entry in group {
             let id = entry.uuid.to_string();
-            if entry.path.is_some() {
+            if entry.path.is_some() || entry.url.is_some() {
                 continue;
             }
             let expected = registry.dependencies(&id, ordinals[&id])?;

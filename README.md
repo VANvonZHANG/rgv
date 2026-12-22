@@ -72,7 +72,7 @@ For a named update, RGV follows required dependencies from the named package in 
 
 Both forms of `update` require a current Manifest. Run `lock` first if the project changed. Updates respect registered pins, including the build number and source tree. These commands can populate the RGV cache. Only the final `sync --locked` in the example installs packages.
 
-Native writes support registered packages and bundled standard libraries on Linux x86-64 and ARM64 with glibc. RGV also solves [local packages and relative paths](#edit-a-local-package-in-place). Use Julia Pkg to solve workspaces and Git dependencies. You can still [restore supported locks](#restore-a-locked-project) for those projects. Check the selected versioned or custom Manifest if your project uses one.
+Native writes support registered packages and bundled standard libraries on Linux x86-64 and ARM64 with glibc. RGV also solves [local packages and relative paths](#edit-a-local-package-in-place). It can [resolve Git sources](#restore-a-package-from-git). Use Julia Pkg to solve workspaces. You can still [restore supported locks](#restore-a-locked-project) for those projects. Check the selected versioned or custom Manifest if your project uses one.
 
 ### Reuse a verified registry snapshot
 
@@ -185,9 +185,21 @@ rgv --project App run App/main.jl
 
 ### Restore a package from Git
 
+In `Project.toml`, list the package UUID in `[deps]` and its repository in `[sources]`. Set `rev` to a branch or commit. Omit `subdir` for a package at the repository root.
+
+```toml
+[deps]
+OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
+
+[sources]
+OceanTools = { url = "../models", rev = "my-fix", subdir = "packages/OceanTools" }
+```
+
+Run `rgv sync` or `rgv instantiate` to solve and install. RGV reads the package metadata from the verified tree. A preview can cache that tree without installing it. With a prepared registry and source cache, an offline solve can reuse the last fetched revision.
+
 If your Manifest records a Git repository, both locked commands restore the exact package tree identified by `git-tree-sha1`. A later commit on the recorded branch does not change the package you run. If the locked tree is unavailable, the command reports the package and tree hash.
 
-RGV accepts public HTTPS repositories, local Git paths and local `file://` URLs. Relative repository paths start at the selected Manifest's directory. On a cache miss, install Git on your `PATH`. RGV clones the repository history into a temporary directory and verifies the package files before it installs them. It skips user Git configuration and credential prompts. SSH, private authentication, submodules and Git dependencies in `resolve` remain unsupported.
+RGV accepts public HTTPS repositories, local Git paths and local `file://` URLs. Relative repository paths start at the selected Manifest's directory. On a cache miss, install Git on your `PATH`. RGV clones the repository history into a temporary directory and verifies the package files before it installs them. It skips user Git configuration and credential prompts. SSH, private authentication, submodules and nested source overrides inside Git packages remain unsupported.
 
 For a package in a repository subdirectory, Julia records the directory in `repo-subdir` and the package tree in `git-tree-sha1`. When RGV fetches the repository, it checks that the selected directory contained that tree in the available history. It installs only the package directory.
 

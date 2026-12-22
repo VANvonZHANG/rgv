@@ -47,6 +47,8 @@ jobs:
         run: RGV="$PWD/target/release/rgv" python3 tests/plain_restore.py "$JULIA_112" "$(command -v julia)"
       - name: Solve local packages and move a checkout
         run: RGV="$PWD/target/release/rgv" python3 tests/local_sources.py "$JULIA_112" "$(command -v julia)"
+      - name: Resolve Git revisions and reuse verified package trees
+        run: RGV="$PWD/target/release/rgv" python3 tests/git_sources.py "$JULIA_112" "$(command -v julia)"
       - name: Check reuse and recovery of official Julia installations
         run: |
           archive=$(find "$RUNNER_TEMP/portable/cache/julia-archives-v1" -name archive.tar.gz)

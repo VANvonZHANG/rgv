@@ -84,7 +84,7 @@ fn package_metadata(
             Source::Registered { tree } => {
                 source(uuid, tree).with_context(|| format!("verify {name} ({uuid}, {tree})"))?
             }
-            Source::Path { root, .. } => root.clone(),
+            Source::Path { root, .. } | Source::Git { root, .. } => root.clone(),
             Source::Stdlib => registry.builtins()[id].directory.clone(),
         };
         let path = environment::project_file(&root)
@@ -102,7 +102,8 @@ fn package_metadata(
         } else {
             ensure!(
                 matches!(package.source, Source::Stdlib)
-                    || matches!(package.source, Source::Path { .. }) && package.version == "0.0.0",
+                    || matches!(package.source, Source::Path { .. } | Source::Git { .. })
+                        && package.version == "0.0.0",
                 "missing source version for {name}"
             );
         }
