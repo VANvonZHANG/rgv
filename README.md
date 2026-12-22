@@ -72,7 +72,7 @@ For a named update, RGV follows required dependencies from the named package in 
 
 Both forms of `update` require a current Manifest. Run `lock` first if the project changed. Updates respect registered pins, including the build number and source tree. These commands can populate the RGV cache. Only the final `sync --locked` in the example installs packages.
 
-Native writes support registered packages and bundled standard libraries on Linux x86-64 and ARM64 with glibc. RGV also solves [local packages and relative paths](#edit-a-local-package-in-place). It can [resolve Git sources](#restore-a-package-from-git). Use Julia Pkg to solve workspaces. You can still [restore supported locks](#restore-a-locked-project) for those projects. Check the selected versioned or custom Manifest if your project uses one.
+Native writes support registered packages and bundled standard libraries on Linux x86-64 and ARM64 with glibc. RGV also solves [local packages and relative paths](#edit-a-local-package-in-place). It can [resolve Git sources](#restore-a-package-from-git). Workspace members [share one solution](#restore-a-julia-workspace). You can still [restore supported locks](#restore-a-locked-project) for those projects. Check the selected versioned or custom Manifest if your project uses one.
 
 ### Reuse a verified registry snapshot
 
@@ -172,9 +172,14 @@ You can also use the original tree hash as a top-level key, before any TOML tabl
 
 ### Restore a Julia workspace
 
-If the root project lists `projects = ["LocalPkg", "App", "Analysis"]` under `[workspace]`, run `rgv sync --locked` or `rgv instantiate --locked` at the root. Both commands restore every member from the shared Julia 1.12 Manifest. Each member still declares its own dependencies. RGV checks their combined version requirements and loads local packages in place.
+List the member projects in the root `Project.toml`.
 
-A member can use a `[sources]` path to another workspace package if the name, UUID and directory match the lock. Use Julia Pkg to resolve changes to workspace dependencies before the next locked restore.
+```toml
+[workspace]
+projects = ["Ocean", "Atmosphere", "Coupler"]
+```
+
+Run `rgv sync` or `rgv instantiate` at the root or in a member. RGV solves all members together and writes one Manifest at the location selected by the root. Each member declares its own dependencies and compatibility bounds. A member can depend on another member by name and UUID. If you also specify a path in `[sources]`, it must point to that member.
 
 You can also select a member. For nested workspaces, RGV follows each parent that explicitly lists the current project. It restores the entire shared lock from the outermost workspace. Each member path is relative to the project that declares it. Julia runs with the selected member active. Unlisted subdirectories keep their own environments.
 

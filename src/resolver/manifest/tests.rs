@@ -244,6 +244,70 @@ fn rejects_aliases_before_publication() -> Result<()> {
 }
 
 #[test]
+fn protects_member_and_local_projects_during_publication() -> Result<()> {
+    use crate::resolver::tests::CORE;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let app = root.join("App");
+    let local = root.join("Local");
+    fs::create_dir(&app)?;
+    fs::create_dir(&local)?;
+    let workspace = "[workspace]\nprojects = ['App']\n";
+    let config = root.join("Project.toml");
+    fs::write(
+        app.join("Project.toml"),
+        format!("[deps]\nCoreLib = '{CORE}'\n[sources]\nCoreLib = {{path = '../Local'}}\n"),
+    )?;
+    fs::write(
+        local.join("Project.toml"),
+        format!("name = 'CoreLib'\nuuid = '{CORE}'\nversion = '1.0.0'\n"),
+    )?;
+    let version = Release::parse("1.13.2")?;
+    let lock = root.join("Manifest.toml");
+    let old = format!(
+        "julia_version = '{version}'\nmanifest_format = '2.1'\nproject_hash = '{}'\n",
+        "0".repeat(40)
+    );
+    fs::write(&lock, &old)?;
+    for dir in [&app, &local] {
+        fs::write(
+            &config,
+            format!(
+                "manifest = '{}/JuliaProject.toml'\n{workspace}",
+                dir.display()
+            ),
+        )?;
+        assert!(Inputs::read(&app, &version).is_err());
+        assert!(!dir.join("JuliaProject.toml").exists());
+
+        fs::write(&config, workspace)?;
+        let registry = tempfile::tempdir()?;
+        let registry = fixture(registry.path())?;
+        let result = super::write(
+            &app,
+            &version,
+            || Ok(registry),
+            LockIntent::Refresh,
+            |_, _| unreachable!(),
+            |point| {
+                if point == "replace" {
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(dir.join("Project.toml"))?
+                        .write_all(b"\n")?;
+                }
+                Ok(())
+            },
+        );
+        let err = result.expect_err("published a Manifest after an input changed");
+        assert!(err.to_string().contains("changed"), "{err:#}");
+        assert_eq!(fs::read_to_string(&lock)?, old);
+        assert!(!app.join("Manifest.toml").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn detects_replacement_of_a_custom_manifest_directory() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
