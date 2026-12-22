@@ -40,6 +40,7 @@ pub(in crate::resolver) fn current_manifest(
     bytes: &[u8],
     hash: &str,
 ) -> Result<Option<CurrentManifest>> {
+    let dir = super::super::workspace_root(dir)?;
     let lock: Manifest = toml::from_slice(bytes)?;
     lock.check_structure(version)?;
     let current = lock.project_hash == hash;

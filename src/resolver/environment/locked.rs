@@ -1,6 +1,6 @@
 use super::{
     Builtin, Entries, Links, ManifestEntry, ProjectFile, RegistryRefs, Release,
-    manifest_destination, read_project, read_toml, validate_entries,
+    manifest_destination, project_metadata, read_toml, validate_entries,
 };
 use compat::VersionSpec;
 use gix_hash::ObjectId;
@@ -14,7 +14,7 @@ use uuid::Uuid;
 mod compat;
 mod refresh;
 pub(in crate::resolver) use refresh::current_manifest;
-mod workspace;
+pub(super) mod workspace;
 use workspace::{Projects, Requirements};
 #[cfg(test)]
 mod tests;
@@ -436,11 +436,11 @@ impl LockedProject {
         {
             return Ok(RestoreState::Stale(self.manifest));
         }
-        self.check_members(version, projects).map_err(context)?;
+        self.check_members(projects).map_err(context)?;
         Ok(RestoreState::Current(self))
     }
 
-    fn check_members(&self, series: &Release, projects: &Projects) -> io::Result<()> {
+    fn check_members(&self, projects: &Projects) -> io::Result<()> {
         workspace::check_members(projects, &self.lock, self.manifest.parent().unwrap())?;
         for (name, (id, source)) in &self.requirements.sources {
             let entry = self
@@ -462,13 +462,9 @@ impl LockedProject {
         for (name, group) in &self.lock.deps {
             for entry in group {
                 if let Some(path) = &entry.path {
-                    self.check_local(name, entry, path, series, projects)
-                        .map_err(|e| {
-                            io::Error::other(format!(
-                                "{name} ({}) at path {path:?}: {e}",
-                                entry.uuid
-                            ))
-                        })?;
+                    self.check_local(name, entry, path, projects).map_err(|e| {
+                        io::Error::other(format!("{name} ({}) at path {path:?}: {e}", entry.uuid))
+                    })?;
                 }
             }
         }
@@ -480,7 +476,6 @@ impl LockedProject {
         name: &str,
         entry: &ManifestEntry,
         path: &str,
-        series: &Release,
         projects: &Projects,
     ) -> io::Result<()> {
         if path.is_empty() || Path::new(path).is_absolute() {
@@ -498,7 +493,7 @@ impl LockedProject {
         let local = match projects.get(&root) {
             Some(member) => member,
             None => {
-                external = read_project(&root, series)?;
+                external = project_metadata(&root)?;
                 &external
             }
         };
