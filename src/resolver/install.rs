@@ -26,6 +26,7 @@ use uuid::Uuid;
 mod artifacts;
 pub(crate) mod builds;
 mod git;
+pub(super) use git::git_package;
 mod overrides;
 #[cfg(test)]
 mod tests;
@@ -282,7 +283,7 @@ impl TreeStore<'_> {
         let tree = match source {
             Fetch::Git(source) => {
                 ensure!(!self.offline, "Git tree {id} is unavailable offline");
-                git::materialize(source, id, stage.path())?;
+                git::materialize(source, git::Selection::Locked(id), stage.path())?;
                 verify(stage.path(), id)?
             }
             Fetch::Archive(url, mirrors) => self.download(id, url, mirrors, stage.path())?,

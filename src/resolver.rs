@@ -167,8 +167,18 @@ struct Links {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Source {
-    Registered { tree: String },
-    Path { root: PathBuf, path: String },
+    Registered {
+        tree: String,
+    },
+    Path {
+        root: PathBuf,
+        path: String,
+    },
+    Git {
+        root: PathBuf,
+        tree: String,
+        repo: environment::Repo,
+    },
     Stdlib,
 }
 
@@ -453,7 +463,7 @@ impl Options {
         let version = &runtime.version;
         let stdlibs = runtime.stdlibs.clone();
         if let Some(dir) = &self.registry {
-            return Ok(Registry::local(dir, stdlibs, version)?);
+            return Ok(Registry::local(dir, stdlibs, version)?.with_git(cache, offline));
         }
         let snapshot = match self.registry_uuid.zip(self.registry_tree) {
             Some((uuid, tree)) => Snapshot { uuid, tree },
@@ -471,7 +481,9 @@ impl Options {
         } else {
             Source::Server(server)
         };
-        snapshot.open(cache, source, stdlibs, version)
+        Ok(snapshot
+            .open(cache, source, stdlibs, version)?
+            .with_git(cache, offline))
     }
 }
 

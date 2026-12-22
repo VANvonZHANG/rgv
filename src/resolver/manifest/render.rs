@@ -64,6 +64,16 @@ pub(super) fn render(
                     registered = true;
                     writeln!(out, "git-tree-sha1 = {}", quoted(tree))?;
                 }
+                Source::Git { tree, repo, .. } => {
+                    writeln!(out, "git-tree-sha1 = {}", quoted(tree))?;
+                    if let Some(rev) = &repo.rev {
+                        writeln!(out, "repo-rev = {}", quoted(rev))?;
+                    }
+                    if let Some(dir) = &repo.subdir {
+                        writeln!(out, "repo-subdir = {}", quoted(dir))?;
+                    }
+                    writeln!(out, "repo-url = {}", quoted(&repo.url))?;
+                }
                 Source::Path { path, .. } => writeln!(out, "path = {}", quoted(path))?,
                 Source::Stdlib => {}
             }

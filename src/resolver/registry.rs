@@ -228,6 +228,7 @@ pub(super) struct Registry {
     index: Index,
     builtins: HashMap<String, Builtin>,
     fixed: HashMap<String, FixedPackage>,
+    pub(super) git: Option<(PathBuf, bool)>,
     runtime: String,
     legacy_compat: bool,
     releases: HashMap<String, Vec<RegisteredRelease>>,
@@ -263,6 +264,7 @@ impl Registry {
             index,
             builtins,
             fixed: HashMap::new(),
+            git: None,
             runtime: runtime.to_string(),
             legacy_compat: runtime.core < [1, 13, 0],
             releases: HashMap::new(),
@@ -277,6 +279,11 @@ impl Registry {
 
     pub fn name(&self) -> &str {
         &self.index.name
+    }
+
+    pub(super) fn with_git(mut self, cache: &Path, offline: bool) -> Self {
+        self.git = Some((cache.to_owned(), offline));
+        self
     }
 
     pub(super) fn set_fixed(&mut self, fixed: HashMap<String, FixedPackage>) -> io::Result<()> {

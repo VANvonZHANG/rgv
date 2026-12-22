@@ -120,7 +120,7 @@ def run_checks(base):
     manifest.write_text(original + 'path = "../CoreLib"\n')
     assert "missing path" in check(expected="metadata")
     manifest.write_text(original + 'repo-url = "https://example.invalid/CoreLib.git"\n')
-    assert "unsupported Git" in check(expected="metadata")
+    assert "missing git-tree-sha1" in check(expected="metadata")
     manifest.write_text(original)
 
     project_with("Writer")

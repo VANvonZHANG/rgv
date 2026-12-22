@@ -66,8 +66,8 @@ def check_full(root, julia, binary, artifacts):
         (native / "Project.toml").write_bytes(project())
         unchanged("requires a current Manifest")
         (native / "Project.toml").write_bytes(config)
-        lock.write_bytes(prior.replace(b'registries = "Refresh"', b'repo-url = "../repo"', 1))
-        unchanged("cannot refresh path or Git dependencies")
+        lock.write_bytes(prior.replace(b'registries = "Refresh"', b'repo-url = "ssh://example.invalid/repo"', 1))
+        unchanged("public HTTPS repo-url")
         lock.write_bytes(prior)
         compat = registry / "Reader/Compat.toml"
         original = compat.read_bytes()
