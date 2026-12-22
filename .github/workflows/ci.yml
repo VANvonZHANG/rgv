@@ -51,6 +51,8 @@ jobs:
         run: RGV="$PWD/target/release/rgv" python3 tests/git_sources.py "$JULIA_112" "$(command -v julia)"
       - name: Solve one workspace from its root and members
         run: RGV="$PWD/target/release/rgv" python3 tests/workspace_sources.py "$JULIA_112" "$(command -v julia)"
+      - name: Refresh local and workspace dependencies and update Git branches
+        run: RGV="$PWD/target/release/rgv" python3 tests/source_refresh.py "$JULIA_112" "$(command -v julia)"
       - name: Check reuse and recovery of official Julia installations
         run: |
           archive=$(find "$RUNNER_TEMP/portable/cache/julia-archives-v1" -name archive.tar.gz)

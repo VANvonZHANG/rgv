@@ -220,6 +220,7 @@ pub(super) struct FixedPackage {
     pub name: String,
     pub version: Release,
     pub source: Source,
+    pub deps: BTreeMap<String, uuid::Uuid>,
     pub requirements: Vec<Requirement>,
 }
 
@@ -302,6 +303,18 @@ impl Registry {
             self.dependencies.clear();
         }
         self.fixed = fixed;
+        for package in self.fixed.values() {
+            for (name, id) in &package.deps {
+                if let Some(actual) = self.package_name(&id.to_string())
+                    && actual != name
+                {
+                    return Err(io::Error::other(format!(
+                        "{}: dependency {name} ({id}) is named {actual}",
+                        package.name
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 

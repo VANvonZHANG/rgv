@@ -204,6 +204,8 @@ Run `rgv sync` or `rgv instantiate` to solve and install. RGV reads the package 
 
 If your Manifest records a Git repository, both locked commands restore the exact package tree identified by `git-tree-sha1`. A later commit on the recorded branch does not change the package you run. If the locked tree is unavailable, the command reports the package and tree hash.
 
+Run `rgv update OceanTools` online to follow the branch and review the new tree in the Manifest. Run `rgv update` to check all branches and registered dependencies. RGV keeps full commit IDs fixed. Offline updates keep the locked Git trees. To switch branches or commits, edit `rev` and run `rgv lock` or a plain restore.
+
 RGV accepts public HTTPS repositories, local Git paths and local `file://` URLs. Relative repository paths start at the selected Manifest's directory. On a cache miss, install Git on your `PATH`. RGV clones the repository history into a temporary directory and verifies the package files before it installs them. It skips user Git configuration and credential prompts. SSH, private authentication, submodules and nested source overrides inside Git packages remain unsupported.
 
 For a package in a repository subdirectory, Julia records the directory in `repo-subdir` and the package tree in `git-tree-sha1`. When RGV fetches the repository, it checks that the selected directory contained that tree in the available history. It installs only the package directory.
@@ -231,7 +233,7 @@ If a Manifest entry points to a sibling package with `path = "../LocalPkg"`, mov
 "$rgv" --project "$project" run "$project/main.jl"
 ```
 
-After editing the package source, repeat the run command. RGV restores registered dependencies and supported Artifacts as usual. If the local package changes its required or weak dependency names or UUIDs, refresh the Manifest with Julia Pkg before restoring again. Both locked commands report a mismatch before downloading or installing packages.
+After editing the package source, repeat the run command. RGV restores registered dependencies and supported Artifacts as usual. If a local package changes its dependencies, version or extensions, or its compatibility bounds exclude a locked version, run `rgv sync` or `rgv instantiate` to refresh the shared Manifest. This also works after you change a workspace member or a source declaration. Use `rgv lock` to review the new lock before installing. With `--locked`, both restore commands report the mismatch and leave the Manifest untouched.
 
 ### Restore without network access
 

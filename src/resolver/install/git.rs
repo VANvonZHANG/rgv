@@ -1,11 +1,12 @@
 use super::{Fetch, GitSource, TreeStore, existing, lock_destination, verify};
+use crate::resolver::GitPackage;
 use anyhow::{Context, Result, ensure};
 use gix_hash::ObjectId;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Seek, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -15,14 +16,18 @@ pub(in crate::resolver) fn git_package(
     source: &GitSource,
     rev: Option<&str>,
     locked: Option<ObjectId>,
-) -> Result<(ObjectId, PathBuf)> {
+) -> Result<GitPackage> {
     if let Some(id) = locked {
         let mut store = TreeStore {
             cache,
             offline,
             downloads: None,
         };
-        return Ok((id, store.cached_tree(id, Fetch::Git(source))?.into_path()));
+        return Ok(GitPackage {
+            tree: id.to_string(),
+            root: store.cached_tree(id, Fetch::Git(source))?.into_path(),
+            reference: None,
+        });
     }
 
     let revision = rev.unwrap_or("HEAD");
@@ -34,7 +39,11 @@ pub(in crate::resolver) fn git_package(
         let value = fs::read_to_string(reference)
             .with_context(|| format!("Git revision {revision:?} unavailable offline"))?;
         let id: ObjectId = value.parse().context("invalid cached Git tree ID")?;
-        return Ok((id, verify(&trees.join(id.to_string()), id)?.into_path()));
+        return Ok(GitPackage {
+            tree: id.to_string(),
+            root: verify(&trees.join(id.to_string()), id)?.into_path(),
+            reference: None,
+        });
     }
 
     fs::create_dir_all(&trees)?;
@@ -46,11 +55,11 @@ pub(in crate::resolver) fn git_package(
     if existing(&path, id)?.is_none() {
         tree.rename(&path)?;
     }
-    fs::create_dir_all(&refs)?;
-    let mut pointer = tempfile::NamedTempFile::new_in(&refs)?;
-    write!(pointer, "{id}")?;
-    pointer.persist(reference)?;
-    Ok((id, path))
+    Ok(GitPackage {
+        tree: id.to_string(),
+        root: path,
+        reference: Some(reference),
+    })
 }
 
 #[derive(Clone, Copy)]
