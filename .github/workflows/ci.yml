@@ -71,7 +71,7 @@ jobs:
           PATH="$PWD/target/release:$PATH" python3 tests/pixi.py
       - name: Check stale Pixi and Julia locks separately
         run: PATH="$PWD/target/release:$PATH" python3 tests/pixi_locks.py
-      - name: Compare offline CodecZstd restores with Pixi, Juliaup and RGV
+      - name: Compare ordinary and locked CodecZstd restores with Pixi, Juliaup and RGV
         env:
           RGV: ${{ github.workspace }}/target/release/rgv
           JULIAUP_DEPOT_PATH: ${{ runner.temp }}/juliaup-depot

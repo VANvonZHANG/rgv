@@ -33,7 +33,7 @@ The [resolvo provider](../src/resolver/resolvo.rs) identifies packages by UUID. 
 - `update NAME` tries compatible releases of a direct dependency from newest to oldest. It relaxes ordinary locks implicated in a conflict. A metadata error stops the solve.
 - `update` drops ordinary version preferences for the solve and compares the result with the original selections. Both update modes require a current lock.
 
-The [Manifest writer](../src/resolver/manifest.rs) reads verified package metadata for weak dependencies and extensions. The locked reader and writer share the format selection. Julia 1.12 uses Manifest 2.0. Julia 1.13 uses 2.1, which also records registry references. The reader validates the rendered bytes before publication. The [publisher](../src/resolver/manifest/publish.rs) locks the destination directory and checks the input files again before it replaces the selected Manifest. Installation remains a separate command.
+The [Manifest writer](../src/resolver/manifest.rs) reads verified package metadata for weak dependencies and extensions. The locked reader and writer share the format selection. Julia 1.12 uses Manifest 2.0. Julia 1.13 uses 2.1, which also records registry references. The reader validates the rendered bytes before publication. The [publisher](../src/resolver/manifest/publish.rs) locks the destination directory and checks the input files again before it replaces the selected Manifest. The `lock` and `update` commands stop after publication. Ordinary restore includes installation.
 
 ## Registry and source caches
 

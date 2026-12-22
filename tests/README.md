@@ -199,9 +199,10 @@ RGV="$PWD/target/release/rgv" python3 tests/codec_providers.py \
     "$HOME/.juliaup/bin/julia" /path/to/1.13.2/bin/julia
 ```
 
-The check installs the locked Pixi environment and prepares one RGV object
-cache. After the original installation and depot are gone, it runs the same
-[app](../examples/pixi-zstd/app) with three sources of Julia 1.12.7.
+The check installs the locked Pixi environment and prepares separate RGV
+object caches for ordinary and strict restores. After the original installation
+and depot are gone, it runs the same [app](../examples/pixi-zstd/app) with
+three sources of Julia 1.12.7.
 
 - Pixi runs RGV in the existing read-only named environment.
 - Juliaup provides the installed channel despite a competing Julia on `PATH`.
@@ -213,3 +214,29 @@ compares the loaded package and library paths, and requires the same
 256-byte result with Zstd 10507. It checks the project, locks, Pixi prefix
 and shared object trees for changes. A deliberate online install must hit
 the socket block. Every offline command must make zero network attempts.
+
+### Ordinary restore from Project.toml
+
+The same command also tests plain `sync` and `instantiate`. Pixi runs RGV
+to prepare the ordinary cache online from `Project.toml` and General tree
+`1a4bec4b094f97020ea15fff7907613c946de9c1`. The test moves the downloads
+aside and keeps the verified snapshot, five sources and one Artifact.
+
+Each provider starts both commands in fresh copies with only `Project.toml`.
+For standalone RGV, the first command selects the rebuilt executable with
+`--julia`. Later commands use the release in the new Manifest with an empty
+`PATH`. The test compares each new Manifest byte for byte with the example
+and checks that a repeat works with an unavailable registry.
+
+The test then changes CodecZstd compatibility and withholds the Zstd Artifact.
+Refresh must fail without replacing the old lock. After the Artifact returns,
+the same command must succeed offline. Restoring the original constraints
+must reproduce the original lock. Julia runs the round trip after creation
+and after recovery. Both runs must load CodecZstd 0.8.7, `Zstd_jll 1.5.7+2`
+and the library from the selected depot. The D5 fixture uses `1.5.7+1`.
+
+For every provider and command, a cold online request must trigger the
+external socket block. The offline runs must never attempt a network
+connection. The execution trace must show RGV starting and no subsequent
+program launch during ordinary restore. Explicit precompilation and the
+Julia script run in separate processes.

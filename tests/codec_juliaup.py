@@ -11,7 +11,7 @@ from codec_zstd import EXAMPLE, blocked, prepare, replay
 from locked import RGV, inputs
 
 
-def check(root, cache, launcher, competitor, *, online=False):
+def check(root, cache, launcher, competitor, *, online=False, compare=replay):
     project = shutil.copytree(EXAMPLE / "app", root / "app")
     before = inputs(project)
     launcher = launcher.absolute()
@@ -29,7 +29,7 @@ def check(root, cache, launcher, competitor, *, online=False):
     selection = ["--julia", launcher, "--channel", "1.12.7"]
     if online:
         prepare(root, env, selection)
-    replay(root, [RGV, *selection], env, julia)
+    compare(root, [RGV, *selection], env, julia)
 
     missing = next(v for v in ("1.12.6", "1.12.5", "rgv-absent") if v not in channels)
     empty = root / "missing"

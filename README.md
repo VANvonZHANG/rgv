@@ -8,7 +8,7 @@ Rust reads the project and solves it with resolvo. Julia loads packages and runs
 
 ## How RGV fits with Pixi
 
-You can use RGV with an existing Julia installation or [install an official Julia release](#install-an-official-julia-release). In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. RGV uses that executable to restore Julia packages from `Manifest.toml` into a Julia depot. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
+You can use RGV with an existing Julia installation or [install an official Julia release](#install-an-official-julia-release). In a mixed-language workspace, a Pixi task can invoke the same CLI. Pixi owns `pixi.lock` and the environment containing the Julia executable and system libraries. RGV uses that executable to [restore Julia packages](#restore-a-project-in-one-command) into a Julia depot. It can start with just `Project.toml` or reuse a current Manifest. [Pixi environments](https://pixi.prefix.dev/latest/) · [Integration design and tested Pixi task](docs/native-design.md)
 
 [Run the Pixi Zstd example](examples/pixi-zstd/README.md) to restore a Julia subproject in a named environment, check the loaded library and pass arguments to a Julia script.
 
@@ -107,6 +107,8 @@ Offline, specify either `--registry DIR` or both snapshot flags. Use `JULIA_PKG_
 With Julia 1.12 or 1.13 selected, run `rgv sync` or `rgv instantiate` in a supported project. If the Manifest is missing, RGV resolves the project, writes the format for your Julia version and installs the packages.
 
 If dependencies or `[compat]` change, RGV preserves compatible versions and pins. It replaces a stale lock only after installation succeeds. Corrupt locks and unsupported sources return errors. The commands accept the same registry options as `lock`. For offline creation, provide a local registry or a pinned cached snapshot and prepare all required objects first.
+
+The [three-provider check](tests/README.md#ordinary-restore-from-projecttoml) starts with the same CodecZstd project under Pixi, an installed Juliaup channel and standalone RGV. Each path generates the same Julia 1.12.7 Manifest.
 
 ## Restore a locked project
 

@@ -32,7 +32,7 @@ def blocked(command, cwd, env, *, status=0, control=False, julia=None):
     assert strace, "Install strace to check offline network access"
     trace = cwd / "trace"
     result = subprocess.run([
-        strace, "-f", "-qq", "--seccomp-bpf", "-e", "trace=socket,execve", "-e",
+        strace, "-f", "-qq", "--seccomp-bpf", "-e", "trace=socket,execve,execveat", "-e",
         "inject=socket:error=ENETUNREACH", "-o", trace, *command,
     ], cwd=cwd, env=env, text=True, capture_output=True, timeout=240)
     calls = trace.read_text()

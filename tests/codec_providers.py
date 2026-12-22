@@ -1,4 +1,4 @@
-"""Compare Pixi, Juliaup and standalone RGV with the same offline object cache."""
+"""Compare ordinary and strict CodecZstd restores across three Julia providers."""
 
 import argparse
 import os
@@ -9,6 +9,7 @@ import tomllib
 
 import codec_juliaup
 import codec_official
+import codec_plain
 from codec_zstd import EXAMPLE, replay
 from locked import RGV
 import pixi
@@ -31,20 +32,29 @@ def check(root, launcher, competitor):
     assert {p.name for p in trees.iterdir() if p.is_dir()} == sources | {artifact}
     objects = pixi.inventory(trees)
 
+    plain = root / "ordinary-cache"
+
+    def compare(directory, cli, env, julia):
+        replay(directory, cli, env, julia)
+        codec_plain.replay(directory, cli, env, julia, plain, plain / "trees" / artifact)
+        assert pixi.inventory(plain / "trees") == objects
+
     with pixi.readonly(prefix):
         before = pixi.inventory(prefix)
         cli = ["pixi", "run", "--as-is", "-e", "zstd", RGV]
         env = dict(os.environ, RGV_CACHE_DIR=cache)
-        replay(workspace, cli, env, prefix / "bin/julia")
+        codec_plain.prepare(workspace, cli, env, plain)
+        assert pixi.inventory(plain / "trees") == objects
+        compare(workspace, cli, env, prefix / "bin/julia")
         pixi.check_inputs(workspace)
         assert pixi.inventory(prefix) == before
     assert pixi.inventory(trees) == objects
 
-    codec_juliaup.check(root / "juliaup", cache, launcher, competitor)
+    codec_juliaup.check(root / "juliaup", cache, launcher, competitor, compare=compare)
     assert pixi.inventory(trees) == objects
 
     archive.rename(cache / "julia-archives-v1")
-    codec_official.check(standalone)
+    codec_official.check(standalone, compare=compare)
     assert pixi.inventory(trees) == objects
 
 
