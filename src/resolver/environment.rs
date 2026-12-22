@@ -33,6 +33,8 @@ struct ProjectFile {
     uuid: Option<Uuid>,
     version: Option<String>,
     manifest: Option<PathBuf>,
+    path: Option<String>,
+    entryfile: Option<String>,
     deps: BTreeMap<String, Uuid>,
     weakdeps: BTreeMap<String, Uuid>,
     extras: BTreeMap<String, Uuid>,
@@ -167,6 +169,7 @@ pub(super) fn validate_extensions(
 
 #[derive(Deserialize)]
 struct ManifestEntry {
+    entryfile: Option<String>,
     uuid: Uuid,
     version: Option<String>,
     path: Option<String>,
