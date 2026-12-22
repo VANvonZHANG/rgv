@@ -172,7 +172,7 @@ fn generate(
     let hash = locked::hash_for(dir, version)?;
     let mut registry = open_registry()?;
     let current = match inputs.original_bytes() {
-        Some(bytes) => locked::current_manifest(dir, version, &mut registry, bytes, &hash)?,
+        Some(bytes) => locked::current_manifest(dir, version, &mut registry, bytes)?,
         None => None,
     };
     let update = match intent {
@@ -181,21 +181,21 @@ fn generate(
             return Ok(None);
         }
         LockIntent::Refresh => None,
-        LockIntent::Upgrade(name) => Some(
+        LockIntent::Upgrade(name) => Some(super::Upgrade::Named(
             current
                 .with_context(|| format!("upgrading {name} requires a current Manifest"))?
                 .upgrade(name)?,
-        ),
+        )),
         LockIntent::UpgradeAll => {
             ensure!(
                 current.is_some(),
                 "upgrading all packages requires a current Manifest"
             );
-            None
+            Some(super::Upgrade::All)
         }
     };
-    let mut task = environment::load(dir, version, registry, update)?;
-    let Some(graph) = solve(&mut task, intent)? else {
+    let task = environment::load(dir, version, registry, update)?;
+    let Some(graph) = solve(&task)? else {
         inputs.recheck(dir, version)?;
         return Ok(None);
     };
@@ -220,6 +220,7 @@ fn generate(
     )?;
     let lock = locked::validate_bytes(dir, version, registry.builtins(), &bytes)?;
     inputs.recheck(dir, version)?;
+    task.publish_refs()?;
     Ok(Some(Candidate {
         inputs,
         lock,
@@ -228,35 +229,28 @@ fn generate(
     }))
 }
 
-fn solve(task: &mut SolveTask, intent: LockIntent<'_>) -> Result<Option<SolveGraph>> {
-    if matches!(intent, LockIntent::UpgradeAll) {
-        let ordinary: Vec<_> = task
-            .locked
-            .extract_if(.., |lock| lock.kind == LockKind::Ordinary)
-            .collect();
-        let result = task.solve_resolvo();
-        task.locked.extend(ordinary);
-        let graph = result.map_err(anyhow::Error::msg)?;
-
-        let registered = graph
+fn solve(task: &SolveTask) -> Result<Option<SolveGraph>> {
+    if matches!(task.update, Some(super::Upgrade::All)) {
+        let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
+        let packages = graph
             .packages
             .values()
             .filter(|p| p.source != Source::Stdlib);
-        let unchanged = registered.count() == task.locked.len()
+        let unchanged = packages.count() == task.locked.len()
             && task.locked.iter().all(|prior| {
                 graph
                     .packages
                     .get(&prior.package.uuid)
-                    .is_some_and(|selected| selected.version == prior.version)
+                    .is_some_and(|selected| prior.matches(selected))
             });
         return Ok((!unchanged).then_some(graph));
     }
 
-    let target = if let Some(update) = &task.update {
+    let target = if let Some(super::Upgrade::Named(update)) = &task.update {
         let uuid = &update.target;
         let prior = task
             .locked_version(uuid)
-            .with_context(|| format!("{uuid} is not a registered Manifest dependency"))?;
+            .with_context(|| format!("{uuid} is not a Manifest dependency"))?;
         ensure!(
             prior.kind == LockKind::Ordinary,
             "{} is pinned to {}",
@@ -273,7 +267,7 @@ fn solve(task: &mut SolveTask, intent: LockIntent<'_>) -> Result<Option<SolveGra
             .packages
             .get(&prior.package.uuid)
             .context("missing upgrade target")?;
-        if selected.version == prior.version {
+        if prior.matches(selected) {
             return Ok(None);
         }
     }

@@ -174,6 +174,7 @@ impl Candidate {
             file.sync_all()?;
             checkpoint("replace")?;
             self.inputs.recheck(dir, version)?;
+            environment::locked::read_state(dir, version, Some(&self.bytes))?.require_current()?;
             file.rewind()?;
             let mut stored = Vec::new();
             file.read_to_end(&mut stored)?;
