@@ -1,4 +1,4 @@
-use super::{LockedPackage, Manifest, Origin, Requirements, Source, workspace};
+use super::{LockedPackage, Manifest, Origin, Requirements, RestoreState, Source};
 use crate::resolver::{NamedUpgrade, Registry, registry::JULIA, versions::Release};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,26 +38,23 @@ pub(in crate::resolver) fn current_manifest(
     version: &Release,
     registry: &mut Registry,
     bytes: &[u8],
-    hash: &str,
 ) -> Result<Option<CurrentManifest>> {
-    let dir = super::super::workspace_root(dir)?;
-    let lock: Manifest = toml::from_slice(bytes)?;
-    lock.check_structure(version)?;
-    let current = lock.project_hash == hash;
+    let (project, current) = match super::read_state(dir, version, Some(bytes))? {
+        RestoreState::Current(project) => (project, true),
+        RestoreState::Stale(project, _) => (project, false),
+        RestoreState::Missing(_) => unreachable!("provided Manifest bytes"),
+    };
+    let lock = project.lock;
     let requirements = if current {
-        Requirements::from_projects(&workspace::collect(dir)?)?
+        project.requirements
     } else {
         Requirements::default()
     };
-    let base = super::super::write_destination(dir, version)?;
-    if current {
-        super::read_state(dir, version, Some(bytes))?.require_current()?;
-    }
     let packages = lock.validate(
         &requirements,
         version,
         registry.builtins(),
-        base.parent().unwrap(),
+        project.manifest.parent().unwrap(),
     )?;
     for (name, reg) in &lock.registries {
         ensure!(

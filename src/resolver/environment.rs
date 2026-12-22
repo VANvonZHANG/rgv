@@ -1,7 +1,7 @@
 use super::compat::project_ranges;
 use super::registry::{Builtin, JULIA, Registry, Requirement};
 use super::versions::Release;
-use super::{LockKind, LockedVersion, NamedUpgrade, Package, SolveTask};
+use super::{LockKind, LockedVersion, Package, SolveTask, Upgrade};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,7 @@ struct ProjectFile {
     compat: BTreeMap<String, String>,
     targets: BTreeMap<String, Vec<String>>,
     sources: BTreeMap<String, sources::Declaration>,
+    extensions: BTreeMap<String, Triggers>,
     workspace: Workspace,
     rgv: toml::Table,
 }
@@ -131,7 +132,7 @@ enum RegistryRefs {
     Many(Vec<String>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(super) enum Triggers {
     One(String),
@@ -192,7 +193,7 @@ fn check_links(links: &Links, weak: bool, entries: &Entries) -> io::Result<()> {
         Links::Names(names) => {
             let mut seen = HashSet::new();
             for name in names {
-                if !seen.insert(name) || !entries.get(name).is_some_and(|v| v.len() == 1) {
+                if !seen.insert(name) || entries.get(name).is_none_or(|v| v.len() != 1) {
                     return Err(io::Error::other(format!(
                         "missing, duplicated or ambiguous dependency {name} in manifest"
                     )));
@@ -252,7 +253,7 @@ fn locked_versions(
     for (name, group) in entries {
         for e in group {
             let uuid = e.uuid.to_string();
-            if let Some(v) = &e.version {
+            if let Some(v) = e.version.as_deref().or(e.path.as_ref().map(|_| "0.0.0")) {
                 let version = Release::parse(v)?.to_string();
                 if !builtins.contains_key(&uuid) {
                     locked.push(LockedVersion {
@@ -267,6 +268,11 @@ fn locked_versions(
                             uuid,
                             name: name.clone(),
                         },
+                        git_tree: e
+                            .url
+                            .as_ref()
+                            .and(e.tree.as_deref())
+                            .map(str::to_ascii_lowercase),
                         version,
                     });
                 }
@@ -306,6 +312,18 @@ fn validate_entries(
                 return Err(io::Error::other(format!(
                     "invalid repo-subdir {dir:?} for {name}: expected a relative directory and repo-url"
                 )));
+            }
+            if let Some(path) = &e.path {
+                if path.is_empty() || Path::new(path).is_absolute() {
+                    return Err(io::Error::other(format!(
+                        "{name}: expected a nonempty relative path"
+                    )));
+                }
+                if e.tree.is_some() {
+                    return Err(io::Error::other(format!(
+                        "{name}: path conflicts with git-tree-sha1"
+                    )));
+                }
             }
             if e.url.is_some() && e.path.is_some() {
                 return Err(io::Error::other(format!(
@@ -433,7 +451,7 @@ pub(super) fn load(
     dir: &Path,
     version: &Release,
     mut registry: Registry,
-    update: Option<NamedUpgrade>,
+    update: Option<Upgrade>,
 ) -> io::Result<SolveTask> {
     let root = workspace_root(dir)?;
     let projects = locked::workspace::collect(root)?;
@@ -442,7 +460,8 @@ pub(super) fn load(
     let base = destination.parent().unwrap();
     let mut reqs = Vec::new();
     let entries = manifest(&destination, registry.builtins())?;
-    let mut packages = sources::Packages::new(base, &entries, registry.git.as_ref());
+    let mut packages =
+        sources::Packages::new(base, &entries, registry.git.as_ref(), update.as_ref());
     for (dir, project) in &projects {
         reqs.extend(project.requirements()?);
         if let (Some(name), Some(id)) = (&project.name, project.uuid) {
@@ -460,12 +479,15 @@ pub(super) fn load(
             });
         } else {
             for (name, id, source) in project.declarations(dir)? {
-                packages.add(name, id, source)?;
+                if project.deps.contains_key(name) {
+                    packages.add(name, id, source)?;
+                }
             }
         }
     }
-    packages.include_locked()?;
+    packages.include_locked(&reqs)?;
     let locked = locked_versions(&entries, registry.builtins())?;
+    let git_refs = packages.git_refs;
     registry.set_fixed(packages.fixed)?;
     let mut dependencies = registry.encode(reqs)?;
     if projects.len() > 1 {
@@ -489,6 +511,7 @@ pub(super) fn load(
         }
     }
     Ok(SolveTask {
+        git_refs,
         project: p.name.clone().unwrap_or_else(|| "project".into()),
         julia: version.to_string(),
         locked,

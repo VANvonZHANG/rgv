@@ -60,6 +60,7 @@ def check(julia, root, registry, url, requests):
             depot = work / "depot"
             checkout(work)
             project = work / name
+            restore(command, reference / name, work / "from-pkg", env)
             before = inputs(project)
             run(command, project, depot, env, "--locked", error="missing Manifest")
             assert inputs(project) == before and not depot.exists()

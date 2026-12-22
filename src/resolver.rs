@@ -138,6 +138,27 @@ struct LockedVersion {
     kind: LockKind,
     package: Package,
     version: String,
+    git_tree: Option<String>,
+}
+
+impl LockedVersion {
+    fn matches(&self, selected: &SelectedPackage) -> bool {
+        self.version == selected.version && self.git_tree.as_deref() == selected.source.git_tree()
+    }
+}
+
+enum Upgrade {
+    Named(NamedUpgrade),
+    All,
+}
+
+impl Upgrade {
+    fn includes(&self, uuid: &str) -> bool {
+        match self {
+            Self::Named(scope) => scope.target == uuid || scope.indirect.contains(uuid),
+            Self::All => true,
+        }
+    }
 }
 
 struct NamedUpgrade {
@@ -145,11 +166,18 @@ struct NamedUpgrade {
     indirect: BTreeSet<String>,
 }
 
+struct GitPackage {
+    tree: String,
+    root: PathBuf,
+    reference: Option<PathBuf>,
+}
+
 struct SolveTask {
+    git_refs: BTreeMap<PathBuf, String>,
     project: String,
     julia: String,
     registry: RefCell<Registry>,
-    update: Option<NamedUpgrade>,
+    update: Option<Upgrade>,
     locked: Vec<LockedVersion>,
     dependencies: Requirements,
 }
@@ -182,6 +210,15 @@ enum Source {
     Stdlib,
 }
 
+impl Source {
+    fn git_tree(&self) -> Option<&str> {
+        match self {
+            Self::Git { tree, .. } => Some(tree),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct SelectedPackage {
     name: String,
@@ -198,6 +235,18 @@ struct SolveGraph {
 }
 
 impl SolveTask {
+    fn publish_refs(&self) -> io::Result<()> {
+        use io::Write;
+        for (path, id) in &self.git_refs {
+            let dir = path.parent().unwrap();
+            std::fs::create_dir_all(dir)?;
+            let mut pointer = tempfile::NamedTempFile::new_in(dir)?;
+            write!(pointer, "{id}")?;
+            pointer.persist(path)?;
+        }
+        Ok(())
+    }
+
     fn locked_version(&self, uuid: &str) -> Option<&LockedVersion> {
         self.locked.iter().find(|lock| lock.package.uuid == uuid)
     }
@@ -230,19 +279,24 @@ impl SolveTask {
             .map(|entry| (entry.package.uuid.as_str(), entry))
             .collect();
         let mut changes = BTreeMap::new();
+        let label = |version: &str, tree: Option<&str>| match tree {
+            Some(tree) => format!("{version} ({tree})"),
+            None => version.to_owned(),
+        };
         for (uuid, package) in &graph.packages {
             if package.source == Source::Stdlib {
                 continue;
             }
             let before = previous
                 .remove(uuid.as_str())
-                .map(|old| old.version.as_str());
-            changes.insert((&package.name, uuid), (before, Some(&package.version)));
+                .map(|old| label(&old.version, old.git_tree.as_deref()));
+            let after = label(&package.version, package.source.git_tree());
+            changes.insert((&package.name, uuid), (before, Some(after)));
         }
         for old in previous.into_values() {
             changes.insert(
                 (&old.package.name, &old.package.uuid),
-                (Some(old.version.as_str()), None),
+                (Some(label(&old.version, old.git_tree.as_deref())), None),
             );
         }
 
@@ -494,6 +548,7 @@ fn preview(
 ) -> anyhow::Result<()> {
     let task = environment::load(directory, version, registry, None)?;
     let graph = task.solve_resolvo().map_err(anyhow::Error::msg)?;
+    task.publish_refs()?;
     task.write_report(&graph, io::stdout().lock(), true)?;
     Ok(())
 }
