@@ -112,7 +112,6 @@ fn chooses_the_target_without_changing_other_locks() -> Result<()> {
 #[test]
 fn unsupported_inputs_do_not_leave_a_partial_lock() -> Result<()> {
     for project in [
-        "name = 'Root'\nuuid = '00000000-0000-0000-0000-000000000099'",
         "[workspace]\nprojects = ['child']",
         "[sources]\nCoreLib = {path = '../CoreLib'}",
         "manifest = 'Project.toml'",

@@ -564,7 +564,10 @@ fn validates_manifest_2_1_before_writing_or_installing() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
     fs::write(dir.join("Project.toml"), EXAMPLE)?;
-    assert_eq!(hash_for(dir)?, "2ba095eea143434854ea510082d0697aa2bcd3f3");
+    assert_eq!(
+        hash_for(dir, &Release::parse("1.13.5")?)?,
+        "2ba095eea143434854ea510082d0697aa2bcd3f3"
+    );
     let julia = Release::parse("1.13.5")?;
     let check = |text: &str| validate_bytes(dir, &julia, &HashMap::new(), text.as_bytes());
     check(EXAMPLE_LOCK)?;

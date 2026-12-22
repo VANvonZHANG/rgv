@@ -216,10 +216,18 @@ struct RegisteredRelease {
     tree: Option<String>,
 }
 
+pub(super) struct FixedPackage {
+    pub name: String,
+    pub version: Release,
+    pub source: Source,
+    pub requirements: Vec<Requirement>,
+}
+
 pub(super) struct Registry {
     files: Files,
     index: Index,
     builtins: HashMap<String, Builtin>,
+    fixed: HashMap<String, FixedPackage>,
     runtime: String,
     legacy_compat: bool,
     releases: HashMap<String, Vec<RegisteredRelease>>,
@@ -254,6 +262,7 @@ impl Registry {
             files,
             index,
             builtins,
+            fixed: HashMap::new(),
             runtime: runtime.to_string(),
             legacy_compat: runtime.core < [1, 13, 0],
             releases: HashMap::new(),
@@ -270,11 +279,32 @@ impl Registry {
         &self.index.name
     }
 
+    pub(super) fn set_fixed(&mut self, fixed: HashMap<String, FixedPackage>) -> io::Result<()> {
+        for (id, package) in &fixed {
+            if id == JULIA || self.builtins.contains_key(id) {
+                return Err(io::Error::other(format!(
+                    "{} ({id}) cannot override Julia or a standard library",
+                    package.name
+                )));
+            }
+        }
+        if !fixed.is_empty() || !self.fixed.is_empty() {
+            for id in self.fixed.keys().chain(fixed.keys()) {
+                self.releases.remove(id);
+            }
+            self.dependencies.clear();
+        }
+        self.fixed = fixed;
+        Ok(())
+    }
+
     pub(super) fn package_name(&self, uuid: &str) -> Option<&str> {
         if uuid == JULIA {
             Some("Julia")
         } else if let Some(b) = self.builtins.get(uuid) {
             Some(&b.name)
+        } else if let Some(package) = self.fixed.get(uuid) {
+            Some(&package.name)
         } else {
             self.index.packages.get(uuid).map(|e| e.name.as_str())
         }
@@ -290,6 +320,11 @@ impl Registry {
             } else if let Some(b) = self.builtins.get(id) {
                 vec![RegisteredRelease {
                     version: Release::parse(&b.version)?,
+                    tree: None,
+                }]
+            } else if let Some(package) = self.fixed.get(id) {
+                vec![RegisteredRelease {
+                    version: package.version.clone(),
                     tree: None,
                 }]
             } else {
@@ -373,7 +408,10 @@ impl Registry {
             Some(tree) => Source::Registered {
                 tree: tree.to_ascii_lowercase(),
             },
-            None => Source::Stdlib,
+            None => self
+                .fixed
+                .get(id)
+                .map_or(Source::Stdlib, |p| p.source.clone()),
         };
         Ok(SelectedPackage {
             name: self.package_name(id).expect("known release").to_owned(),
@@ -390,6 +428,8 @@ impl Registry {
         }
         let reqs = if id == JULIA {
             vec![]
+        } else if let Some(package) = self.fixed.get(id) {
+            package.requirements.clone()
         } else if let Some(b) = self.builtins.get(id) {
             #[derive(Deserialize)]
             struct ProjectDeps {
@@ -522,4 +562,48 @@ impl Registry {
         }
         Ok(header)
     }
+}
+
+#[test]
+fn path_override_respects_compat_from_registered_packages() -> io::Result<()> {
+    use super::{
+        environment,
+        resolvo::SolveError,
+        tests::{CORE, fixture},
+    };
+    let reader = "00000000-0000-0000-0000-000000000002";
+    let weak = "00000000-0000-0000-0000-000000000099";
+    let julia = Release::parse("1.13.2")?;
+    for version in ["1.2.0", "2.0.0"] {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let mut registry = fixture(dir)?;
+        registry.dependencies(reader, 1)?;
+        fs::write(
+            dir.join("Project.toml"),
+            format!(
+                "[deps]\nReader = '{reader}'\nCoreLib = '{CORE}'\n[sources]\nCoreLib = {{ path = 'Local' }}\n"
+            ),
+        )?;
+        fs::create_dir(dir.join("Local"))?;
+        fs::write(
+            dir.join("Local/Project.toml"),
+            format!(
+                "name = 'CoreLib'\nuuid = '{CORE}'\nversion = '{version}'\n[weakdeps]\nMissing = '{weak}'\n"
+            ),
+        )?;
+        let task = environment::load(dir, &julia, registry, None)?;
+        let result = task.solve_resolvo();
+        if version == "2.0.0" {
+            assert!(matches!(result, Err(SolveError::Conflict(_))));
+        } else {
+            let graph = result.unwrap();
+            let local = &graph.packages[CORE];
+            assert_eq!(local.version, version);
+            assert!(matches!(local.source, Source::Path { .. }));
+            assert_eq!(local.dependencies.weak, [weak]);
+            assert!(!graph.packages.contains_key(weak));
+        }
+    }
+    Ok(())
 }

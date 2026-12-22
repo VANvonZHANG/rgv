@@ -55,6 +55,7 @@ fn write_graph(graph: &SolveGraph, prefix: &str) -> anyhow::Result<()> {
     for (uuid, package) in &graph.packages {
         let source = match &package.source {
             Source::Registered { tree } => tree.as_str(),
+            Source::Path { path, .. } => path.as_str(),
             Source::Stdlib => "stdlib",
         };
         // Pkg reports weak links only when their targets were selected.
