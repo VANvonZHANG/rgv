@@ -2,7 +2,6 @@ use anyhow::{Context, ensure};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
-use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -306,19 +305,27 @@ fn enabled(variable: &str) -> bool {
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-pub fn restore(
-    cli: &crate::Cli,
-    directory: &Path,
-    depot_path: Option<&OsStr>,
-    restore: &crate::Restore,
-) -> anyhow::Result<()> {
+pub fn restore(cli: &crate::Cli, directory: &Path, restore: &crate::Restore) -> anyhow::Result<()> {
     let options = &restore.options;
-    let runtime = runtime::Runtime::for_cli(cli, directory, depot_path)?;
+    let mut runtime = runtime::Runtime::for_cli(cli, directory, None)?;
     if !restore.locked {
         runtime.check_project(cli, directory)?;
     }
     let version = &runtime.version;
     let state = environment::locked::read_state(directory, version, None)?;
+    let current =
+        if restore.locked || matches!(state, environment::locked::RestoreState::Current(_)) {
+            Some(
+                state
+                    .require_current()?
+                    .validate(version, &runtime.stdlibs)?,
+            )
+        } else {
+            None
+        };
+    if let Some(path) = cli.depot_path().map_err(anyhow::Error::msg)? {
+        runtime.depots = runtime.depots_for(&path)?;
+    }
     let cache = options
         .cache_dir
         .clone()
@@ -341,7 +348,6 @@ pub fn restore(
         },
     };
     let install = |lock: &environment::locked::LockedEnvironment| {
-        cli.create_depot()?;
         let installed = install::restore(
             lock,
             &runtime.depots,
@@ -356,10 +362,7 @@ pub fn restore(
         }
         Ok(())
     };
-    if restore.locked || matches!(state, environment::locked::RestoreState::Current(_)) {
-        let lock = state
-            .require_current()?
-            .validate(version, &runtime.stdlibs)?;
+    if let Some(lock) = current {
         return install(&lock);
     }
     manifest::restore(
@@ -376,12 +379,7 @@ pub fn restore(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 )))]
-pub fn restore(
-    _: &crate::Cli,
-    _: &Path,
-    _: Option<&OsStr>,
-    _: &crate::Restore,
-) -> anyhow::Result<()> {
+pub fn restore(_: &crate::Cli, _: &Path, _: &crate::Restore) -> anyhow::Result<()> {
     anyhow::bail!("native restore requires Linux x86-64 or ARM64 with glibc")
 }
 

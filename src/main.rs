@@ -194,13 +194,11 @@ fn main() -> ExitCode {
 }
 
 impl Cli {
-    fn create_depot(&self) -> anyhow::Result<()> {
-        use anyhow::Context;
-        if let Some(path) = &self.depot {
-            fs::create_dir_all(path)
-                .with_context(|| format!("create writable depot {}", path.display()))?;
-        }
-        Ok(())
+    fn depot_path(&self) -> Result<Option<OsString>, String> {
+        self.depot
+            .as_deref()
+            .map(|writable| depot_path(writable, &self.shared.reuse_depot))
+            .transpose()
     }
 
     fn execute(&self) -> Result<ExitCode, String> {
@@ -268,14 +266,9 @@ impl Cli {
             _ => {}
         }
 
-        let depots = self
-            .depot
-            .as_deref()
-            .map(|writable| depot_path(writable, &self.shared.reuse_depot))
-            .transpose()?;
         if let Action::Sync(restore) | Action::Instantiate(restore) = &self.action {
             let start = Instant::now();
-            if let Err(error) = resolver::restore(self, &project, depots.as_deref(), restore) {
+            if let Err(error) = resolver::restore(self, &project, restore) {
                 eprintln!("rgv: native restore: {error:#}");
                 let code = error
                     .downcast_ref::<std::process::ExitStatus>()
@@ -286,7 +279,7 @@ impl Cli {
             eprintln!("rgv: native restore {:.3} s", start.elapsed().as_secs_f64());
             return Ok(ExitCode::SUCCESS);
         }
-        self.create_depot().map_err(|e| format!("{e:#}"))?;
+        let depots = self.depot_path()?;
         let mut julia = resolver::julia_command(self, &project, depots.as_deref())
             .map_err(|error| format!("{error:#}"))?;
 
@@ -340,11 +333,11 @@ fn depot_path(writable: &Path, shared: &[PathBuf]) -> Result<OsString, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let writable = match writable.canonicalize() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::path::absolute(writable),
-        result => result,
-    }
-    .map_err(|error| format!("open writable depot {}: {error}", writable.display()))?;
+    fs::create_dir_all(writable)
+        .map_err(|error| format!("create writable depot {}: {error}", writable.display()))?;
+    let writable = writable
+        .canonicalize()
+        .map_err(|error| format!("open writable depot {}: {error}", writable.display()))?;
     if shared.contains(&writable) {
         return Err(format!(
             "writable depot also listed for reuse: {}",

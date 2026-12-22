@@ -33,7 +33,8 @@ def missing(root, julia, url, requests, snapshot):
         config.write_bytes(project())
         depot = work / "depot"
         requests.clear()
-        run(command, app, depot, env, "--locked", *snapshot, error="missing Manifest")
+        run(command, app, depot, dict(env, JULIA_PKG_SERVER="invalid"),
+            "--locked", *snapshot, error="missing Manifest")
         assert not depot.exists() and not (work / "cache").exists()
         run(command, app, depot, env, "--offline", *snapshot, error=snapshot[-1])
         assert not requests and inputs(app) == {Path("Project.toml"): project()}
