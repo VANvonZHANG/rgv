@@ -2,7 +2,7 @@
 
 [English roadmap](ROADMAP.md)
 
-**三条路径已通过本地离线对照。** 在 Linux x86-64（glibc）上，优先用 Pixi。已有 Juliaup 通道或只安装 RGV 的用户也能运行[同一个 CodecZstd 项目](examples/pixi-zstd/app)。[验收改动 #147](https://github.com/VANvonZHANG/rgv/pull/147) · [复现步骤](https://github.com/VANvonZHANG/rgv/blob/e95a5f13204ecb764db17ea9488a4b29923cd652/tests/README.md#compare-three-offline-restores-of-the-same-project)
+**三条路径已通过带 `--locked` 的本地离线对照。** 在 Linux x86-64（glibc）上，优先用 Pixi。已有 Juliaup 通道或只安装 RGV 的用户也能运行[同一个 CodecZstd 项目](examples/pixi-zstd/app)。[验收改动 #147](https://github.com/VANvonZHANG/rgv/pull/147) · [复现步骤](https://github.com/VANvonZHANG/rgv/blob/e95a5f13204ecb764db17ea9488a4b29923cd652/tests/README.md#compare-three-offline-restores-of-the-same-project)
 
 **运行时分工。** Pixi 管理命名环境和 `pixi.lock`。使用 Juliaup 时选择已安装的通道。RGV 也可以自行安装官方 Julia。三条路径都用同一个 Rust 安装器按锁恢复 Julia 包，默认使用 JLL 的原生 Artifact。
 
@@ -75,9 +75,25 @@ C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安�
 
 ### B · 原生求解与写锁
 
-**前置。** 首版可读回生成的锁，复杂来源依赖 A。
+目前，`rgv resolve` 可预览变更，`rgv lock` 可为 Julia 1.13 写锁。普通 `sync` 仍调用 Pkg，`instantiate` 仍要求 `--locked`。
 
-纯 Julia 项目用 `resolve` 查看变化或冲突，用 `lock` 生成或刷新原生 Manifest。后续计划让普通 `instantiate` 与 `sync` 共用原生恢复流程。有效锁直接安装，缺锁或漂移先走 `lock`。
+#### 下一步 · 一条命令完成原生恢复
+
+计划先支持注册表包和标准库组成的普通项目。选好 Julia 并提供所需的注册表输入后，只凭 `Project.toml`，执行一次 `rgv sync` 或 `rgv instantiate` 即可求解、写锁并安装。优先使用 Pixi。三条路径只在 Julia 来源上有区别，恢复共用 Rust 逻辑，全程不调用 Pkg。
+
+| 计划任务 | 直接依赖 | 验收标准 |
+| --- | --- | --- |
+| B1. 统一入口 | 现有严格恢复 | 有效锁直接安装，不求解、不打开多余的注册表、不改写锁。两条命令带 `--locked` 时遇到缺锁或过期均在求解、写入和安装前失败。保留现有命令和钩子信任规则。 |
+| B2. 生成缺失的锁 | B1 | 在 Julia 1.13 下复用 `lock` 写入选定的 Manifest 2.1，再安装。检查默认、版本化和显式路径。重跑不改写锁。 |
+| B3. 刷新过期的锁 | B2 | 依赖或 `compat` 变化时只改必要条目，保留兼容版本和固定版本。锁损坏、约束冲突、目标不符或来源不支持时明确报错。失败后旧锁及已验证缓存可用，修复后能重试。 |
+| B4. 为 Julia 1.12 写锁 | B3 | 用 Julia 1.12.7 生成和刷新 Manifest 2.0，保留 1.13 的 2.1。用对应版本的 Julia 和 Pkg 在独立副本上读锁、恢复并运行。保留仓库中的示例锁。 |
+| B5. 对照三条普通恢复路径 | B4、D5、E3 | 用真实 Pixi、已安装的 Juliaup 通道和纯 RGV 分别运行两条普通命令。保留原有 `--locked` 验收。 |
+
+B5 使用[同一项目](examples/pixi-zstd/app)的隔离副本、固定注册表快照和真实对象。用 Julia 1.12.7 验证新锁中的 CodecZstd 0.8.7 和 `Zstd_jll 1.5.7+2`。联网准备后，在外部拦截网络，先用一次已知联网请求验证拦截生效。离线恢复并测试失败后重试，跟踪恢复过程以排除 Pkg 调用。核对锁的完整性、实际加载的包与库、Zstd 版本 10507 和全部 256 个字节的往返结果。Pixi 前缀保持只读，`pixi.lock` 字节不变。
+
+#### 普通恢复之后
+
+接下来按 A 和 B 扩展复杂来源的全新求解，再按 F 实现原生预编译并移除生产流程中的 Pkg。此轮保留显式 `precompile` 对 Pkg 的调用。E4 的 Pixi 二进制复用和 E5 的插件评估均可选。
 
 **实现与复用。** [快照读取器](src/resolver/registry/snapshot.rs)以注册表 UUID 和树哈希寻址 General 或私有注册表原始快照，复用[注册表 TOML 规则](src/resolver/registry.rs)、[版本排序](src/resolver/versions.rs)、[compat 解析](src/resolver/compat.rs)和 stdlib 识别。为通用 resolvo 提供 UUID 候选、Julia/JLL 版本、弱依赖、compat 及保留顺序，按原生格式写 project_hash、树、来源、依赖、weakdeps、extensions、pin 与 workspace 信息。
 
@@ -91,7 +107,7 @@ C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安�
 
 ### D · 管理 Julia 运行时
 
-官方安装器支持 Linux x86-64（glibc）。D5 使用 Manifest 2.0 和 Julia 1.12.7。写入 Manifest 2.1 仍需 Julia 1.13。
+官方安装器支持 Linux x86-64（glibc）。D5 使用 Manifest 2.0 和 Julia 1.12.7。目前只有 Julia 1.13 可原生写锁，格式为 Manifest 2.1。B4 计划补齐 1.12 的 2.0 写锁。
 
 | 使用路径 | 谁提供 Julia | RGV 的职责 |
 | --- | --- | --- |
