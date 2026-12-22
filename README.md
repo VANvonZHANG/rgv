@@ -72,7 +72,7 @@ For a named update, RGV follows required dependencies from the named package in 
 
 Both forms of `update` require a current Manifest. Run `lock` first if the project changed. Updates respect registered pins, including the build number and source tree. These commands can populate the RGV cache. Only the final `sync --locked` in the example installs packages.
 
-Native writes support registered packages and bundled standard libraries on Linux x86-64 and ARM64 with glibc. Use Julia Pkg for package projects with a local root entry, workspaces, source overrides, local paths or Git dependencies. You can still [restore supported locks](#restore-a-locked-project) for those projects. Check the selected versioned or custom Manifest if your project uses one.
+Native writes support registered packages and bundled standard libraries on Linux x86-64 and ARM64 with glibc. RGV also solves [local packages and relative paths](#edit-a-local-package-in-place). Use Julia Pkg to solve workspaces and Git dependencies. You can still [restore supported locks](#restore-a-locked-project) for those projects. Check the selected versioned or custom Manifest if your project uses one.
 
 ### Reuse a verified registry snapshot
 
@@ -195,6 +195,18 @@ Once you have restored the project, you can reuse a verified source tree from th
 
 ### Edit a local package in place
 
+Run `rgv sync` or `rgv instantiate` in a package project to solve its dependencies. To use that checkout in another project, declare the package in the other project's `Project.toml`. Use the UUID from the package itself.
+
+```toml
+[deps]
+OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
+
+[sources]
+OceanTools = { path = "../OceanTools" }
+```
+
+The path starts at the project that declares it. With the usual registry inputs, run either restore command to create the Manifest. You can also preview with `rgv resolve` or write the lock without installing with `rgv lock`.
+
 If a Manifest entry points to a sibling package with `path = "../LocalPkg"`, move the two directories together. Relative paths start at the directory containing the selected Manifest. Both locked commands check the local package name and UUID, then Julia loads the checkout directly. RGV skips downloads, depot copies and source caching for that package.
 
 ```bash
@@ -202,7 +214,7 @@ If a Manifest entry points to a sibling package with `path = "../LocalPkg"`, mov
 "$rgv" --project "$project" run "$project/main.jl"
 ```
 
-After editing the package source, repeat the run command. RGV restores registered dependencies and supported Artifacts as usual. If the local package changes its required or weak dependency names or UUIDs, refresh the Manifest with Julia Pkg before restoring again. Both locked commands report a mismatch before downloading or installing packages. Dependency previews still reject path entries.
+After editing the package source, repeat the run command. RGV restores registered dependencies and supported Artifacts as usual. If the local package changes its required or weak dependency names or UUIDs, refresh the Manifest with Julia Pkg before restoring again. Both locked commands report a mismatch before downloading or installing packages.
 
 ### Restore without network access
 

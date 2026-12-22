@@ -22,7 +22,7 @@
 | 已实现 | 官方 Julia 与现有通道 | Linux x86-64（glibc）上，`rgv julia install` 选择、校验和缓存官方 Julia。保留归档后可以离线重建。项目命令也可指定已有的可执行文件或 Juliaup 通道。[选择](src/resolver/runtime.rs) · [安装](src/resolver/runtime/official.rs) · [离线重放](tests/official_relocated.py) |
 | 已实现 | Pixi 已有环境离线运行 | Linux x86-64 上由 Pixi 0.86.0 提供 Julia 1.12.7。RGV 在只读环境中用备好的对象离线恢复、预编译和运行 CodecZstd。[样例](examples/pixi-zstd/README.md) · [重放](tests/pixi.py) · [双锁检查](tests/pixi_locks.py) |
 | 已实测 | 三条路径共用包缓存 | Pixi 0.86.0 使用已有只读环境，Juliaup 1.24.0 提供已安装通道，纯 RGV 离线重建官方 Julia。三者共用一次准备的包对象，分别用两个按锁命令恢复到六个空 depot。预编译和运行都使用 Julia 1.12.7。CodecZstd 0.8.7 加载 Zstd 10507，全部 256 个字节往返一致。断网阶段无联网尝试，项目与锁文件逐字节不变。[对照验收](https://github.com/VANvonZHANG/rgv/pull/147) |
-| 部分支持 | 复杂来源 | 已能按有效锁恢复支持的本地路径、Git 树和工作区。仅在 Manifest 中记录路径可以安装。普通项目另在 `[sources]` 声明相同路径，即使有锁仍可能被拒绝。B6 至 B9 将补齐来源声明、从零求解和刷新。[路径](tests/locked_paths.py) · [Git](tests/locked_git.py) · [工作区](tests/locked_workspace.py) |
+| 部分支持 | 复杂来源 | 已能按有效锁恢复支持的本地路径、Git 树和工作区。也能根据 `[sources]` 声明的相对路径求解本地包。B7 至 B9 将补齐 Git、工作区和刷新。[路径](tests/locked_paths.py) · [Git](tests/locked_git.py) · [工作区](tests/locked_workspace.py) |
 | 待开发 | 不依赖 Pkg 的预编译 | 当前显式预编译仍调用 Pkg。[当前命令](src/main.rs) · [后续设计](docs/native-design.md#commands-and-locks) |
 
 **开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。用 [Zstd 夹具](zstd-smoke/README.md#check-the-rust-installer)验证两个严格恢复命令。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
@@ -61,7 +61,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. 后续里程碑与依赖
 
-C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。已有 Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。B1 至 B5 已完成，B6 至 B10 仍在评审。B11 至 B15 优先于 F。
+C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。已有 Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。B1 至 B6 已完成，B7 至 B10 仍在评审。B11 至 B15 优先于 F。
 
 ### A · 扩展原生安装
 
@@ -87,9 +87,9 @@ C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安�
 
 [普通恢复测试](tests/plain_restore.py)覆盖两种格式。[运行时对照](tests/codec_providers.py)保留 [CodecZstd 示例](examples/pixi-zstd/app)的原始文件。在 Julia 1.12.7 上核对 CodecZstd 0.8.7、`Zstd_jll 1.5.7+2`、库版本 10507 和全部 256 个字节的往返结果。
 
-#### 计划支持本地包、Git 和工作区
+#### 本地包现状及 Git 和工作区计划
 
-现在，若已有受支持的相对路径锁，可以执行 `rgv sync --locked` 或 `rgv instantiate --locked`。对下面这样的新项目，当前求解器会拒绝来源声明。
+[B6](https://github.com/VANvonZHANG/rgv/pull/167) 已合并。对下面这样的新项目，可以直接执行 `rgv sync` 或 `rgv instantiate`。若已有受支持的有效锁，也可以加上 `--locked`。
 
 ```toml
 [deps]
@@ -99,7 +99,7 @@ OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
 OceanTools = { path = "../OceanTools" }
 ```
 
-B6 完成后，直接执行 `rgv sync` 或 `rgv instantiate`，无需先用 Pkg 建锁。B7 将允许把路径一行换成 Git 来源，例如 `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`。B8 将支持如下工作区根项目。
+B7 将允许把路径一行换成 Git 来源，例如 `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`。B8 将支持如下工作区根项目。
 
 ```toml
 [workspace]
@@ -110,9 +110,9 @@ projects = ["Ocean", "Atmosphere", "Coupler"]
 
 按表中顺序交付。B7 和 B8 都需要 B6，两者互不依赖。
 
-| 计划任务 | 直接前置 | 验收标准 |
+| 任务 | 直接前置 | 验收标准 |
 | --- | --- | --- |
-| B6 本地包 | B5 | 将根包、相对路径来源与注册表包、标准库一起求解。读取各包的实际依赖和兼容条件。按声明所在项目解析路径，按所选 Manifest 的位置写相对路径。整体搬迁、编辑源码后仍能就地加载。路径缺失或包名、UUID、来源不符时报错。 |
+| B6 本地包（已合并） | B5 | 将根包、相对路径来源与注册表包、标准库一起求解。读取各包的实际依赖和兼容条件。按声明所在项目解析路径，按所选 Manifest 的位置写相对路径。整体搬迁、编辑源码后仍能就地加载。路径缺失或包名、UUID、来源不符时报错。 |
 | B7 Git 来源 | B6 | 读取分支或提交下指定子目录或仓库根的包元数据。锁定并校验实际源码树，离线复用。分支前进后仍按锁安装，直到更新范围包含该包或声明改变。支持本地仓库、`file://` 与公开 HTTPS，不读用户凭据，不改信任设置。 |
 | B8 工作区 | B6 | 从根或任一成员出发，将全部依赖、成员间的本地引用和兼容条件联合求解，写入同一份选定的 Manifest。冲突须指明成员与包。 |
 | B9 刷新与升级 | B7、B8 | 识别本地依赖、来源、修订和成员声明的改动。保留兼容选择、来源约束和有效的固定包。遵循定向与全量升级范围。严格模式拒绝漂移。区分过期、损坏、错误目标与冲突。失败保留旧锁和已校验缓存，重试成功后重复执行无额外改动。 |

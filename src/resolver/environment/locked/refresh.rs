@@ -48,7 +48,16 @@ pub(in crate::resolver) fn current_manifest(
     } else {
         Requirements::default()
     };
-    let packages = lock.validate(&requirements, version, registry.builtins(), dir)?;
+    let base = super::super::write_destination(dir, version)?;
+    if current {
+        super::read_state(dir, version, Some(bytes))?.require_current()?;
+    }
+    let packages = lock.validate(
+        &requirements,
+        version,
+        registry.builtins(),
+        base.parent().unwrap(),
+    )?;
     for (name, reg) in &lock.registries {
         ensure!(
             name == registry.name() && registry.uuid().eq_ignore_ascii_case(&reg.uuid.to_string()),
@@ -96,6 +105,7 @@ fn check_sources(
                 );
                 index + 1
             }
+            Source::Local { .. } => continue,
             _ => bail!("{name}: cannot refresh path or Git dependencies"),
         };
         ordinals.insert(id, ordinal);
@@ -111,6 +121,9 @@ fn check_links(
     for (name, group) in &lock.deps {
         for entry in group {
             let id = entry.uuid.to_string();
+            if entry.path.is_some() {
+                continue;
+            }
             let expected = registry.dependencies(&id, ordinals[&id])?;
             for (links, targets) in [
                 (&entry.deps, &expected.links.required),

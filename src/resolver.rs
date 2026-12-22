@@ -165,9 +165,10 @@ struct Links {
     weak: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Source {
     Registered { tree: String },
+    Path { root: PathBuf, path: String },
     Stdlib,
 }
 

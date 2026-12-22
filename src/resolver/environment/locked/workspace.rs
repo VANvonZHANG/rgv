@@ -56,6 +56,7 @@ pub(super) struct Requirements {
     pub deps: BTreeMap<String, Uuid>,
     pub weakdeps: BTreeMap<String, Uuid>,
     pub specs: BTreeMap<String, VersionSpec>,
+    pub paths: BTreeMap<String, (Uuid, PathBuf)>,
 }
 
 impl Requirements {
@@ -91,22 +92,12 @@ impl Requirements {
                     .and_modify(|existing| existing.intersect(&spec))
                     .or_insert(spec);
             }
-            for (name, source) in &project.sources {
-                let member = source
-                    .as_table()
-                    .filter(|t| t.len() == 1)
-                    .and_then(|t| t.get("path")?.as_str())
-                    .and_then(|path| dir.join(path).canonicalize().ok())
-                    .and_then(|path| projects.get(&path));
-                if projects.len() == 1
-                    || !member.is_some_and(|target| {
-                        target.name.as_ref() == Some(name)
-                            && target.uuid.is_some()
-                            && target.uuid.as_ref() == project.deps.get(name)
-                    })
+            for (name, id, root) in project.paths(dir)? {
+                if let Some(old) = all.paths.insert(name.into(), (id, root.clone()))
+                    && old != (id, root)
                 {
                     return Err(io::Error::other(format!(
-                        "{}: [sources] {name} requires Pkg's resolver",
+                        "{}: conflicting [sources] {name}",
                         dir.display()
                     )));
                 }
@@ -121,9 +112,6 @@ pub(super) fn check_members(
     lock: &Manifest,
     manifest_dir: &Path,
 ) -> io::Result<()> {
-    if projects.len() == 1 {
-        return Ok(());
-    }
     for (dir, project) in projects {
         let (Some(name), Some(id)) = (&project.name, project.uuid) else {
             continue;

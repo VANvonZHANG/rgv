@@ -22,7 +22,7 @@ See the [current architecture](docs/architecture.md) for the CLI. Section 2 reco
 | Implemented | On Linux x86-64 with glibc, `rgv julia install` selects, verifies and caches official Julia. A retained archive can rebuild a missing installation offline. Project commands can also select an external executable or an installed Juliaup channel. | [Selection](src/resolver/runtime.rs) · [Installation](src/resolver/runtime/official.rs) · [Offline replay](tests/official_relocated.py) |
 | Implemented | Pixi 0.86.0 on Linux x86-64 provides Julia 1.12.7. RGV restores, precompiles and runs CodecZstd offline from prepared objects with the existing environment read-only. | [Example](examples/pixi-zstd/README.md) · [Replay](tests/pixi.py) · [Lock checks](tests/pixi_locks.py) |
 | Verified locally | Pixi 0.86.0 uses an existing read-only environment, Juliaup 1.24.0 supplies an installed channel and RGV rebuilds official Julia offline. Both locked commands share one prepared object cache across six clean depots. Julia 1.12.7 precompiles and runs CodecZstd 0.8.7. Zstd 10507 round-trips all 256 bytes with no offline network attempts or changes to project or lock bytes. | [Comparison](https://github.com/VANvonZHANG/rgv/pull/147) |
-| Partial | RGV can install supported local paths, Git trees and workspaces from current locks. A path in a Manifest already works. An ordinary project with a matching path in `[sources]` can still fail even with that lock. B6 through B9 cover source declarations, fresh solves and refresh. | [Paths](tests/locked_paths.py) · [Git](tests/locked_git.py) · [Workspaces](tests/locked_workspace.py) |
+| Partial | RGV can install supported local paths, Git trees and workspaces from current locks. RGV also solves local packages from relative `[sources]` paths. B7 through B9 cover Git, workspaces and refresh. | [Paths](tests/locked_paths.py) · [Git](tests/locked_git.py) · [Workspaces](tests/locked_workspace.py) |
 
 **First checkout.** Follow the README to build the release binary and run the Rust and Python checks. The Python registry uses placeholder tree hashes. Use it to test selection policy. Use the [Zstd fixture](zstd-smoke/README.md#check-the-rust-installer) to check both locked commands. Ordinary development does not require the historical General archive used for the extraction benchmark. [Build and checks](README.md) · [Preview fixture](tests/resolve.py) · [Benchmark inputs](profiles/README.md)
 
@@ -60,7 +60,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. Milestones and dependencies
 
-C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. B1 through B5 are complete. B6 through B10 are under review. B11 through B15 take priority over F.
+C7, D1 through D5 and E1 through E3 are complete. D1 enabled both the Pixi tasks and the official Julia installer. The existing Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`. B1 through B6 are complete. B7 through B10 are under review. B11 through B15 take priority over F.
 
 ### A. Restore more Julia sources and Artifacts
 
@@ -82,9 +82,9 @@ Users can move a checkout with relative dependencies, restore fixed Git trees an
 
 [Plain restore tests](tests/plain_restore.py) cover both formats. The [provider comparison](tests/codec_providers.py) keeps the [CodecZstd example](examples/pixi-zstd/app) intact. It checks CodecZstd 0.8.7, `Zstd_jll 1.5.7+2`, library version 10507 and all 256 round-trip bytes on Julia 1.12.7.
 
-#### Planned support for local packages, Git and workspaces
+#### Local packages and planned Git and workspace support
 
-Today, given a supported Manifest with a relative path, run `rgv sync --locked` or `rgv instantiate --locked`. For a new project like this one, the current solver rejects the source declaration.
+With [B6](https://github.com/VANvonZHANG/rgv/pull/167) merged, run `rgv sync` or `rgv instantiate` on a new project like this one. A supported current Manifest also works with `--locked`.
 
 ```toml
 [deps]
@@ -94,7 +94,7 @@ OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
 OceanTools = { path = "../OceanTools" }
 ```
 
-After B6, run `rgv sync` or `rgv instantiate` without first creating a Manifest in Pkg. B7 will also accept a Git source in place of the path, for example `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`. B8 will accept a workspace root like this one.
+B7 will also accept a Git source in place of the path, for example `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`. B8 will accept a workspace root like this one.
 
 ```toml
 [workspace]
@@ -105,9 +105,9 @@ The commands keep their roles. With Julia, sources and registry inputs available
 
 Delivery follows the table order. B7 and B8 each need B6. Neither depends on the other.
 
-| Planned task | Direct prerequisites | Acceptance criteria |
+| Task | Direct prerequisites | Acceptance criteria |
 | --- | --- | --- |
-| B6. Local packages | B5 | Solve a package root and relative path sources with registry packages and stdlibs. Read each package's dependencies and compatibility bounds. Resolve paths from the declaring project and write them relative to the selected Manifest. Move the checkout, edit code and load in place. Reject missing paths and mismatched names, UUIDs or sources. |
+| B6. Local packages (merged) | B5 | Solve a package root and relative path sources with registry packages and stdlibs. Read each package's dependencies and compatibility bounds. Resolve paths from the declaring project and write them relative to the selected Manifest. Move the checkout, edit code and load in place. Reject missing paths and mismatched names, UUIDs or sources. |
 | B7. Git sources | B6 | Read metadata at a branch or commit and optional subdirectory. Lock and verify the selected tree. Reuse it offline and keep it when a branch advances until an eligible update or declaration change. Support local repositories, `file://` and public HTTPS without user credentials or trust changes. |
 | B8. Workspaces | B6 | From the root or any member, solve all dependencies, local member references and compatibility bounds into the same selected Manifest. Identify the member and package on conflict. |
 | B9. Refresh and update | B7, B8 | Detect edits to local dependencies, sources, revisions and members. Keep compatible choices, source constraints and valid pins. Respect named and full update scopes. Reject drift in strict mode. Distinguish stale locks from corruption, wrong targets and conflicts. Preserve the old lock and verified cache on failure. Retry and repeat without extra changes. |

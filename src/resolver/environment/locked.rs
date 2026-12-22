@@ -366,13 +366,17 @@ pub(crate) fn read_for(dir: &Path, version: &Release) -> io::Result<LockedProjec
     read_state(dir, version, None)?.require_current()
 }
 
-pub(in crate::resolver) fn hash_for(dir: &Path) -> io::Result<String> {
+pub(in crate::resolver) fn hash_for(dir: &Path, version: &Release) -> io::Result<String> {
     let dir = super::workspace_root(dir)?;
     let projects = workspace::collect(dir)?;
-    Ok(project_hash(
+    project_hash(
         &projects[dir],
         &Requirements::from_projects(&projects)?,
-    ))
+        version,
+        manifest_destination(dir, version, projects[dir].manifest.as_deref())
+            .parent()
+            .unwrap(),
+    )
 }
 
 pub(in crate::resolver) fn validate_bytes(
@@ -422,7 +426,14 @@ impl LockedProject {
     ) -> io::Result<RestoreState> {
         let context = |e| io::Error::other(format!("{}: {e}", self.manifest.display()));
         self.lock.check_structure(version).map_err(context)?;
-        if self.lock.project_hash != project_hash(root, &self.requirements) {
+        if self.lock.project_hash
+            != project_hash(
+                root,
+                &self.requirements,
+                version,
+                self.manifest.parent().unwrap(),
+            )?
+        {
             return Ok(RestoreState::Stale(self.manifest));
         }
         self.check_members(version, projects).map_err(context)?;
@@ -431,6 +442,26 @@ impl LockedProject {
 
     fn check_members(&self, series: &Release, projects: &Projects) -> io::Result<()> {
         workspace::check_members(projects, &self.lock, self.manifest.parent().unwrap())?;
+        for (name, (id, root)) in &self.requirements.paths {
+            let entry = self
+                .lock
+                .deps
+                .get(name)
+                .into_iter()
+                .flatten()
+                .find(|e| e.uuid == *id);
+            if entry.is_none() && !self.requirements.deps.contains_key(name) {
+                continue;
+            }
+            let path = entry
+                .and_then(|e| e.path.as_ref())
+                .and_then(|p| self.manifest.parent().unwrap().join(p).canonicalize().ok());
+            if path.as_ref() != Some(root) {
+                return Err(io::Error::other(format!(
+                    "[sources] {name} ({id}) does not match the locked path"
+                )));
+            }
+        }
         for (name, group) in &self.lock.deps {
             for entry in group {
                 if let Some(path) = &entry.path {
@@ -772,7 +803,12 @@ impl ManifestEntry {
 
 // Julia 1.12 Pkg.Types.workspace_resolve_hash separates the sorted dependency
 // and weak dependency lists with blank lines, then prints their VersionSpecs.
-fn project_hash(root: &ProjectFile, project: &Requirements) -> String {
+fn project_hash(
+    root: &ProjectFile,
+    project: &Requirements,
+    version: &Release,
+    base: &Path,
+) -> io::Result<String> {
     let mut deps = project.deps.clone();
     if let (Some(name), Some(uuid)) = (&root.name, root.uuid) {
         deps.insert(name.clone(), uuid);
@@ -792,5 +828,12 @@ fn project_hash(root: &ProjectFile, project: &Requirements) -> String {
         };
         hash.update(format!("{name}={spec}\n"));
     }
-    format!("{:x}", hash.finalize())
+    if version.core >= [1, 13, 0] && !project.paths.is_empty() {
+        hash.update(b"\n");
+        for (name, (_, dir)) in &project.paths {
+            let path = super::sources::relative(dir, base)?;
+            hash.update(format!("{name}=path={path}\n"));
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
