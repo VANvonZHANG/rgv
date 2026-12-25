@@ -330,3 +330,53 @@ external socket block. The offline runs must never attempt a network
 connection. The execution trace must show RGV starting and no subsequent
 program launch during ordinary restore. Explicit precompilation and the
 Julia script run in separate processes.
+
+## Julia Base precompilation
+
+Use Linux, Python 3.11 or newer, Git, strace and a release build. Supply a Julia
+1.12 or 1.13 executable. The setup command downloads a fixed General snapshot
+and four package trees. The remaining commands use disposable depots.
+
+```bash
+cargo +1.92.0 build --release --locked
+export RGV="$PWD/target/release/rgv"
+julia=$(command -v julia)
+work=$(mktemp -d)
+seed="$work/seed"
+python3 tests/precompile_release.py --seed "$seed" --prepare "$julia"
+for suite in cli cache extensions trust; do
+  python3 "tests/precompile_$suite.py" "$RGV" "$julia"
+done
+python3 tests/precompile_release.py --seed "$seed" --official "$julia"
+python3 tests/precompile_audit.py --seed "$seed" "$julia"
+```
+
+To check Pixi and Juliaup, install the Juliaup channel 1.12.7 first. Use its
+launcher path below. The Pixi workspace needs Linux x86-64.
+
+```bash
+cp examples/pixi-zstd/{pixi.toml,pixi.lock} "$work"
+pixi install --manifest-path "$work/pixi.toml" --locked --no-hard-links -e zstd
+prefix="$work/.pixi/envs/zstd"
+trap 'chmod -R u+w "$prefix"' EXIT
+chmod -R a-w "$prefix"
+python3 tests/precompile_release.py --seed "$seed" --pixi "$work"
+python3 tests/precompile_release.py --seed "$seed" --juliaup /path/to/juliaup/bin/julia 1.12.7
+```
+
+[The release test](precompile_release.py) regenerates the lock with the
+selected Julia's Pkg in a separate copy. Julia 1.12.7 and 1.13.2 must reproduce
+the [committed locks](fixtures/precompile/StaticArrays/) byte for byte. Other
+patch releases use their own temporary locks. An injected socket error must
+block a control connection. Every offline command must make zero Internet
+socket attempts. Fresh processes check that strict loading fails before
+precompilation and runs the [calculation](../profiles/precompile/StaticArrays/smoke.jl)
+afterwards. The test compares cache contents and ignores timestamp changes.
+
+[The import audit](precompile_audit.py) runs separately. A test launcher
+passes [a module logger](precompile_audit.jl) to Julia and its compile workers.
+The audit checks every process ID against strace. It checks for Pkg at startup,
+on package loads and at exit, including failed commands. Positive controls
+attribute Pkg imports to LazyArtifacts, a user script and a trusted selector.
+The advisory RC and nightly jobs probe Julia Base directly. They do not
+expand the CLI's supported versions.
