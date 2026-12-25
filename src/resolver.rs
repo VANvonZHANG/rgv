@@ -435,15 +435,6 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
     };
     let locked = restore.is_some_and(|r| r.locked);
     let warm = warm.filter(|w| w.precompile);
-    let (server, offline) = package_server(options.offline)?;
-    if let Some(flags) = warm {
-        Bridge {
-            runtime: &runtime,
-            jobs: flags.jobs,
-            offline,
-        }
-        .probe(directory)?;
-    }
     let version = &runtime.version;
     let current = if restore.is_some() {
         let state = environment::locked::read_state(directory, version, None)?;
@@ -467,6 +458,15 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         .clone()
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
+    let (server, offline) = package_server(options.offline)?;
+    if let Some(flags) = warm {
+        Bridge {
+            runtime: &runtime,
+            jobs: flags.jobs,
+            offline,
+        }
+        .probe(directory)?;
+    }
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let allow_build_scripts = restore.is_some_and(|r| r.allow_build_scripts);
