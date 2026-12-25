@@ -45,7 +45,7 @@ def readiness(p):
     dep = p.package("ExamplePkg", 721)
     project.write_text(f'[deps]\n{dep}[sources]\nExamplePkg = {{path = "../ExamplePkg"}}\n')
     assert "rgv sync" in p.run("precompile", status=1)
-    assert not lock.exists()
+    assert not lock.exists() and not p.depot.exists()
     p.run("sync", "--registry", p.registry, "--offline")
     before = lock.read_bytes()
     with project.open("a") as f:

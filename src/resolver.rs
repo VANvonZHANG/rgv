@@ -467,6 +467,7 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         }
         .probe(directory)?;
     }
+    cli.create_depot().map_err(anyhow::Error::msg)?;
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let allow_build_scripts = restore.is_some_and(|r| r.allow_build_scripts);
