@@ -85,6 +85,28 @@ def options(p):
     assert "did not confirm" in p.run("precompile", julia=trap, status=1)
 
 
+def depot_alias(p):
+    (p.app / "Project.toml").write_text("[deps]\n")
+    shared = p.root / "real/shared"
+    shared.mkdir(parents=True)
+    nested = p.root / "real/nested"
+    nested.mkdir()
+    (p.root / "link").symlink_to(nested, target_is_directory=True)
+    alias = p.root / "missing/../link/../shared"
+    for command in ("precompile", "sync", "instantiate"):
+        args = [] if command == "precompile" else ["--precompile", "--registry", p.registry]
+        error = p.run(command, *args, "--reuse-depot", shared, depot=alias, status=1)
+        assert "also listed for reuse" in error, error
+        assert not (p.root / "missing").exists() and not any(shared.iterdir())
+        assert not (p.app / "Manifest.toml").exists()
+    (p.root / "file").symlink_to(p.app / "Project.toml")
+    error = p.run("sync", "--registry", p.registry, depot=p.root / "file/../depot", status=1)
+    assert "open writable depot" in error and not (p.app / "depot").exists()
+    p.run("sync", "--registry", p.registry, "--reuse-depot", shared, depot=alias.with_name("fresh"))
+    assert (p.root / "real/fresh").is_dir() and not (p.root / "missing").exists()
+    assert not any(shared.iterdir())
+
+
 def named(p):
     from manifest_refresh import fixtures
     import shutil
@@ -180,6 +202,6 @@ def workspace(p):
 
 
 if __name__ == "__main__":
-    for case in (readiness, options, named, edits, shared_trigger, workspace):
+    for case in (readiness, options, depot_alias, named, edits, shared_trigger, workspace):
         with TemporaryDirectory() as tmp:
             case(Project(Path(tmp), *map(Path, sys.argv[1:])))
