@@ -332,16 +332,8 @@ pub(crate) fn julia_command(
         any(target_arch = "x86_64", target_arch = "aarch64"),
         target_env = "gnu"
     ))]
-    if matches!(
-        cli.action,
-        crate::Action::Run { .. } | crate::Action::Precompile { .. }
-    ) {
-        if let crate::Action::Precompile { jobs } = cli.action {
-            super::precompile::check(&runtime, project, jobs)?;
-        }
-        super::install::builds::activate(&mut command, project, &runtime)
-            .context("load Julia builds")?;
-    }
+    super::install::builds::activate(&mut command, project, &runtime)
+        .context("load Julia builds")?;
     Ok(command)
 }
 

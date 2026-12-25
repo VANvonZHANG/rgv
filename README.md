@@ -4,7 +4,7 @@
 
 RGV creates Julia projects, adds and removes dependencies, writes native Manifests and restores the versions you commit. You can review a package upgrade before you install anything.
 
-Rust reads the project and solves it with resolvo. Julia loads packages and runs your scripts. Only explicit `precompile` uses Pkg to warm the project. The workflow draws on [uv's project commands](https://docs.astral.sh/uv/guides/projects/). See the [roadmap](ROADMAP.md) for planned support.
+Rust reads the project and solves it with resolvo. Julia loads packages and runs your scripts. Julia Base precompiles packages on request and reuses compatible caches in your depots. The workflow draws on [uv's project commands](https://docs.astral.sh/uv/guides/projects/). See the [roadmap](ROADMAP.md) for planned support.
 
 ## How RGV fits with Pixi
 
@@ -152,9 +152,32 @@ If dependencies or `[compat]` change, RGV preserves compatible versions and pins
 
 The [three-provider check](tests/README.md#ordinary-restore-from-projecttoml) starts with the same CodecZstd project under Pixi, an installed Juliaup channel and standalone RGV. Each path generates the same Julia 1.12.7 Manifest.
 
+## Precompile installed packages
+
+`rgv precompile` checks the selected project and its Manifest. Run `rgv sync` first if the lock is missing or stale. The command never solves, installs, downloads or writes a lock. Package initialization code can run during precompilation.
+
+```bash
+rgv precompile --offline --jobs 4
+rgv --project App precompile CSV DataFrames
+rgv precompile --workspace
+rgv sync --locked --precompile --workspace --jobs 4
+rgv instantiate --precompile
+rgv add CSV --precompile
+```
+
+Package names select direct dependencies, their required dependencies and applicable extensions. The shared lock must still be valid. Use `--workspace` without package names to check the whole workspace and warm each member in its own environment. Independent members continue after a compile failure. RGV lists failed and blocked members at the end.
+
+By default, `sync`, `instantiate` and `add` stop after installation. Pass `--precompile` to warm caches afterward. For `add`, this includes the requested packages even on a repeat, changed packages, affected dependents and enabled extensions. This works for registry, path and Git sources. Only the restore commands accept `--workspace` with `--precompile`.
+
+`--jobs N` requires a positive integer and sets `JULIA_NUM_PRECOMPILE_TASKS` for Julia. Without it, Julia uses your environment or its own default. Workspace members run one at a time under that limit. If compilation fails after installation, the project and lock are ready for a retry with `rgv precompile`.
+
+`--offline` sets `JULIA_PKG_OFFLINE=true`. Package code can still access the network. Prepare lazy resources with `rgv sync --locked --prefetch-artifact PACKAGE:NAME`. RGV checks local records for trusted scripts. A missing or stale record requires a new locked restore with the specific permission in the error. Grant it only after you review the script.
+
+RGV checks Julia 1.12 and 1.13 for the internal Base batch API. An incompatible runtime stops the command. Select a compatible installation with `--julia`. Julia decides cache validity and honors `__precompile__(false)`. The separate `run` command can still compile packages on demand.
+
 ## Restore a locked project
 
-Use `sync --locked` or `instantiate --locked` with a current Manifest (format 2.0 for Julia 1.12 or 2.1 for Julia 1.13). RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution and precompilation. They restore pinned registry packages at the exact recorded version, build and tree. Pins on paths, Git sources and standard libraries are unsupported.
+Use `sync --locked` or `instantiate --locked` with a current Manifest (format 2.0 for Julia 1.12 or 2.1 for Julia 1.13). RGV checks the project and the selected Julia installation before it downloads any package. It prefers the matching versioned Manifest and respects an explicit Manifest path. Both commands preserve your project files and skip resolution. Precompilation is opt-in. They restore pinned registry packages at the exact recorded version, build and tree. Pins on paths, Git sources and standard libraries are unsupported.
 
 ```bash
 "$rgv" --project "$project" --depot /path/to/prepared-depot sync --locked

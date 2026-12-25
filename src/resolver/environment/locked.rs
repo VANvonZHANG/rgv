@@ -458,7 +458,55 @@ impl super::ProjectSet<'_> {
     }
 }
 
+pub(in crate::resolver) fn snapshot(
+    dir: &Path,
+    version: &Release,
+) -> io::Result<Option<LockedProject>> {
+    Ok(match read_state(dir, version, None)? {
+        RestoreState::Current(p) | RestoreState::Stale(p, _) => Some(p),
+        RestoreState::Missing(_) => None,
+    })
+}
+
 impl LockedProject {
+    pub(in crate::resolver) fn changed(&self, before: Option<&Self>) -> BTreeSet<Uuid> {
+        self.lock
+            .deps
+            .iter()
+            .flat_map(|(name, group)| {
+                let old = before.and_then(|p| p.lock.deps.get(name));
+                group
+                    .iter()
+                    .filter(move |e| !old.is_some_and(|v| v.contains(e)))
+                    .map(|e| e.uuid)
+            })
+            .collect()
+    }
+
+    pub(in crate::resolver) fn extensions(&self) -> BTreeMap<Uuid, Vec<Vec<Uuid>>> {
+        use super::Triggers;
+        let mut groups = BTreeMap::new();
+        for entry in self
+            .lock
+            .deps
+            .values()
+            .flatten()
+            .filter(|e| !e.extensions.is_empty())
+        {
+            let mut dependencies = self.lock.dependencies(entry.deps.as_ref());
+            dependencies.extend(self.lock.dependencies(entry.weakdeps.as_ref()));
+            for triggers in entry.extensions.values() {
+                let names = match triggers {
+                    Triggers::One(name) => std::slice::from_ref(name),
+                    Triggers::Many(names) => names,
+                };
+                let ids = names.iter().map(|name| dependencies[name]).collect();
+                groups.entry(entry.uuid).or_insert_with(Vec::new).push(ids);
+            }
+        }
+        groups
+    }
+
     fn classify(
         self,
         version: &Release,
@@ -672,7 +720,7 @@ impl LockedProject {
     }
 
     pub(crate) fn validate(
-        self,
+        &self,
         version: &Release,
         stdlibs: &HashMap<String, Builtin>,
     ) -> io::Result<LockedEnvironment> {
@@ -686,7 +734,7 @@ impl LockedProject {
             )
             .map_err(|e| io::Error::other(format!("{}: {e}", self.manifest.display())))?;
         Ok(LockedEnvironment {
-            manifest: self.manifest,
+            manifest: self.manifest.clone(),
             packages,
         })
     }

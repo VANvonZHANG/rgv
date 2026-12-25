@@ -351,7 +351,13 @@ pub enum Edit<'a> {
 
 pub enum Request<'a> {
     Restore(&'a crate::Restore),
-    Edit(&'a Options, Edit<'a>),
+    Edit(&'a Options, Edit<'a>, Option<&'a crate::Warm>),
+    Precompile {
+        jobs: Option<u32>,
+        offline: bool,
+        packages: &'a [String],
+        workspace: bool,
+    },
 }
 
 fn cache_root() -> Option<PathBuf> {
@@ -391,15 +397,52 @@ fn enabled(variable: &str) -> bool {
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-pub fn restore(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyhow::Result<()> {
-    let (options, restore) = match &request {
-        Request::Restore(restore) => (&restore.options, Some(*restore)),
-        Request::Edit(options, _) => (*options, None),
+pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyhow::Result<()> {
+    use precompile::{Bridge, Selection};
+    let mut runtime = runtime::Runtime::for_cli(cli, directory, None)?;
+    if !matches!(&request, Request::Restore(r) if r.locked) {
+        runtime.check_project(cli, directory)?;
+    }
+    let (options, restore, edit, warm, workspace) = match request {
+        Request::Precompile {
+            jobs,
+            offline,
+            packages,
+            workspace,
+        } => {
+            if let Some(path) = cli.depot_path().map_err(anyhow::Error::msg)? {
+                runtime.depots = runtime.depots_for(&path)?;
+            }
+            let offline = offline
+                || enabled("JULIA_PKG_OFFLINE")
+                || env::var_os("JULIA_PKG_SERVER").is_some_and(|s| s.is_empty());
+            let bridge = Bridge {
+                runtime: &runtime,
+                jobs,
+                offline,
+            };
+            return bridge.precompile(
+                directory,
+                if workspace {
+                    Selection::Workspace
+                } else {
+                    Selection::Packages(packages)
+                },
+            );
+        }
+        Request::Restore(r) => (&r.options, Some(r), None, Some(&r.warm), r.workspace),
+        Request::Edit(options, edit, warm) => (options, None, Some(edit), warm, false),
     };
     let locked = restore.is_some_and(|r| r.locked);
-    let mut runtime = runtime::Runtime::for_cli(cli, directory, None)?;
-    if !locked {
-        runtime.check_project(cli, directory)?;
+    let warm = warm.filter(|w| w.precompile);
+    let (server, offline) = package_server(options.offline)?;
+    if let Some(flags) = warm {
+        Bridge {
+            runtime: &runtime,
+            jobs: flags.jobs,
+            offline,
+        }
+        .probe(directory)?;
     }
     let version = &runtime.version;
     let current = if restore.is_some() {
@@ -424,7 +467,6 @@ pub fn restore(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         .clone()
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
-    let (server, offline) = package_server(options.offline)?;
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let allow_build_scripts = restore.is_some_and(|r| r.allow_build_scripts);
@@ -456,17 +498,44 @@ pub fn restore(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         }
         Ok(())
     };
-    if let Some(lock) = current {
-        return install(&lock);
-    }
     let registry = || options.open_registry(&runtime, &cache, &server, offline);
     let source = install::package_sources(&cache, &server, offline);
-    match request {
-        Request::Restore(_) => manifest::restore(directory, version, registry, source, install),
-        Request::Edit(_, edit) => {
-            manifest::edit(directory, version, registry, edit, source, install)
+    let selection = if let Some(edit) = edit {
+        let before = if warm.is_some() {
+            environment::locked::snapshot(directory, version)?.map(Box::new)
+        } else {
+            None
+        };
+        let requested = manifest::edit(directory, version, registry, edit, source, install)?;
+        Selection::Added { requested, before }
+    } else {
+        if let Some(lock) = current {
+            install(&lock)?;
+        } else {
+            manifest::restore(directory, version, registry, source, install)?;
         }
+        if workspace {
+            Selection::Workspace
+        } else {
+            Selection::Packages(&[])
+        }
+    };
+    if let Some(flags) = warm {
+        let bridge = Bridge {
+            runtime: &runtime,
+            jobs: flags.jobs,
+            offline,
+        };
+        bridge.precompile(directory, selection).with_context(|| {
+            let retry = if workspace {
+                "rgv precompile --workspace"
+            } else {
+                "rgv precompile"
+            };
+            format!("installation completed. Precompilation failed. Retry with `{retry}`")
+        })?;
     }
+    Ok(())
 }
 
 #[cfg(not(all(
@@ -474,7 +543,7 @@ pub fn restore(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 )))]
-pub fn restore(_: &crate::Cli, _: &Path, _: Request<'_>) -> anyhow::Result<()> {
+pub fn execute(_: &crate::Cli, _: &Path, _: Request<'_>) -> anyhow::Result<()> {
     anyhow::bail!("native restore requires Linux x86-64 or ARM64 with glibc")
 }
 

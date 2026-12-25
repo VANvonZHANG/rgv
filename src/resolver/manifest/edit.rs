@@ -13,7 +13,7 @@ pub(in crate::resolver) fn edit(
     edit: Edit<'_>,
     source: impl FnMut(Uuid, &str) -> Result<PathBuf>,
     install: impl FnOnce(&locked::LockedEnvironment) -> Result<()>,
-) -> Result<()> {
+) -> Result<Vec<Uuid>> {
     publish::recover_pair(dir, version)?;
     let change = match &edit {
         Edit::Path(path) => Some(environment::SourceChange::Add(path.clone())),
@@ -25,22 +25,23 @@ pub(in crate::resolver) fn edit(
     let path = environment::project_file(dir).context("missing project")?;
     let before = std::str::from_utf8(inputs.project_bytes(&path)?)?.to_owned();
     let mut document = before.parse::<DocumentMut>()?;
+    let mut requested = Vec::new();
     let mut registry = match edit {
         Edit::Path(root) => {
             let path = environment::relative(&root, dir)?.into();
-            add_source(
+            requested.push(add_source(
                 &mut document,
                 &projects,
                 dir,
                 &root,
                 Declaration::Path { path },
-            )?;
+            )?);
             open_registry()?
         }
         Edit::Git(repo) => {
             let registry = open_registry()?;
             let (root, source) = projects.prepare_git(repo, &inputs.destination, &registry)?;
-            add_source(&mut document, &projects, dir, &root, source)?;
+            requested.push(add_source(&mut document, &projects, dir, &root, source)?);
             registry
         }
         Edit::Remove(name) => {
@@ -59,6 +60,7 @@ pub(in crate::resolver) fn edit(
                     "{name} has an explicit source"
                 );
                 add(&mut document, name, id, compat)?;
+                requested.push(id);
             }
             registry
         }
@@ -79,7 +81,8 @@ pub(in crate::resolver) fn edit(
                 .require_current()?
                 .validate(version, registry.builtins())?;
             install(&lock)?;
-            return inputs.recheck(dir, version);
+            inputs.recheck(dir, version)?;
+            return Ok(requested);
         }
     }
     let candidate = resolve(inputs, dir, version, &projects, registry, None, source)?
@@ -94,7 +97,7 @@ pub(in crate::resolver) fn edit(
         |_| Ok(()),
     )?;
     std::io::stdout().lock().write_all(&candidate.changes)?;
-    Ok(())
+    Ok(requested)
 }
 
 fn table<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLike> {
@@ -110,7 +113,7 @@ fn add_source(
     dir: &Path,
     root: &Path,
     source: Declaration,
-) -> Result<()> {
+) -> Result<Uuid> {
     let (name, id, insert) = projects.source_identity(dir, root, &source)?;
     add(doc, &name, id, None)?;
     if insert {
@@ -131,7 +134,7 @@ fn add_source(
         }
         table(doc, "sources")?.insert(&name, value(entry));
     }
-    Ok(())
+    Ok(id)
 }
 
 fn remove_entry(doc: &mut DocumentMut, section: &str, name: &str) -> bool {
