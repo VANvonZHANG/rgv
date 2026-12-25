@@ -1,4 +1,7 @@
-use super::super::{tree::tree_id, trust::Fingerprint};
+use super::super::{
+    tree::{local_build_id, tree_id},
+    trust::Fingerprint,
+};
 use super::{Installation, LockedEnvironment, Source, slug};
 use crate::resolver::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
@@ -45,6 +48,10 @@ pub(super) fn fingerprint(
         }
         let package = &lock.packages[&uuid];
         match &package.source {
+            Source::Local { .. } if builds => {
+                hash.project(root)?;
+                hash.add(local_build_id(root, &runtime.depots)?.as_bytes());
+            }
             Source::Local { .. } => {
                 hash.project(root)?;
                 hash.files(root, &["Artifacts.toml", "JuliaArtifacts.toml"])?;
