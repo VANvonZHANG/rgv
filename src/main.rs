@@ -1,7 +1,7 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -289,7 +289,7 @@ impl Cli {
         Ok(())
     }
 
-    fn execute(&self) -> Result<ExitCode, String> {
+    fn execute(&mut self) -> Result<ExitCode, String> {
         if let Action::Init { dir } = &self.action {
             let dir = dir.as_deref().unwrap_or(&self.project);
             init(dir).map_err(|e| format!("initialize {}: {e}", dir.display()))?;
@@ -361,6 +361,10 @@ impl Cli {
             _ => {}
         }
 
+        if let Some(path) = &mut self.depot {
+            *path = writable_depot(path)
+                .map_err(|error| format!("open writable depot {}: {error}", path.display()))?;
+        }
         let request = match &self.action {
             Action::Sync(restore) | Action::Instantiate(restore) => {
                 Some(resolver::Request::Restore(restore))
@@ -460,6 +464,31 @@ fn init(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn writable_depot(path: &Path) -> std::io::Result<PathBuf> {
+    // A missing directory can be followed by ".." and a link back into a shared depot.
+    // Resolve links before applying "..", without creating anything during validation.
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == Component::ParentDir {
+            resolved.pop();
+            continue;
+        }
+        resolved.push(part);
+        let metadata = match resolved.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_symlink() => {
+                resolved = resolved.canonicalize()?;
+                resolved.metadata()?
+            }
+            result => result?,
+        };
+        if !metadata.is_dir() {
+            return Err(std::io::ErrorKind::NotADirectory.into());
+        }
+    }
+    Ok(resolved)
+}
+
 fn depot_path(writable: &Path, shared: &[PathBuf]) -> Result<OsString, String> {
     let mut shared = shared
         .iter()
@@ -473,19 +502,14 @@ fn depot_path(writable: &Path, shared: &[PathBuf]) -> Result<OsString, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let writable = match writable.canonicalize() {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::path::absolute(writable),
-        result => result,
-    }
-    .map_err(|error| format!("open writable depot {}: {error}", writable.display()))?;
-    if shared.contains(&writable) {
+    if shared.iter().any(|path| path == writable) {
         return Err(format!(
             "writable depot also listed for reuse: {}",
             writable.display()
         ));
     }
 
-    shared.insert(0, writable);
+    shared.insert(0, writable.to_owned());
     // An empty final entry expands to Julia's bundled depots without the user's global depot.
     env::join_paths(
         shared
