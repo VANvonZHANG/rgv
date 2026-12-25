@@ -44,11 +44,12 @@ TRACE = 'open(io -> println(io, ENV["RGV_FLAVOR"]), ENV["TRACE"], "a")\n'
 
 
 def builds(p):
-    root = setup(p, 'include("../deps/deps.jl")')
+    root = setup(p, 'include("../generated.jl")')
+    (root / ".git").mkdir()
     script = root / "deps/build.jl"
     script.parent.mkdir()
-    script.write_text(TRACE + 'write("deps.jl", "value() = 42")\n')
-    output = script.with_name("deps.jl")
+    script.write_text(TRACE + 'write("../generated.jl", "value() = 42")\n')
+    output = root / "generated.jl"
     output.write_text("value() = 42")
     check_record(p, "--allow-build-scripts", script)
     output.write_text("value() = -1")
