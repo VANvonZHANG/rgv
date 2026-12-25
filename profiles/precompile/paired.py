@@ -38,7 +38,7 @@ def measure(cmd, env, julia):
                     rss += int((path / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
                     for children in path.glob("task/*/children"):
                         pending.extend(map(int, children.read_text().split()))
-                except (FileNotFoundError, ProcessLookupError):
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
                     pass
             peak = max(peak, rss)
             sleep(0.01)
@@ -86,7 +86,7 @@ def benchmark(args, root):
     rows = csv.writer(sys.stdout, lineterminator="\n")
     rows.writerow(fields)
     sides = [("Pkg", None), ("main", args.previous), ("F1", args.f1), ("rgv", args.rgv)]
-    for trial in range(args.trials):
+    for trial in range(args.first_trial - 1, args.first_trial - 1 + args.trials):
         for state in ("cold", "warm", "shared"):
             for command in ("precompile", "run"):
                 first = trial % len(sides)
@@ -129,6 +129,7 @@ if __name__ == "__main__":
         parser.add_argument(arg, type=Path)
     parser.add_argument("--trace", action="store_true",
                         help="Count Julia launches with strace in a separate, untimed replay")
+    parser.add_argument("--first-trial", type=int, default=1, help="Starting index for the rotation")
     parser.add_argument("--trials", type=int, default=5)
     with TemporaryDirectory() as tmp:
         benchmark(parser.parse_args(), Path(tmp))
