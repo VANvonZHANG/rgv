@@ -336,6 +336,9 @@ pub(crate) fn julia_command(
         cli.action,
         crate::Action::Run { .. } | crate::Action::Precompile { .. }
     ) {
+        if let crate::Action::Precompile { jobs } = cli.action {
+            super::precompile::check(&runtime, project, jobs)?;
+        }
         super::install::builds::activate(&mut command, project, &runtime)
             .context("load Julia builds")?;
     }

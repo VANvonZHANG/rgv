@@ -1,9 +1,16 @@
-use super::super::tree::tree_id;
-use super::{Installation, LockedEnvironment, Source};
+use super::super::{tree::tree_id, trust::Fingerprint};
+use super::{Installation, LockedEnvironment, Source, slug};
 use crate::resolver::runtime::Runtime;
-use anyhow::Result;
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, env, fs, path::Path};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct Receipt {
+    pub(super) offline: bool,
+    pub(super) packages: BTreeMap<Uuid, String>,
+}
 
 pub(super) fn fingerprint(
     runtime: &Runtime,
@@ -11,72 +18,60 @@ pub(super) fn fingerprint(
     installed: &Installation,
     private: Option<&Path>,
     offline: bool,
-) -> Result<String> {
-    let mut hash = Sha256::new();
-    let mut add = |bytes: &[u8]| {
-        hash.update(bytes.len().to_le_bytes());
-        hash.update(bytes);
-    };
-    add(runtime.binary.as_os_str().as_encoded_bytes());
-    add(runtime.version.to_string().as_bytes());
-    add(&[offline as u8]);
-    for (uuid, name, tree) in &installed.artifacts {
-        add(uuid.as_bytes());
-        add(name.as_bytes());
-        add(tree.as_bytes());
-    }
-    for (key, value) in env::vars_os().collect::<BTreeMap<_, _>>() {
-        add(key.as_encoded_bytes());
-        add(value.as_encoded_bytes());
-    }
-    for name in [
-        "Project.toml",
-        "JuliaProject.toml",
-        "LocalPreferences.toml",
-        "JuliaLocalPreferences.toml",
-    ] {
-        let path = lock.manifest.parent().unwrap().join(name);
-        if path.try_exists()? {
-            add(name.as_bytes());
-            add(&fs::read(path)?);
+) -> Result<Receipt> {
+    let mut common = Fingerprint::new(
+        &runtime.depots,
+        &runtime.version.to_string(),
+        &runtime.platform_tags()?,
+    )?;
+    common.add(runtime.binary.as_os_str().as_encoded_bytes());
+    common.project(lock.manifest.parent().unwrap())?;
+    let mut packages = BTreeMap::new();
+    for (&uuid, root) in &installed.roots {
+        let mut hash = common.clone();
+        hash.add(uuid.as_bytes());
+        for (_, name, tree) in installed
+            .artifacts
+            .iter()
+            .filter(|(owner, ..)| *owner == uuid)
+        {
+            hash.add(name.as_bytes());
+            hash.add(tree.as_bytes());
         }
-    }
-    for depot in &runtime.depots {
-        add(depot.as_os_str().as_encoded_bytes());
-        let overrides = depot.join("artifacts/Overrides.toml");
-        if overrides.try_exists()? {
-            add(&fs::read(overrides)?);
+        let script = root.join("deps/build.jl");
+        let builds = script.try_exists()?;
+        if builds {
+            hash.script(&script, offline)?;
         }
-    }
-    for (uuid, package) in &lock.packages {
-        if let Source::Local { root } = &package.source {
-            add(uuid.as_bytes());
-            for name in [
-                "Project.toml",
-                "JuliaProject.toml",
-                "Artifacts.toml",
-                "JuliaArtifacts.toml",
-                "LocalPreferences.toml",
-                "JuliaLocalPreferences.toml",
-            ] {
-                let path = root.join(name);
-                if path.try_exists()? {
-                    add(name.as_bytes());
-                    add(&fs::read(path)?);
+        let package = &lock.packages[&uuid];
+        match &package.source {
+            Source::Local { .. } => {
+                hash.project(root)?;
+                hash.files(root, &["Artifacts.toml", "JuliaArtifacts.toml"])?;
+                for name in ["deps", "src", ".pkg", "ext"] {
+                    let path = root.join(name);
+                    if path.try_exists()? {
+                        hash.add(name.as_bytes());
+                        hash.add(tree_id(root, &path)?.as_bytes());
+                    }
                 }
             }
-            for name in ["deps", "src", ".pkg"] {
-                let path = root.join(name);
-                if path.try_exists()? {
-                    add(name.as_bytes());
-                    add(tree_id(root, &path)?.as_bytes());
-                }
+            Source::Tree { tree, .. } if builds => {
+                let path = private
+                    .context("missing private build depot")?
+                    .join("packages")
+                    .join(&package.name)
+                    .join(slug(uuid, *tree));
+                ensure!(
+                    path.symlink_metadata()?.is_dir(),
+                    "missing built package {}",
+                    package.name
+                );
+                hash.add(tree_id(&path, &path)?.as_bytes());
             }
+            _ => {}
         }
+        packages.insert(uuid, hash.finish());
     }
-    if let Some(private) = private {
-        let packages = private.join("packages");
-        add(tree_id(&packages, &packages)?.as_bytes());
-    }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(Receipt { offline, packages })
 }

@@ -3,7 +3,7 @@ use crate::resolver::{environment, runtime::Runtime};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsStr,
     fs,
@@ -14,7 +14,7 @@ use std::{
 use uuid::Uuid;
 
 mod reuse;
-use reuse::fingerprint;
+use reuse::{Receipt, fingerprint};
 
 fn make_writable(directory: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -83,6 +83,78 @@ fn current_depot(directory: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(directory.join(name)))
 }
 
+fn scripts(installed: &Installation) -> Result<BTreeSet<Uuid>> {
+    let mut scripts = BTreeSet::new();
+    for (&uuid, root) in &installed.roots {
+        if root.join("deps/build.jl").try_exists()? {
+            scripts.insert(uuid);
+        }
+    }
+    Ok(scripts)
+}
+
+pub(super) fn validate(
+    runtime: &Runtime,
+    lock: &LockedEnvironment,
+    installed: &mut Installation,
+    offline: bool,
+) -> Result<Vec<PathBuf>> {
+    let mut depots = runtime.depots.clone();
+    let scripts = scripts(installed)?;
+    if scripts.is_empty() {
+        return Ok(depots);
+    }
+    let names = scripts
+        .iter()
+        .map(|uuid| lock.packages[uuid].name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let check = || -> Result<Option<PathBuf>> {
+        let depot = depots.first().context("missing Julia depot")?;
+        let dir = build_directory(depot, &lock.manifest)?;
+        let receipt: Receipt = serde_json::from_slice(
+            &fs::read(dir.join("complete")).context("missing build record")?,
+        )?;
+        let private = if scripts
+            .iter()
+            .any(|id| matches!(lock.packages[id].source, Source::Tree { .. }))
+        {
+            current_depot(&dir)?
+        } else {
+            None
+        };
+        let selected = fingerprint(runtime, lock, installed, private.as_deref(), offline)?;
+        for (uuid, digest) in selected.packages {
+            ensure!(
+                receipt.packages.get(&uuid) == Some(&digest),
+                "stale build record for {}",
+                lock.packages[&uuid].name
+            );
+        }
+        Ok(private)
+    };
+    if let Some(private) = check().with_context(|| {
+        format!(
+            "cannot verify trusted build for {names}. Run rgv sync --locked --allow-build-scripts"
+        )
+    })? {
+        for id in scripts {
+            let package = &lock.packages[&id];
+            if let Source::Tree { tree, .. } = package.source {
+                installed.roots.insert(
+                    id,
+                    private
+                        .join("packages")
+                        .join(&package.name)
+                        .join(slug(id, tree)),
+                );
+            }
+        }
+        depots.insert(0, private);
+    }
+    Ok(depots)
+}
+
 pub(in crate::resolver) fn run(
     runtime: &Runtime,
     lock: &LockedEnvironment,
@@ -90,12 +162,7 @@ pub(in crate::resolver) fn run(
     offline: bool,
 ) -> Result<()> {
     let roots = &installed.roots;
-    let mut scripts = std::collections::BTreeSet::new();
-    for (&uuid, root) in roots {
-        if root.join("deps/build.jl").try_exists()? {
-            scripts.insert(uuid);
-        }
-    }
+    let scripts = scripts(installed)?;
     let order = lock.build_order(&scripts)?;
     if order.is_empty() {
         return Ok(());
@@ -107,7 +174,10 @@ pub(in crate::resolver) fn run(
     if receipt.try_exists()? {
         let previous = current_depot(&dir)?;
         if let Ok(key) = fingerprint(runtime, lock, installed, previous.as_deref(), offline)
-            && fs::read_to_string(&receipt)? == key
+            && serde_json::from_slice::<Receipt>(&fs::read(&receipt)?)
+                .ok()
+                .as_ref()
+                == Some(&key)
         {
             return Ok(());
         }
@@ -162,11 +232,11 @@ pub(in crate::resolver) fn run(
         pointer.write_all(path.file_name().unwrap().as_encoded_bytes())?;
         pointer.persist(dir.join("current"))?;
     }
-    if let Ok(key) = fingerprint(runtime, lock, installed, private.as_deref(), offline) {
-        let mut ready = tempfile::NamedTempFile::new_in(&dir)?;
-        ready.write_all(key.as_bytes())?;
-        ready.persist(receipt)?;
-    }
+    let key = fingerprint(runtime, lock, installed, private.as_deref(), offline)
+        .context("cannot verify build outputs")?;
+    let ready = tempfile::NamedTempFile::new_in(&dir)?;
+    serde_json::to_writer(&ready, &key)?;
+    ready.persist(receipt)?;
     Ok(())
 }
 
