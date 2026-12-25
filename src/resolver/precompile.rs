@@ -74,6 +74,13 @@ impl<'a> Member<'a> {
             }
             Selection::Added { requested, before } => {
                 let mut affected = manifest.changed(before.as_deref());
+                // Another member may already have locked the newly visible triggers.
+                let added = closure(lock, requested.clone());
+                affected.extend(
+                    available
+                        .iter()
+                        .filter(|id| triggers(id).any(|t| added.contains(&t))),
+                );
                 loop {
                     let count = affected.len();
                     for pkg in &available {

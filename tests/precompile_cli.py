@@ -135,6 +135,30 @@ def edits(p):
     assert list(p.depot.glob("compiled/*/GitPkg/*.ji"))
 
 
+def shared_trigger(p):
+    host = p.package("Host", 731, "value() = 40",
+                     f'[weakdeps]\nTrigger = "{UUID(int=732)}"\n[extensions]\nHostExt = "Trigger"\n')
+    trigger = p.package("Trigger", 732, "value() = 2")
+    ext = p.root / "Host/ext"
+    ext.mkdir()
+    (ext / "HostExt.jl").write_text(
+        "module HostExt\nusing Host, Trigger\nvalue() = Host.value() + Trigger.value()\nend\n")
+    sibling = p.app / "Sibling"
+    sibling.mkdir()
+    (sibling / "Project.toml").write_text(
+        f'[deps]\n{trigger}[sources]\nTrigger = {{path = "../../Trigger"}}\n')
+    (p.app / "Project.toml").write_text(
+        f'[workspace]\nprojects = ["Sibling"]\n[deps]\n{host}[sources]\nHost = {{path = "../Host"}}\n')
+    p.run("sync", "--registry", p.registry)
+    p.run("precompile", "Host")
+    assert not list(p.depot.glob("compiled/*/HostExt/*.ji"))
+    p.run("add", "--path", p.root / "Trigger", "--registry", p.registry, "--precompile")
+    subprocess.run([p.julia, "--startup-file=no", "--compiled-modules=strict",
+                    f"--project={p.app}", "-e",
+                    "using Host, Trigger; @assert Base.get_extension(Host, :HostExt).value() == 42"],
+                   check=True, env=p.env, timeout=120)
+
+
 def workspace(p):
     invalid = p.package("InvalidPkg", 724, 'error("indirect failure")')
     p.package("Consumer", 725, "using InvalidPkg", f"[deps]\n{invalid}")
@@ -156,6 +180,6 @@ def workspace(p):
 
 
 if __name__ == "__main__":
-    for case in (readiness, options, named, edits, workspace):
+    for case in (readiness, options, named, edits, shared_trigger, workspace):
         with TemporaryDirectory() as tmp:
             case(Project(Path(tmp), *map(Path, sys.argv[1:])))
