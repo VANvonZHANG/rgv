@@ -44,7 +44,25 @@ struct SharedDepots {
 }
 
 #[derive(Args)]
+struct Warm {
+    /// Precompile after a successful install.
+    #[arg(long)]
+    precompile: bool,
+
+    /// Maximum number of Julia precompile workers.
+    #[arg(long, requires = "precompile", value_parser = clap::value_parser!(u32).range(1..))]
+    jobs: Option<u32>,
+}
+
+#[derive(Args)]
 struct Restore {
+    #[command(flatten)]
+    warm: Warm,
+
+    /// Precompile the root and every declared workspace member.
+    #[arg(long, requires = "precompile")]
+    workspace: bool,
+
     /// Require a current Manifest. Never solve or write a lock.
     #[arg(long)]
     locked: bool,
@@ -127,6 +145,9 @@ enum Action {
     /// Add packages by name, local path or Git repository and install them.
     #[command(group(clap::ArgGroup::new("source").required(true).args(["packages", "path", "git"])))]
     Add {
+        #[command(flatten)]
+        warm: Warm,
+
         /// Package names with optional Julia compatibility bounds, for example CSV@0.10.
         #[arg(value_name = "NAME[@COMPAT]")]
         packages: Vec<String>,
@@ -161,7 +182,7 @@ enum Action {
     /// Install the Manifest's Julia 1.12 release in .rgv/env with Rattler.
     Provision,
 
-    /// Restore Julia packages in Rust without precompilation.
+    /// Restore Julia packages in Rust.
     Sync(Restore),
 
     /// Restore the project in Rust, equivalent to sync.
@@ -184,6 +205,18 @@ enum Action {
 
     /// Warm Julia's package caches and print per-package compilation timings.
     Precompile {
+        /// Limit precompilation to these direct dependencies.
+        #[arg(value_name = "PACKAGE", conflicts_with = "workspace")]
+        packages: Vec<String>,
+
+        /// Precompile the root and every declared workspace member.
+        #[arg(long)]
+        workspace: bool,
+
+        /// Set Julia's package manager to offline mode.
+        #[arg(long)]
+        offline: bool,
+
         /// Maximum number of Julia precompile workers.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         jobs: Option<u32>,
@@ -326,6 +359,7 @@ impl Cli {
             Action::Remove { name, options } => Some(resolver::Request::Edit(
                 options,
                 resolver::Edit::Remove(name),
+                None,
             )),
             Action::Add {
                 packages,
@@ -334,6 +368,7 @@ impl Cli {
                 rev,
                 subdir,
                 options,
+                warm,
             } => {
                 let edit = if let Some(path) = path {
                     resolver::Edit::Path(
@@ -349,17 +384,29 @@ impl Cli {
                 } else {
                     resolver::Edit::Add(packages)
                 };
-                Some(resolver::Request::Edit(options, edit))
+                Some(resolver::Request::Edit(options, edit, Some(warm)))
             }
+            Action::Precompile {
+                jobs,
+                offline,
+                packages,
+                workspace,
+            } => Some(resolver::Request::Precompile {
+                jobs: *jobs,
+                offline: *offline,
+                packages,
+                workspace: *workspace,
+            }),
             _ => None,
         };
         if let Some(request) = request {
             let operation = match request {
+                resolver::Request::Precompile { .. } => "precompile",
                 resolver::Request::Restore(_) => "native restore",
                 resolver::Request::Edit(..) => "project edit",
             };
             let start = Instant::now();
-            if let Err(error) = resolver::restore(self, &project, request) {
+            if let Err(error) = resolver::execute(self, &project, request) {
                 eprintln!("rgv: {operation}: {error:#}");
                 let code = error
                     .downcast_ref::<std::process::ExitStatus>()
@@ -374,41 +421,15 @@ impl Cli {
         let mut julia = resolver::julia_command(self, &project, depots.as_deref())
             .map_err(|error| format!("{error:#}"))?;
 
-        let phase = match &self.action {
-            Action::Init { .. }
-            | Action::Julia(_)
-            | Action::Provision
-            | Action::Resolve(_)
-            | Action::Lock(_)
-            | Action::Update { .. }
-            | Action::Add { .. }
-            | Action::Remove { .. }
-            | Action::Sync(_)
-            | Action::Instantiate(_) => unreachable!(),
-            Action::Precompile { jobs } => {
-                if let Some(jobs) = jobs {
-                    julia.env("JULIA_NUM_PRECOMPILE_TASKS", jobs.to_string());
-                }
-                julia.args([
-                    "-e",
-                    "using Pkg; Pkg.precompile(; timing=true, strict=true, already_instantiated=Pkg.OFFLINE_MODE[])",
-                ]);
-                "precompile"
-            }
-            Action::Run { script, args } => {
-                julia.arg("--").arg(script).args(args);
-                "run"
-            }
+        let Action::Run { script, args } = &self.action else {
+            unreachable!()
         };
-
+        julia.arg("--").arg(script).args(args);
         let start = Instant::now();
         let status = julia
             .status()
             .map_err(|error| format!("launch {:?}: {error}", julia.get_program()))?;
-        eprintln!(
-            "rgv: {phase} {:.3} s ({status})",
-            start.elapsed().as_secs_f64()
-        );
+        eprintln!("rgv: run {:.3} s ({status})", start.elapsed().as_secs_f64());
         let code = status.code().and_then(|code| u8::try_from(code).ok());
         Ok(ExitCode::from(code.unwrap_or(1)))
     }

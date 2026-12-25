@@ -8,6 +8,10 @@ In standalone mode, a workspace can [pin an exact release](../README.md#pin-juli
 
 The [resolver](../src/resolver/environment.rs) reads `Project.toml` and the applicable Manifest to collect direct dependencies, locked versions and compatibility constraints. `precompile` and `run` check the workspace's Julia compatibility constraints before launch. A script can run without a Manifest. When a private build exists, `precompile` and `run` use the selected Julia version to find the matching Manifest and prepend its build depot.
 
+[Precompilation](../src/resolver/precompile.rs) uses the shared lock to select packages by UUID. It verifies installed sources and eager Artifacts before handing the active member to the [Julia adapter](../src/resolver/precompile.jl). The adapter compares Julia's project, Manifest and depot order with Rust's selection. It calls `Base.Precompilation.precompilepkgs` with strict errors and per-package timing. Base owns cache locks, scheduling and invalidation. The command checks the subprocess exit status and a completion message because a launcher can exit successfully without running the batch.
+
+Build and Artifact selector receipts live in the writable depot. They include digests of script inputs, platform data and environment values. RGV checks the selected trees and conventional package build outputs. A receipt cannot describe every external file or service an arbitrary script accesses.
+
 [`rgv julia install [VERSION]`](../src/resolver/runtime/official.rs) accepts an exact version without a project. If the user omits the version, RGV uses the workspace pin or selects one exact `julia_version` from the workspace's applicable Manifests. It checks Julia compatibility and lock freshness before contacting the release index. Project commands never trigger this download.
 
 With `julia install --offline`, RGV checks the installed runtime before returning its path. It skips the release index and creates no HTTP client. It trusts the local cache and reports the archive digest recorded in the installation path. Only a missing installation permits reconstruction. RGV selects one retained digest for the requested release and host. The installer locks that destination, checks for a concurrent publication and verifies the saved archive against the retained metadata. It extracts from the same open file and uses the usual staged runtime checks and atomic publication.
@@ -51,7 +55,7 @@ The [tree store](../src/resolver/install.rs) keeps downloaded archives in `downl
 | Serde, toml, serde_json, regex and uuid | Read project, registry and runtime metadata |
 | gix-hash and gix-object | Identify and verify Git trees |
 | rustix and tempfile | Stage and publish files safely on Linux |
-| Julia, Juliaup and Pkg | Select a runtime, run scripts, and precompile |
+| Julia and Juliaup | Select a runtime, run scripts and precompile through Julia Base |
 | Python 3 | Run CLI checks and compare results with Julia Pkg |
 
 [Cargo.lock](../Cargo.lock) records the resolved dependencies. The [historical reports](../profiles/README.md) document the retired solver and caches.
