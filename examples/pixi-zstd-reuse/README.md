@@ -1,0 +1,62 @@
+# Verify a Pixi Zstd build
+
+This experiment covers the attached `zstd` environment on Linux x86-64 with
+glibc. Julia 1.12.7 loads CodecZstd 0.8.7 and Zstd_jll 1.5.7+2. The
+[original workspace](../pixi-zstd/) keeps its own lock. Pinning Zstd here
+also changes curl and libcurl from 8.24.0 to 8.23.0.
+
+## Reproduce the comparison
+
+Use Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, glibc tools and
+GNU binutils. Run as an ordinary user at the repository root.
+
+```sh
+cargo +1.92.0 build --locked
+PATH="$PWD/target/debug:$PATH" python3 tests/pixi_zstd_compat.py
+```
+
+The test installs both locks in temporary workspaces. It downloads five
+package archives and the native Artifact from Julia storage for a local
+mirror. RGV checks the unpacked trees. The test makes both prefixes
+read-only and uses separate Julia depots. Only the test assigns the
+negative control to an override.
+
+| Source | Library version | Native symbols found | Result |
+| --- | --- | --- | --- |
+| Native Zstd_jll 1.5.7+2 | 10507 | 189 of 189 | Reference |
+| conda-forge linux-64 1.5.7 hb78ec9c_7 | 10507 | 189 of 189 | Accepted for this workload |
+| conda-forge linux-64 1.6.0 h5c3369b_0 | 10600 | 187 of 189 | Rejected |
+
+All three sources round-trip bytes 0 through 255 through CodecZstd,
+`zstd` and `zstdmt`. The test checks the actual Julia handle and both
+command paths and versions. It lists the native exports with `nm` and
+looks up each on the loaded handle. The 1.6.0 build lacks
+`ZSTD_copyCCtx` and `ZSTD_copyDCtx`.
+
+The candidate and reference have identical public headers, SONAME and
+library dependencies. One C program compiled with the native headers
+calls both libraries in separate processes. It checks a by-value bounds
+result and streams data through the input and output buffer structures.
+The Pixi commands also use the pinned libzlib. These checks cover the
+tested ABI and workload. They do not establish compatibility for every
+API, build option, platform or JLL.
+
+## Check an installed candidate
+
+From this directory, prepare the environment once and check it without
+writing a Julia override.
+
+```sh
+pixi install --locked -e zstd
+pixi run --as-is -e zstd python3 verify.py
+```
+
+The verifier pins the exact Project, Manifest and Pixi lock bytes. The
+Manifest binds UUID `3161d3a3-bdf6-5164-811a-617609db77b4` to wrapper tree
+`576e03404e47aaeb64557d3054d5daef9de85dc2`. On this target the wrapper
+selects Zstd tree `46f066e0d9925de14f970beba5788ffad21e4adc`.
+The verifier checks installed package records, file ownership, link
+targets, file digests, dependent libraries and versions against the
+comparison. It needs no native download. Repeat the comparison before
+accepting changed pins. Use a trusted workspace and prefix that stay
+unchanged during each command.
