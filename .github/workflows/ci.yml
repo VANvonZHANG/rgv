@@ -153,6 +153,28 @@ jobs:
           path: target/manifest-diffs
           if-no-files-found: ignore
 
+  pixi-zstd-reuse:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          pixi-version: v0.86.0
+          run-install: false
+      - name: Build the CLI and prepare socket tracing
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          cargo +1.92.0 build --locked
+          command -v strace || sudo apt-get install -y strace
+      - name: Verify the Zstd ABI and replay both locked restores offline
+        run: |
+          export PATH="$PWD/target/debug:$PATH"
+          export PIXI_CACHE_DIR="$RUNNER_TEMP/pixi-cache"
+          python3 tests/pixi_zstd_compat.py
+          python3 tests/pixi_zstd_reuse.py
+
   zstd-reference:
     strategy:
       fail-fast: false

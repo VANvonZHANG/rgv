@@ -12,6 +12,8 @@ You can use RGV with an existing Julia installation or [install an official Juli
 
 [Run the Pixi Zstd example](examples/pixi-zstd/README.md) to restore a Julia subproject in a named environment, check the loaded library and pass arguments to a Julia script.
 
+[Reuse a verified Pixi Zstd build](examples/pixi-zstd-reuse/README.md) to skip the native Artifact download for one locked Linux x86-64 project with glibc. Ordinary tasks still use the native Artifact.
+
 [Call NumPy from Julia](examples/pixi-pythoncall/README.md) to check that PythonCall uses the interpreter, shared library and NumPy package from the active Pixi environment.
 
 ## Why RGV?
