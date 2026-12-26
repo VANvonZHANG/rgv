@@ -37,7 +37,7 @@ def prepare(mirror):
 
 
 def install(workspace, env, source=FIXTURE):
-    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns(".pixi", ".julia", "__pycache__"))
+    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns(".pixi", ".julia", ".julia-reuse", "__pycache__"))
     config = workspace / ".pixi/config.toml"
     config.parent.mkdir()
     config.write_text("detached-environments = false\n")

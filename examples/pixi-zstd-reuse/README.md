@@ -60,3 +60,46 @@ targets, file digests, dependent libraries and versions against the
 comparison. It needs no native download. Repeat the comparison before
 accepting changed pins. Use a trusted workspace and prefix that stay
 unchanged during each command.
+
+## Opt in for one project
+
+Put the built `rgv` on PATH. Run these tasks from this directory after
+the locked Pixi install above. Keep the environment attached to the
+workspace. Use `--as-is` so Pixi never repairs the environment as part of
+the task.
+
+```sh
+pixi run --as-is -e zstd reuse-sync
+pixi run --as-is -e zstd reuse-check
+```
+
+Use `reuse-instantiate` in place of `reuse-sync` for the other locked
+restore command. Both keep the Julia wrapper. On a cold restore RGV
+downloads the five package sources and skips the native Zstd Artifact.
+
+Each reuse task rechecks the installed build before it starts RGV.
+It publishes the UUID and Artifact name in a private first depot under
+`.julia-reuse/`. A digest of the attached prefix separates locations.
+The task creates the complete mapping in one step and never replaces an
+existing file. Keep this directory local. Do not add it to another
+project's depot path.
+
+The task checks the configured Julia depots, the bundled depots and
+`.julia/` for conflicting Zstd overrides. It stops on a conflict, missing
+input or unverified product. Resolve the reported conflict or restore the
+verified inputs before you retry. After moving a project, install the
+locked Pixi environment at the new location before you restore.
+RGV leaves user depots, Pixi files and both locks alone.
+
+## Return to the native Artifact
+
+Use the ordinary tasks. They use `.julia/` and ignore the private
+mapping. You can switch without deleting either depot.
+
+```sh
+pixi run --as-is -e zstd restore
+pixi run --as-is -e zstd check
+```
+
+Run `PATH="$PWD/target/debug:$PATH" python3 tests/pixi_zstd_reuse.py`
+from the repository root to compare cold requests and loaded paths.
