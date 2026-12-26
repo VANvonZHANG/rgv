@@ -61,7 +61,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. 后续里程碑与依赖
 
-B1 至 B15、C7、D1 至 D5、E1 至 E3 和 [F1 至 F5](#f--julia-预热与-pkg-退出) 均已完成。E4 和 E5 仍为可选项。
+B1 至 B15、C7、D1 至 D5、E1 至 E3 和 [F1 至 F5](#f--julia-预热与-pkg-退出) 均已完成。E4 已完成单个 Zstd 构建的按需复用。E5 仍为可选项。
 
 D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。
 
@@ -183,7 +183,7 @@ rgv remove CSV
 | E1 · 识别 Pixi 运行时 | D1 | 从已激活的命名环境取得 Julia。用另一套系统 Julia 干扰选择，验证实际路径属于目标环境。环境缺少匹配的 Julia 时报告错误。 | 已完成 · [#104](https://github.com/VANvonZHANG/rgv/pull/104) · [runtime](tests/runtime.py) |
 | E2 · 提供任务模板 | E1 | 提供可重放的 Pixi 项目，明确 RGV 的来源。任务从独立的 Julia 子目录恢复和运行 Zstd，转发参数及退出状态。 | 已完成 · [#105](https://github.com/VANvonZHANG/rgv/pull/105) · [pixi](tests/pixi.py) |
 | E3 · 联合验证两份锁 | E2 | 由 Pixi 按锁安装，RGV 按 Manifest 恢复。执行第 4 节的只读环境检查。分别使两份锁过期，由各自工具报错。 | 已完成 · [#106](https://github.com/VANvonZHANG/rgv/pull/106) · [#107](https://github.com/VANvonZHANG/rgv/pull/107) · [#134](https://github.com/VANvonZHANG/rgv/pull/134) · [pixi_locks](tests/pixi_locks.py) · [pixi](tests/pixi.py) |
-| E4 · 可选的二进制复用 | E3 | 保留 JLL 包，仅对已验证的 Pixi 构建试验覆盖。分别运行原生和映射版 Zstd，核对库、`zstd`、`zstdmt`、版本和往返字节。映射冷装不请求原始 Artifact。 | 后续可选 |
+| E4 · 可选的二进制复用 | E3 | 保留 JLL 包，仅支持工作区内的 linux-64 环境、glibc、Zstd_jll 1.5.7+2 和 conda-forge Zstd 1.5.7 hb78ec9c_7。分别运行原生和映射版 Zstd，核对库、`zstd`、`zstdmt`、版本和往返字节。映射冷装不请求原始 Artifact。 | 此构建已完成 · [示例](examples/pixi-zstd-reuse/README.md) · [ABI 对照](tests/pixi_zstd_compat.py) · [离线验收](tests/pixi_zstd_reuse.py) |
 | E5 · 评估更深的集成 | E3 | 记录任务模板还解决不了的实际问题，再决定是否需要 `pixi-rgv` 或插件。用同一项目验证收益，保留任务入口。 | 后续可选 |
 | E6 · 让 Julia 包使用 Pixi 提供的运行时 | E3 | 先用 [PythonCall](https://juliapy.github.io/PythonCall.jl/stable/pythoncall/) 调用 NumPy。两个项目共用 Julia depot，分别在不同的只读 Pixi 环境中离线运行。核对计算结果，确认 `sys.executable`、实际加载的 `libpython` 和 NumPy 均来自各自选定的环境。 | PythonCall 已完成 · [示例](examples/pixi-pythoncall/README.md) · [离线验收](tests/pixi_pythoncall.py) |
 

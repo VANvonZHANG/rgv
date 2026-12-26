@@ -61,7 +61,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. Milestones and dependencies
 
-B1 through B15, C7, D1 through D5, E1 through E3 and [F1 through F5](#f-warm-with-julia-and-remove-pkg-from-production) are complete. E4 and E5 remain optional.
+B1 through B15, C7, D1 through D5, E1 through E3 and [F1 through F5](#f-warm-with-julia-and-remove-pkg-from-production) are complete. E4 is complete for one opt-in Zstd build. E5 remains optional.
 
 D1 enabled both the Pixi tasks and the official Julia installer. The Pixi offline check and D5 cover different locks. The shared project uses `Zstd_jll 1.5.7+2`. The [D5 fixture](zstd-smoke/Manifest.toml) keeps `1.5.7+1`.
 
@@ -179,7 +179,7 @@ All paths read `Project.toml` and the selected Manifest. None requires `rgv.lock
 | E1. Identify Pixi's runtime | D1 | Locate Julia in the activated named environment with a competing system Julia available. Verify the path belongs to the environment and fail when a matching Julia is missing. | Complete · [#104](https://github.com/VANvonZHANG/rgv/pull/104) · [runtime](tests/runtime.py) |
 | E2. Ship a task template | E1 | Provide a reproducible Pixi workspace and specify how it obtains RGV. Restore and run Zstd in a Julia subproject. Forward arguments and exit status. | Complete · [#105](https://github.com/VANvonZHANG/rgv/pull/105) · [pixi](tests/pixi.py) |
 | E3. Test both locks together | E2 | Pixi installs from its lock and RGV restores from the Manifest. Pass section 4's read-only prefix checks. Make each lock stale separately and observe the owning tool's error. | Complete · [#106](https://github.com/VANvonZHANG/rgv/pull/106) · [#107](https://github.com/VANvonZHANG/rgv/pull/107) · [#134](https://github.com/VANvonZHANG/rgv/pull/134) · [pixi_locks](tests/pixi_locks.py) · [pixi](tests/pixi.py) |
-| E4. Reuse binaries optionally | E3 | Keep the JLL wrapper. Try overrides only for verified Pixi builds. Test native and mapped Zstd separately, checking the library, `zstd`, `zstdmt`, versions and round trips. A cold mapped restore makes no request for the original Artifact. | Optional, planned |
+| E4. Reuse binaries optionally | E3 | Keep the JLL wrapper. Allow the attached linux-64 environment with glibc, Zstd_jll 1.5.7+2 and conda-forge Zstd 1.5.7 hb78ec9c_7. Test native and mapped Zstd separately, checking the library, `zstd`, `zstdmt`, versions and round trips. A cold mapped restore makes no request for the original Artifact. | Complete for this build · [Example](examples/pixi-zstd-reuse/README.md) · [ABI comparison](tests/pixi_zstd_compat.py) · [Offline checks](tests/pixi_zstd_reuse.py) |
 | E5. Evaluate deeper integration | E3 | Document gaps in the task template before deciding on `pixi-rgv` or a plugin. Demonstrate any benefit on the same project and retain the task entry point. | Optional, planned |
 | E6. Use Pixi runtimes in Julia packages | E3 | Start with [PythonCall](https://juliapy.github.io/PythonCall.jl/stable/pythoncall/) and NumPy. Run two projects offline with a shared Julia depot and different read-only Pixi environments. Check the calculation and verify that `sys.executable`, the loaded `libpython` and NumPy all come from the selected prefix. | Complete for PythonCall · [Example](examples/pixi-pythoncall/README.md) · [Offline checks](tests/pixi_pythoncall.py) |
 

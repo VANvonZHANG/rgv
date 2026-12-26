@@ -103,3 +103,35 @@ pixi run --as-is -e zstd check
 
 Run `PATH="$PWD/target/debug:$PATH" python3 tests/pixi_zstd_reuse.py`
 from the repository root to compare cold requests and loaded paths.
+
+## Replay offline and recover from a failure
+
+After a successful online restore, keep the same Pixi environment and
+RGV cache. Run either locked command offline.
+
+```sh
+pixi run --as-is -e zstd reuse-sync --offline
+pixi run --as-is -e zstd reuse-instantiate --offline
+pixi run --as-is -e zstd reuse-check --offline
+```
+
+A mapped restore does not populate the native Artifact cache. Run
+`restore` online once before switching back offline. If the prefix is
+missing or stale, use Pixi to prepare a clean attached environment from
+the same lock. Repeat the failed task. Never copy an old Overrides file
+to a new prefix.
+
+The [replay test](../../tests/pixi_zstd_reuse.py) requires `strace` and
+permission to trace child processes. It runs four cold restores with
+separate caches and records all mirror requests. Each native restore
+requests the original Artifact once. Each mapped restore requests only
+the five package sources.
+
+The test sets aside the download archives and starts with empty depots.
+It injects a socket error in Pixi and its children, checks that a control
+socket fails, and requires zero IPv4 or IPv6 socket attempts during
+offline tasks. It switches between two projects with one RGV tree cache,
+then checks missing files, changed binary contents, a link outside the
+prefix, conflicting settings, retries and relocation. All changes to test
+inputs happen in temporary copies. The test compares the active prefix,
+project inputs, locks and user settings after each task.
