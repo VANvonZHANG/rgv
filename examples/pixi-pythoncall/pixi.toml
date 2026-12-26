@@ -1,0 +1,20 @@
+[workspace]
+name = "rgv-pythoncall"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+julia = "==1.12.7"
+python = "3.12.*"
+numpy = "2.*"
+
+[tasks]
+restore = "rgv --project app --depot .julia sync --locked --prefetch-artifact pixi_jll:pixi --prefetch-artifact micromamba_jll:micromamba"
+
+[tasks.dot]
+cmd = "rgv --project app --depot .julia run app/dot.jl"
+
+[tasks.dot.env]
+JULIA_CONDAPKG_BACKEND = "Null"
+JULIA_PYTHONCALL_EXE = "$CONDA_PREFIX/bin/python"
+PYTHONDONTWRITEBYTECODE = "1"
