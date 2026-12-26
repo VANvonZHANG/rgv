@@ -98,7 +98,7 @@ jobs:
           tar -xzf "$tools/juliaup.tar.gz" -C "$tools"
           "$tools/juliaup" add 1.12.7
           python3 tests/codec_providers.py "$tools/julia" "$(command -v julia)"
-      - name: Compare workspace restores and project edits with Julia Pkg
+      - name: Check offline precompilation, workspace restores and project edits
         env:
           RGV: ${{ github.workspace }}/target/release/rgv
           RGV_CACHE_DIR: ${{ runner.temp }}/rgv
@@ -111,6 +111,13 @@ jobs:
           trap 'chmod -R u+w "$prefix"' EXIT
           chmod -R a-w "$prefix"
           launcher="$RUNNER_TEMP/juliaup-bin/julia"
+          seed="$RUNNER_TEMP/precompile"
+          python3 tests/precompile_release.py --seed "$seed" --prepare "$JULIA_112"
+          python3 tests/precompile_release.py --seed "$seed" --pixi "$workspace"
+          python3 tests/precompile_release.py --seed "$seed" --juliaup "$launcher" 1.12.7
+          compatible=$("$launcher" +1.12.7 --startup-file=no -e 'print(joinpath(Sys.BINDIR, Base.julia_exename()))')
+          python3 tests/precompile_cache.py "$RGV" "$JULIA_112" \
+            --compatible "$compatible" --other-minor "$(command -v julia)"
           for suite in tests/mixed_sources.py tests/project_commands.py; do
             python3 "$suite" --pixi "$workspace"
             python3 "$suite" --juliaup "$launcher" 1.12.7
@@ -169,3 +176,64 @@ jobs:
           done
       - name: Restore Zstd with Pkg as a reference
         run: python3 zstd-smoke/replay.py "$RUNNER_TEMP/zstd-mirror"
+
+  precompile-versions:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: select
+        run: |
+          curl -fsSL --retry 3 https://julialang-s3.julialang.org/bin/versions.json -o "$RUNNER_TEMP/versions.json"
+          matrix=$(python3 tests/precompile_versions.py < "$RUNNER_TEMP/versions.json")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  precompile:
+    needs: precompile-versions
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.precompile-versions.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.advisory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+        with:
+          version: ${{ matrix.version }}
+      - name: Probe Julia Base on candidate and nightly builds
+        if: matrix.advisory
+        env:
+          JULIA_DEPOT_PATH: "${{ runner.temp }}/depot:"
+          JULIA_LOAD_PATH: '@:@stdlib'
+        run: |
+          app=$(mktemp -d)
+          mkdir "$app/src"
+          echo 'manifest_format = "2.0"' > "$app/Manifest.toml"
+          echo '[deps]' >> "$app/Manifest.toml"
+          echo 'name = "Probe"' > "$app/Project.toml"
+          echo 'uuid = "9981e9ac-ee36-47db-b8a9-e4c8bb2133fa"' >> "$app/Project.toml"
+          echo 'module Probe; answer() = 42; end' > "$app/src/Probe.jl"
+          julia --startup-file=no --project="$app" -e '
+            Base.Precompilation.precompilepkgs(Base.PkgId[]; strict=true, timing=true, internal_call=false)'
+          julia --startup-file=no --project="$app" --compiled-modules=strict -e 'using Probe; @assert Probe.answer() == 42'
+      - name: Run precompile checks on the release binary
+        if: ${{ !matrix.advisory }}
+        env:
+          RGV: ${{ github.workspace }}/target/release/rgv
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          cargo +1.92.0 build --locked --release
+          julia=$(command -v julia)
+          for suite in cli cache extensions trust; do
+            python3 "tests/precompile_$suite.py" "$RGV" "$julia"
+          done
+          command -v strace || sudo apt-get install -y strace
+          seed="$RUNNER_TEMP/precompile"
+          python3 tests/precompile_release.py --seed "$seed" --prepare "$julia"
+          python3 tests/precompile_release.py --seed "$seed" --official "$julia"
+          python3 tests/precompile_audit.py --seed "$seed" "$julia"

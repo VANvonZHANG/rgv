@@ -32,3 +32,5 @@ export JULIA_PKG_OFFLINE=true
 ```
 
 For multiple trials, use a fresh writable depot for every command and alternate whether the cold or warm run goes first. Check for `verified` in the script output and confirm that warm runs leave no new `compiled/` directory in the writable depot.
+
+See the [Julia Base comparison](base.md) for the release measurements against Pkg and the two earlier RGV builds.
