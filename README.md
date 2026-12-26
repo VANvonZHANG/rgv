@@ -12,6 +12,8 @@ You can use RGV with an existing Julia installation or [install an official Juli
 
 [Run the Pixi Zstd example](examples/pixi-zstd/README.md) to restore a Julia subproject in a named environment, check the loaded library and pass arguments to a Julia script.
 
+[Call NumPy from Julia](examples/pixi-pythoncall/README.md) to check that PythonCall uses the interpreter, shared library and NumPy package from the active Pixi environment.
+
 ## Why RGV?
 
 R and G stand for red and green in Julia's three-dot icon. We chose V for *violet*, a nod to the purple dot and to *ultraviolet*, the inspiration for uv's name. The project was previously called `jv`. [Naming notes](docs/notes/naming.md)
