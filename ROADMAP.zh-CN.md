@@ -22,7 +22,8 @@
 | 已实现 | 官方 Julia 与现有通道 | Linux x86-64（glibc）上，`rgv julia install` 选择、校验和缓存官方 Julia。保留归档后可以离线重建。项目命令也可指定已有的可执行文件或 Juliaup 通道。[选择](src/resolver/runtime.rs) · [安装](src/resolver/runtime/official.rs) · [离线重放](tests/official_relocated.py) |
 | 已实现 | Pixi 已有环境离线运行 | Linux x86-64 上由 Pixi 0.86.0 提供 Julia 1.12.7。RGV 在只读环境中用备好的对象离线恢复、预编译和运行 CodecZstd。[样例](examples/pixi-zstd/README.md) · [重放](tests/pixi.py) · [双锁检查](tests/pixi_locks.py) |
 | 已实测 | 三条路径共用包缓存 | Pixi 0.86.0 使用已有只读环境，Juliaup 1.24.0 提供已安装通道，纯 RGV 离线重建官方 Julia。三者共用一次准备的包对象，分别用两个按锁命令恢复到六个空 depot。预编译和运行都使用 Julia 1.12.7。CodecZstd 0.8.7 加载 Zstd 10507，全部 256 个字节往返一致。断网阶段无联网尝试，项目与锁文件逐字节不变。[对照验收](https://github.com/VANvonZHANG/rgv/pull/147) |
-| 部分支持 | 复杂来源 | 已能按有效锁恢复支持的本地路径、Git 树和工作区。也能根据 `[sources]` 声明的相对路径求解本地包。B7 至 B9 将补齐 Git、工作区和刷新。[路径](tests/locked_paths.py) · [Git](tests/locked_git.py) · [工作区](tests/locked_workspace.py) |
+| 已实现 | 复杂来源 | RGV 联合求解本地路径、Git 来源和工作区成员，声明变化后刷新共享 Manifest。[混合来源](tests/mixed_sources.py) · [刷新](tests/source_refresh.py) |
+| 已实现 | 项目命令 | `rgv init` 创建项目。`rgv add` 和 `rgv remove` 按名称增删直接依赖并更新所选 Manifest。[项目命令](tests/project_commands.py) · [编辑来源](tests/edit_sources.py) |
 | 待开发 | 不依赖 Pkg 的预编译 | 当前显式预编译仍调用 Pkg。[当前命令](src/main.rs) · [后续设计](docs/native-design.md#commands-and-locks) |
 
 **开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。用 [Zstd 夹具](zstd-smoke/README.md#check-the-rust-installer)验证两个严格恢复命令。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
@@ -61,7 +62,9 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. 后续里程碑与依赖
 
-C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。已有 Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。B1 至 B6 已完成，B7 至 B10 仍在评审。B11 至 B15 优先于 F。
+B1 至 B15、C7、D1 至 D5、E1 至 E3 均已完成。下一阶段为 [F1 至 F5](#f--julia-预热与-pkg-退出)，先解决 Julia 版本兼容问题。E4 和 E5 仍为可选项。
+
+D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。
 
 ### A · 扩展原生安装
 
@@ -87,9 +90,9 @@ C7、D1 至 D5、E1 至 E3 均已完成。D1 让 Pixi 任务和官方 Julia 安�
 
 [普通恢复测试](tests/plain_restore.py)覆盖两种格式。[运行时对照](tests/codec_providers.py)保留 [CodecZstd 示例](examples/pixi-zstd/app)的原始文件。在 Julia 1.12.7 上核对 CodecZstd 0.8.7、`Zstd_jll 1.5.7+2`、库版本 10507 和全部 256 个字节的往返结果。
 
-#### 本地包现状及 Git 和工作区计划
+#### 本地包、Git 和工作区
 
-[B6](https://github.com/VANvonZHANG/rgv/pull/167) 已合并。对下面这样的新项目，可以直接执行 `rgv sync` 或 `rgv instantiate`。若已有受支持的有效锁，也可以加上 `--locked`。
+新项目声明[本地依赖](https://github.com/VANvonZHANG/rgv/pull/167)后，可以直接执行 `rgv sync` 或 `rgv instantiate`。若已有受支持的有效锁，也可以加上 `--locked`。
 
 ```toml
 [deps]
@@ -99,28 +102,28 @@ OceanTools = "4e79f4d0-96c0-4bde-82f3-84268f4b9369"
 OceanTools = { path = "../OceanTools" }
 ```
 
-B7 将允许把路径一行换成 Git 来源，例如 `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`。B8 将支持如下工作区根项目。
+也可以把路径一行换成 [Git 来源](https://github.com/VANvonZHANG/rgv/pull/168)，例如 `OceanTools = { url = "https://example.org/OceanTools.jl.git", rev = "my-fix" }`。[工作区根项目](https://github.com/VANvonZHANG/rgv/pull/170)在项目文件中列出成员。
 
 ```toml
 [workspace]
 projects = ["Ocean", "Atmosphere", "Coupler"]
 ```
 
-命令分工保持不变。选好 Julia 并提供源码和注册表输入后，任一恢复命令都将求解并安装。有效锁跳过求解。`--locked` 要求有效锁，绝不改写。失败直接报告原生错误。`rgv resolve` 只预览，`rgv lock` 写锁不安装，`rgv update [NAME]` 从有效锁升级，供安装前审查。这些命令以及 `run`、`precompile` 保持项目声明不变。只有显式执行计划中的 `init`、`add`、`remove` 才会创建或编辑声明。
+选好 Julia 并提供源码和注册表输入后，任一恢复命令都能求解并安装。有效锁跳过求解。`--locked` 要求有效锁，绝不改写。失败直接报告原生错误。`rgv resolve` 只预览，`rgv lock` 写锁不安装，`rgv update [NAME]` 从有效锁升级，供安装前审查。只有 `init`、`add`、`remove` 会创建或编辑项目声明。
 
-按表中顺序交付。B7 和 B8 都需要 B6，两者互不依赖。
+[来源刷新](https://github.com/VANvonZHANG/rgv/pull/171)覆盖 Git 和工作区变更。[混合项目测试](https://github.com/VANvonZHANG/rgv/pull/172)覆盖三种 Julia 来源。
 
-| 任务 | 直接前置 | 验收标准 |
+| 已完成任务 | 直接前置 | 验收标准 |
 | --- | --- | --- |
-| B6 本地包（已合并） | B5 | 将根包、相对路径来源与注册表包、标准库一起求解。读取各包的实际依赖和兼容条件。按声明所在项目解析路径，按所选 Manifest 的位置写相对路径。整体搬迁、编辑源码后仍能就地加载。路径缺失或包名、UUID、来源不符时报错。 |
+| B6 本地包 | B5 | 将根包、相对路径来源与注册表包、标准库一起求解。读取各包的实际依赖和兼容条件。按声明所在项目解析路径，按所选 Manifest 的位置写相对路径。整体搬迁、编辑源码后仍能就地加载。路径缺失或包名、UUID、来源不符时报错。 |
 | B7 Git 来源 | B6 | 读取分支或提交下指定子目录或仓库根的包元数据。锁定并校验实际源码树，离线复用。分支前进后仍按锁安装，直到更新范围包含该包或声明改变。支持本地仓库、`file://` 与公开 HTTPS，不读用户凭据，不改信任设置。 |
 | B8 工作区 | B6 | 从根或任一成员出发，将全部依赖、成员间的本地引用和兼容条件联合求解，写入同一份选定的 Manifest。冲突须指明成员与包。 |
 | B9 刷新与升级 | B7、B8 | 识别本地依赖、来源、修订和成员声明的改动。保留兼容选择、来源约束和有效的固定包。遵循定向与全量升级范围。严格模式拒绝漂移。区分过期、损坏、错误目标与冲突。失败保留旧锁和已校验缓存，重试成功后重复执行无额外改动。 |
 | B10 混合项目 | B9 | 混合路径包、Git 子目录、工作区和注册表包。在 Julia 1.12、1.13 下，用独立副本与对应 Pkg 对照两条命令。优先实测 Pixi，再测已有 Juliaup 和纯 RGV。覆盖建锁、刷新、按锁恢复、迁移、断网和重试。核对加载路径与结果，跟踪恢复以排除 Pkg 调用。保护 Pixi 前缀、`pixi.lock`、示例锁和 B1 至 B5 回归。 |
 
-#### 计划中的项目命令
+#### 项目命令
 
-目前需要在项目文件中按 UUID 声明依赖。以下是计划支持的用法，假设已激活提供 Julia 的 Pixi 环境，且注册表可用。
+激活提供 Julia 的 Pixi 环境并备好注册表后，可以[创建项目](https://github.com/VANvonZHANG/rgv/pull/179)、[按名称添加包](https://github.com/VANvonZHANG/rgv/pull/180)和[移除直接依赖](https://github.com/VANvonZHANG/rgv/pull/181)。
 
 ```sh
 rgv init MyProject
@@ -132,9 +135,9 @@ rgv run check.jl
 rgv remove CSV
 ```
 
-B11 和 B12 可以从当前基线开始。B14 需要 B9 的来源刷新能力，涵盖 B6 路径、B7 Git 和 B8 工作区。B15 复用 B10 的对照测试。新命令由 Rust 实现，失败时不回退到 Pkg。
+[编辑来源和成员依赖](https://github.com/VANvonZHANG/rgv/pull/182)复用 B9 的刷新能力。[端到端验收](https://github.com/VANvonZHANG/rgv/pull/183)扩展了 B10 的对照测试。项目命令由 Rust 实现，失败时不回退到 Pkg。
 
-| 计划任务 | 直接前置 | 验收条件 |
+| 已完成任务 | 直接前置 | 验收条件 |
 | --- | --- | --- |
 | B11 创建项目 | 无 | `rgv init` 使用当前目录，`rgv init MyProject` 接受新目录或空目录。无需 Julia 或联网即可创建 Julia 环境。能运行脚本，重复执行不覆盖用户文件。 |
 | B12 添加注册表包 | B5 | 按名称查出唯一 UUID。支持 `rgv add CSV`、批量添加和版本约束。编辑 `[deps]` 和适用的 `[compat]`，用选定的 Julia 和注册表求解并安装，支持离线输入。保留有效 pin、已有约束、注释和无关配置。名称缺失、歧义或冲突时整批失败。成功后可直接运行。 |
@@ -188,15 +191,56 @@ B11 和 B12 可以从当前基线开始。B14 需要 B9 的来源刷新能力，
 
 ### F · Julia 预热与 Pkg 退出
 
-当前显式预编译仍调用 Pkg。设置 `JULIA_PKG_OFFLINE=true` 会跳过隐式安装。B15 之后再实现原生预编译并从生产流程移除 Pkg。E4 二进制复用与 E5 插件评估均可选。
+**现状。** [`rgv precompile --jobs N`](src/main.rs) 启动 Julia 并调用 [`Pkg.precompile`](https://pkgdocs.julialang.org/v1/api/#Pkg.precompile)。Pkg 可能先安装依赖。设置 `JULIA_PKG_OFFLINE=true` 后，RGV 会跳过这一步。在 Julia 1.12.7 和 1.13.2 上，Pkg 随后把预编译交给 `Base.Precompilation.precompilepkgs`。若项目已声明依赖却缺少 Manifest，离线命令可能成功退出，却没有为该包生成缓存。
 
-`precompile --jobs N` 显式预热，`run` 在新进程执行脚本并转发参数和退出码。用户也可以直接运行，由 Julia 按需编译。
+**计划方案。** Rust 检查环境，再以子进程启动[选定的 Julia](src/resolver/runtime.rs)。兼容层直接调用 `Base.Precompilation.precompilepkgs`。Julia Base 负责调度包和扩展、锁定缓存文件并调用 `Base.compilecache`。下列命令行为和验收条件均为计划。`rgv run` 保持独立，转发参数和退出码，由 Julia 按需编译。
 
-**后续方案。** 沿用[进程、项目、depot 和退出码处理](src/main.rs)。计划由 Rust 按包身份及依赖关系调度构建、加载与适用扩展，将预热和执行交给目标 Julia。复用 [StaticArrays 断言](profiles/precompile/StaticArrays/smoke.jl)。
+#### 计划任务
 
-**验收。** 测扩展触发、初始化副作用、失败的构建和预热、源码或编译期 preferences 变化后缓存失效。错误须定位到包，保留子进程失败状态。执行下述退出检查，再删过渡后端并以发布构建重跑。
+| 任务 | 直接前置 | 验收条件 |
+| --- | --- | --- |
+| F1 检查环境与 Julia 接口兼容性 | B15 | 核对 Rust 和 Julia 选中的项目、Manifest 和 depot 顺序。预编译前检查锁是否有效、包源码与必需的 Artifact 是否就绪、可信构建产物是否有效，以及 Julia 接口是否可用。 |
+| F2 将 CLI 切换到 Julia Base | F1 | 实现下列命令，同时删除生产代码中的 `Pkg.precompile` 调用。启用严格错误检查和逐包计时。保留 Julia 退出码，间接依赖失败时也要指出包名。 |
+| F3 控制并发与复用缓存 | F2 | 验证冷启动、重复预热、跨项目复用、与 Pkg 双向复用、只读共享 depot、并发写入、中断和重试。验证兼容的 Julia 安装可跨来源复用缓存，1.12 和 1.13 各用自己的缓存。修改源码后验证相关缓存失效。加入性能测试。 |
+| F4 验证扩展与异常恢复 | F2 | 分别测试扩展的触发条件齐全和缺失、编译期偏好变化、`__init__` 副作用和按需加载的 Artifact。失败时指出包名。修复后可重试，不额外授予权限。 |
+| F5 验收发布构建并审计 Pkg 调用 | F3、F4 | 用发布构建完成下述必需的 CI 和离线验收。审计生产代码调用及模块加载情况。发布性能报告。 |
 
-**Pkg 退出检查（目标行为）。** 准备两套输入：只有 Project 和固定注册表快照的项目，以及已锁定的项目。预先备齐所需对象，再断网，分别使用空的首个可写 depot，走完“求解并写锁 / 直接读锁 → 安装 → 预热 → 执行断言”。独立、Pixi 模式均记录所选运行时、锁摘要和后端。用自身不依赖 Pkg 的小包，在每个受管理的 Julia 进程入口和结束时检查已加载模块并记录加载事件。结合子进程参数追踪和生产源码审计，确认管理路径未导入或调用 Pkg。故意损坏对象、制造冲突和提供不支持的钩子，均须报告原生错误，追踪中不得出现切换后端。删除剩余的 Pkg 预热代码。测试可独立启动 Pkg 作兼容性对照。用户脚本或第三方构建钩子显式依赖 Pkg 时单列包名与调用方。[退出条件与兼容界限](docs/native-design.md)
+#### 计划中的命令行为
+
+| 命令 | 预编译范围 |
+| --- | --- |
+| `rgv precompile` | 预热选定项目。RGV 不求解、不安装、不下载、不写锁。缺锁或锁过期时停止并提示先执行 `rgv sync`。 |
+| `rgv --project App precompile CSV DataFrames` | 包名必须能唯一确定选定项目的直接依赖。共享锁必须有效。只检查指定包、所需依赖和适用扩展的安装状态。 |
+| `rgv precompile --workspace` | 从任意成员找到最外层声明的工作区。在根项目和各成员自己的环境中分别预热，覆盖嵌套成员和未被其他成员引用的成员。此选项与包名互斥。 |
+| `rgv sync --precompile`、`rgv instantiate --precompile` | 按原有规则恢复，再预热选定项目。加 `--workspace` 预热整个工作区。保留 `--locked` 的严格检查。 |
+| `rgv add CSV --precompile` | 预热选定项目中指定的包、有变化的包、受影响的依赖方、所需依赖和新启用的扩展。覆盖注册表、本地路径和 Git 来源。即使锁没有变化，也重新检查指定包的缓存。不接受 `--workspace`。 |
+
+恢复和添加命令默认跳过预编译。未指定 `--precompile` 时，这些命令拒绝 `--jobs` 和 `--workspace`。指定 `--jobs N` 时，N 必须为正整数，RGV 将其写入 Julia 子进程的 `JULIA_NUM_PRECOMPILE_TASKS`。否则沿用环境变量，再按 Julia 默认值处理。整个工作区共用一个并发上限。
+
+修改文件前检查参数和运行时支持情况。安装失败时跳过预编译。安装成功后若预编译失败，保留安装结果、项目文件和锁，返回非零退出码。说明已完成的步骤，并提示用 `rgv precompile` 重试。工作区整体验证失败时停止。如果某个成员预编译失败，继续处理独立成员，最后列出失败和受阻的成员并返回非零退出码。
+
+#### 版本兼容与执行权限
+
+- **Julia 接口。** 用同一个兼容层检查 Julia 1.12.x 和 1.13.x 的接口能力。批量入口不在 [Julia 公开 API](https://docs.julialang.org/en/v1/manual/faq/#Public-API) 范围内。本地实测中，相同的调用在 1.12.7 上返回 `nothing`，在 1.13.2 上返回 `Vector{String}`。验收要独立检查实际行为。接口不兼容时报告检测到的版本和可用的替代版本，禁止自动切换 Julia 或回退到 Pkg。Julia 提供公开批量接口后再评估迁移。
+- **可信产物。** 只有显式授权的按锁恢复才能执行构建脚本或 Artifact 选择脚本。将包身份、平台和选中的树记录在本机。校验选择脚本及相关环境输入的摘要，不保存环境变量原值。可移植的锁不保存机器路径。记录缺失、过期或产物无法验证时停止并指出包名，即使 Pkg 已完成构建也一样。可信构建提示用 `rgv sync --locked --allow-build-scripts`，可信选择脚本提示用 `rgv sync --locked --allow-artifact-hooks`。
+- **离线使用。** 支持 `rgv precompile --offline`，组合命令也要传递离线设置。RGV 禁止自身下载并设置 `JULIA_PKG_OFFLINE=true`。包代码仍可能访问网络。按锁恢复时用 `--prefetch-artifact PACKAGE:NAME` 提前备好实际需要的按需资源。生产环境的强制网络隔离留待后续评估。
+- **缓存归属。** 保留 Julia 的 depot 顺序及 `--depot`、`--reuse-depot`。Julia 判断缓存是否有效。本轮不增加缓存分发、清理或配额管理。尊重 `__precompile__(false)`，能确认跳过原因时如实报告。预编译期间可能运行包的初始化代码。额外的加载验证只在测试中执行。
+
+#### F5 验收
+
+| 必须通过的检查 | 覆盖范围 |
+| --- | --- |
+| Julia 稳定版 | 合并前在 Linux x86-64 上测试 1.12.7、1.13.2 以及 1.12.x 和 1.13.x 各自的最新补丁版。相同版本共用一个 CI 任务。新增次版本须先通过同一套行为测试，才能声明支持。 |
+| 离线运行路径 | 先测 Pixi，再测已安装的 Juliaup 通道，两者均用 1.12.7。纯 RGV 使用 1.12.7 和 1.13.2。每条路径都覆盖下列两组输入和缓存复用。 |
+| Linux ARM64 | 使用已有 Julia 验证核心预编译和缓存复用。官方 Julia 安装器仍只覆盖 Linux x86-64。 |
+
+单独跟踪下一个可用的候选发布版和 Nightly。两者只预警，不阻止合并。
+
+- **输入。** 用 Julia 1.12.7 和 1.13.2 自带的 Pkg 分别生成 `Manifest-v1.12.toml` 和 `Manifest-v1.13.toml`，提交到 `tests/fixtures/precompile/StaticArrays/`。保留[历史项目](profiles/precompile/StaticArrays/)。固定 StaticArrays 1.9.24、StaticArraysCore 1.4.4、PrecompileTools 1.3.4 和 Preferences 1.6.1。随 Julia 发行的库使用对应版本。用独立副本分别从 `Project.toml` 和固定注册表快照求解、从有效锁恢复。用 Pkg 独立对照。其他补丁版使用匹配的临时输入。
+- **缓存验证。** 选择系统镜像外支持预编译的小包。新进程在空缓存下用 [`--compiled-modules=strict`](https://docs.julialang.org/en/v1/manual/command-line-interface/) 加载必须失败。预热后换新进程验证计算结果。再次预热时，缓存内容应保持不变，包的顶层代码不得重复执行。命中缓存时可能更新时间戳。
+- **离线验证。** 备齐对象后从外部阻断网络，主动连接确认拦截生效。要求恢复、预编译和运行 [StaticArrays 计算断言](profiles/precompile/StaticArrays/smoke.jl) 全程联网尝试次数为零。每组使用空的首个可写 depot。记录可执行路径、版本、Manifest 摘要和后端。保持 Pixi 前缀只读、`pixi.lock` 不变。预热前后逐字节比较项目和锁文件。
+- **Pkg 审计。** 对不依赖 Pkg 的项目，在每个受管理的 Julia 进程启动和退出时检查模块，跟踪子进程参数和模块加载事件。依赖冲突、对象损坏或不支持的钩子导致失败时，也不得导入或调用 Pkg。另用真实的 `LazyArtifacts` 项目验证备齐资源后的离线行为。包、用户脚本或可信钩子自行导入 Pkg 时，单独记录调用方。
+- **性能。** 在相同条件下对照原生 Pkg、F2 前的 RGV 和新 CLI。沿用[配对测量方法](profiles/precompile/README.md)，每种配置至少运行五次。报告冷缓存、热缓存和共享缓存下的预编译耗时、首次正确运行耗时、峰值内存、新增缓存字节数和 Julia 子进程数的中位数与范围。公开步骤和原始数据。合并前必须通过正确性和缓存复用检查。所有性能指标仅作报告，不设合并门槛。
 
 ## 4. 路径与锁的验收
 
@@ -206,7 +250,7 @@ B11 和 B12 可以从当前基线开始。B14 需要 B9 的来源刷新能力，
 | --- | --- | --- |
 | 空 depot 与离线重建 | A 用空 depot、空缓存在线严格恢复 Zstd。B 复制项目到另一根，换空 depot，仅保留对象缓存并断网。请求计数为零，运行结果、树哈希相同。删除下载缓存，两份安装仍可运行。另删一个所需对象并用新 depot 重试，报 UUID 或 Artifact 名与树哈希。 | 通过两个严格恢复命令重跑[原生镜像测试](src/resolver/install/tests/mirror.rs)。现有 [JSON 预取实验](profiles/2026-12-10/report.md) 仅覆盖源码。 |
 | 两个项目共享源码 | A、B 各有 Project 和 Manifest，共用只读的后置 depot，各有首个可写 depot。新进程比较同 UUID、同树的 `pathof`，应指向同一文件，项目根无逐包链接。只更新 B 后加载两种版本并存的不同 slug。A 的路径和锁均不变。 | 已有[共享 depot 实验记录](docs/native-design.md)与[多 depot 入口](src/main.rs)。新增两项目、两个真实源码树及路径断言。首版先用两个预生成的锁，C 再测更新命令。 |
-| 相对路径依赖 | Manifest 记录 `../LocalPkg`，整体搬迁项目与兄弟目录，从别的工作目录启动。检查 `pathof` 指向新位置的工作树，编辑源码后新进程读到新值。移动或删去依赖时错误标出缺失路径。修改开发包依赖声明时严格恢复拒绝漂移，普通写锁更新依赖图。 | 复用按锁恢复的[相对路径](tests/locked_paths.py)、[固定 Git 树](tests/locked_git.py)和 [workspace](tests/locked_workspace.py) 夹具。复杂来源的重新求解单独验收。 |
+| 相对路径依赖 | Manifest 记录 `../LocalPkg`，整体搬迁项目与兄弟目录，从别的工作目录启动。检查 `pathof` 指向新位置的工作树，编辑源码后新进程读到新值。移动或删去依赖时错误标出缺失路径。修改开发包依赖声明时严格恢复拒绝漂移，普通写锁更新依赖图。 | 复用按锁恢复的[相对路径](tests/locked_paths.py)、[固定 Git 树](tests/locked_git.py)和 [workspace](tests/locked_workspace.py) 夹具。从零求解见[混合项目测试](tests/mixed_sources.py)。 |
 | 平台选择与完整性 | 首版固定 Linux/glibc 的树和实际库路径。随后给相同 Artifact 名至少两个目标条目，比较目标 Julia 与 Rust 选择的树。无匹配项报平台和标签。每个宣称支持的平台都在对应 runner 加载并调用库。篡改归档、执行位或链接目标须使相应校验失败。并发安装同树、中途终止再重试，只发布完整对象。 | [Zstd 实验](docs/native-design.md)给出一个平台的预期。保留[完整性和重试测试](src/resolver/install/tests/artifacts.rs)，并在跨文件系统的环境验证并发安装。支持新平台前需在对应环境实测。 |
 | 严格恢复与版本化锁 | 普通 Manifest 与 `Manifest-vX.Y.toml` 故意锁不同树，另测仅有普通锁。用目标 Julia 对照选取，两个严格入口恢复前后逐字节比较 Project、所有 Manifest 和适用的 `pixi.lock`（备份后 `cmp`）。缺少所需锁、改变 compat 或指定错误目标时，安装前非零退出，无写锁、求解或新包落盘。 | [CLI 测试](tests/resolve.py)有文件选择与试算只读断言，[StaticArrays](profiles/precompile/StaticArrays/)有真实锁。新增双锁不同树、缺锁及运行时不匹配用例。 |
 | Pixi prefix 所有权 | 先运行 `pixi install --locked`，记录 prefix 文件清单、内容摘要和 `pixi.lock`，再用 `pixi run --as-is` 在选定环境执行 rgv 任务。核对 `Sys.BINDIR`、活动项目和实际库路径。对照前后清单、锁字节、`conda-meta/`，rgv 只向其缓存和 Julia depot 安装。换命名环境、任务工作目录和外置 prefix 重测，禁止 rgv 在 Pixi prefix 调 Installer。 | [空缓存、只读环境与迁移](tests/pixi.py) · [锁过期](tests/pixi_locks.py) |
