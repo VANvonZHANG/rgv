@@ -116,7 +116,8 @@ def verify():
     require(library.ZSTD_versionNumber() == 10507, "expected Zstd 1.5.7")
     deps = subprocess.check_output(["ldd", prefix / "bin/zstd"], text=True)
     for name in ("libzstd.so.1", "libz.so.1"):
-        paths = [line.split()[2] for line in deps.splitlines() if line.strip().startswith(name + " => ")]
+        paths = [line.split(" => ", 1)[1].rsplit(" (", 1)[0] for line in deps.splitlines()
+                 if line.strip().startswith(name + " => ")]
         require(len(paths) == 1 and Path(paths[0]).resolve() == (prefix / "lib" / name).resolve(),
                 f"zstd must load {name} from {prefix}")
     for name in ("zstd", "zstdmt"):
