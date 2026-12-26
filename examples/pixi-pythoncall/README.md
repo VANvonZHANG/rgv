@@ -56,3 +56,19 @@ depot that starts empty. Look for zero network attempts in each offline
 task and a dot product of 32 under Python 3.12, 3.13 and 3.12.
 The check compares both environments, the locks and the app files after
 each task.
+
+## Check failures and retry
+
+The same command tests two invalid interpreter selections. The check
+installs the `unsupported` environment only for this test. It contains
+Python 3.9, which PythonCall 0.9.37 rejects.
+
+In a temporary copy of the task, the check puts Python 3.13 first on
+`PATH`. It points `JULIA_PYTHONCALL_EXE` at a missing file and then at
+Python 3.9. Look for a missing executable error and a requirement for
+Python 3.10 or later. After each failure the check restores the original
+selection and runs with Python 3.12 in the same depot.
+
+The check reads the process trace to detect a fallback interpreter or
+another installer. It also checks for new Conda environments and changes
+to Julia preferences, Pixi configuration and `.condarc`.

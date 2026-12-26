@@ -13,9 +13,13 @@ python = "3.12.*"
 [feature.py313.dependencies]
 python = "3.13.*"
 
+[feature.unsupported.dependencies]
+python = "3.9.*"
+
 [environments]
 default = ["py312"]
 py313 = ["py313"]
+unsupported = { features = ["unsupported"], no-default-feature = true }
 
 [tasks]
 restore = "rgv --project app --depot .julia sync --locked --prefetch-artifact pixi_jll:pixi --prefetch-artifact micromamba_jll:micromamba"
