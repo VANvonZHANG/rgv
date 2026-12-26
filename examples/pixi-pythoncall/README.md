@@ -34,3 +34,25 @@ task. Neither lock stores the local installation path.
 Keep `PYTHONDONTWRITEBYTECODE=1` in the task. Otherwise Python writes
 `__pycache__` into PythonCall's source tree. RGV then rejects the modified
 package on the next locked restore.
+
+## Switch Python versions offline
+
+From the repository root, put the release build of RGV and Pixi on
+`PATH`. Run the check as an unprivileged user with Python 3.11 or later
+and Linux `strace`.
+
+```sh
+python3 tests/pixi_pythoncall.py
+```
+
+The check copies the app into two temporary workspaces. Pixi installs
+Python 3.12 in `default` and Python 3.13 in `py313` without hard links
+to its package cache. The first restore fills the RGV cache online.
+
+The check sets aside the online depot and makes both Pixi environments
+read-only. With sockets blocked, it restores and runs the two projects
+in order, then returns to the first one. All three runs share a Julia
+depot that starts empty. Look for zero network attempts in each offline
+task and a dot product of 32 under Python 3.12, 3.13 and 3.12.
+The check compares both environments, the locks and the app files after
+each task.
