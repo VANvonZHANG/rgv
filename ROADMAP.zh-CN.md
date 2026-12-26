@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 已实现 | 试算、写锁与升级 | `resolve` 预览解。`lock` 为 Julia 1.12 写 Manifest 2.0，为 1.13 写 2.1。`update [NAME]` 从有效锁升级。安装另行执行。[写锁](src/resolver/manifest.rs) · [CLI 回归](tests/workflow.py) |
 | 已实现 | 注册表快照 | 按 UUID 和 Git 树哈希校验快照。离线复用时重新校验，损坏后可联网补齐。[快照](src/resolver/registry/snapshot.rs) · [示例](README.md#reuse-a-verified-registry-snapshot) |
-| 已实现 | 同步、预热、执行 | 两条恢复命令共用 Rust 实现。只有显式 `precompile` 调用 Pkg 预热。`run` 转发脚本参数和退出状态。[CLI 与 depot](src/main.rs) |
+| 已实现 | 同步、预热、执行 | 两条恢复命令共用 Rust 实现。`rgv precompile` 通过 Julia Base 预热已安装的包。`sync`、`instantiate` 和 `add` 也支持 `--precompile`。`run` 转发参数和退出状态。[CLI 与 depot](src/main.rs) · [预编译](#f--julia-预热与-pkg-退出) |
 | 已实现 | 现有 Conda 安装命令 | Linux x86-64 上，`rgv provision` 用 Rattler 安装所选 Manifest 指定的 Julia 1.12 发行版和系统依赖，再用安装后的标准库校验 Manifest。[运行时安装](src/resolver/provision.rs) · [命令行测试](tests/provision.rs) |
 | 仅实验验证 | 固定快照的试算、元数据和源码复用 | Linux x86-64、Julia 1.13.2 下，StochParticles 的 304 个非标准库包在该快照上与 Pkg 选出的 UUID、版本一致。另一组 JSON 实验验证了四棵源码树的离线复用。可重放成功与冲突两类输入。[报告](profiles/2026-12-10/report.md) · [重放材料和测量条件](profiles/README.md) |
 | 仅实验验证 | 加载、缓存和跨语言环境 | StaticArrays 的五组冷热试验校验了计算、参数和缓存写入。另有 Linux x86-64 上 Zstd 原生 Artifact 与手工 Conda 覆盖的实际加载记录，以及 Pixi 在已有 Conda 缓存、预热 depot 上运行 CodecZstd 的往返测试。三者分别检验 Julia 缓存、二进制来源和任务调用。[StaticArrays 夹具与数据](profiles/precompile/README.md) · [Zstd 和 Pixi 实验摘要](docs/native-design.md#observations-used-to-design-acceptance-tests) |
@@ -24,7 +24,6 @@
 | 已实测 | 三条路径共用包缓存 | Pixi 0.86.0 使用已有只读环境，Juliaup 1.24.0 提供已安装通道，纯 RGV 离线重建官方 Julia。三者共用一次准备的包对象，分别用两个按锁命令恢复到六个空 depot。预编译和运行都使用 Julia 1.12.7。CodecZstd 0.8.7 加载 Zstd 10507，全部 256 个字节往返一致。断网阶段无联网尝试，项目与锁文件逐字节不变。[对照验收](https://github.com/VANvonZHANG/rgv/pull/147) |
 | 已实现 | 复杂来源 | RGV 联合求解本地路径、Git 来源和工作区成员，声明变化后刷新共享 Manifest。[混合来源](tests/mixed_sources.py) · [刷新](tests/source_refresh.py) |
 | 已实现 | 项目命令 | `rgv init` 创建项目。`rgv add` 和 `rgv remove` 按名称增删直接依赖并更新所选 Manifest。[项目命令](tests/project_commands.py) · [编辑来源](tests/edit_sources.py) |
-| 待开发 | 不依赖 Pkg 的预编译 | 当前显式预编译仍调用 Pkg。[当前命令](src/main.rs) · [后续设计](docs/native-design.md#commands-and-locks) |
 
 **开发起点。** 先按 README 构建 release 二进制并运行 `cargo test --locked` 和 `python3 tests/resolve.py`。Python 夹具生成的小注册表适合检验求解，但源码树哈希是占位值。用 [Zstd 夹具](zstd-smoke/README.md#check-the-rust-installer)验证两个严格恢复命令。历史基准所需的特定 General 压缩包另行准备。[试算夹具](tests/resolve.py) · [基准重放说明](profiles/README.md)
 
@@ -62,7 +61,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. 后续里程碑与依赖
 
-B1 至 B15、C7、D1 至 D5、E1 至 E3 均已完成。下一阶段为 [F1 至 F5](#f--julia-预热与-pkg-退出)，先解决 Julia 版本兼容问题。E4 和 E5 仍为可选项。
+B1 至 B15、C7、D1 至 D5、E1 至 E3 和 [F1 至 F5](#f--julia-预热与-pkg-退出) 均已完成。E4 和 E5 仍为可选项。
 
 D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。
 
@@ -191,21 +190,17 @@ rgv remove CSV
 
 ### F · Julia 预热与 Pkg 退出
 
-**现状。** [`rgv precompile --jobs N`](src/main.rs) 启动 Julia 并调用 [`Pkg.precompile`](https://pkgdocs.julialang.org/v1/api/#Pkg.precompile)。Pkg 可能先安装依赖。设置 `JULIA_PKG_OFFLINE=true` 后，RGV 会跳过这一步。在 Julia 1.12.7 和 1.13.2 上，Pkg 随后把预编译交给 `Base.Precompilation.precompilepkgs`。若项目已声明依赖却缺少 Manifest，离线命令可能成功退出，却没有为该包生成缓存。
+Rust 检查已安装的项目，再以 `--startup-file=no` 和 `JULIA_LOAD_PATH=@:@stdlib` 启动[选定的 Julia](src/resolver/runtime.rs)。RGV 直接调用 `Base.Precompilation.precompilepkgs`。Julia Base 负责调度包和扩展、锁定缓存文件并判断何时需要重新编译。`rgv run` 保持独立，由 Julia 按需编译。
 
-**计划方案。** Rust 检查环境，再以子进程启动[选定的 Julia](src/resolver/runtime.rs)。兼容层直接调用 `Base.Precompilation.precompilepkgs`。Julia Base 负责调度包和扩展、锁定缓存文件并调用 `Base.compilecache`。下列命令行为和验收条件均为计划。`rgv run` 保持独立，转发参数和退出码，由 Julia 按需编译。
+| 任务 | 直接前置 | 已验证的行为 | 状态与证据 |
+| --- | --- | --- | --- |
+| F1 检查环境与 Julia 接口兼容性 | B15 | Rust 与 Julia 选中的项目、Manifest 和 depot 顺序一致。预编译前，RGV 检查锁、包源码、必需的 Artifact、可信产物和 Julia 接口。 | 已完成 · [#191](https://github.com/VANvonZHANG/rgv/pull/191) |
+| F2 将 CLI 切换到 Julia Base | F1 | RGV 已移除 `Pkg.precompile` 调用。直接调用 Base 时启用严格错误检查和逐包计时，保留 Julia 退出码，间接依赖失败时也会指出包名。 | 已完成 · [#192](https://github.com/VANvonZHANG/rgv/pull/192) |
+| F3 控制并发与复用缓存 | F2 | 不同项目和来源不同的兼容 Julia 安装可复用缓存，RGV 和 Pkg 也能双向复用。测试覆盖冷启动、重复预热、只读共享 depot、并发写入、中断、重试和修改源码后的缓存失效。Julia 1.12 和 1.13 各用自己的缓存。 | 已完成 · [#195](https://github.com/VANvonZHANG/rgv/pull/195) |
+| F4 验证扩展与异常恢复 | F2 | 测试覆盖扩展触发条件齐全和缺失、编译期偏好变化、`__init__` 副作用和按需加载的 Artifact。失败时指出包名。修复后可重试，无需额外授权。 | 已完成 · [#194](https://github.com/VANvonZHANG/rgv/pull/194) |
+| F5 验收发布构建并审计 Pkg 调用 | F3、F4 | 发布构建通过离线运行、缓存复用和 Pkg 导入检查。性能报告已公开测量步骤和原始数据。 | 已完成 · [#196](https://github.com/VANvonZHANG/rgv/pull/196) |
 
-#### 计划任务
-
-| 任务 | 直接前置 | 验收条件 |
-| --- | --- | --- |
-| F1 检查环境与 Julia 接口兼容性 | B15 | 核对 Rust 和 Julia 选中的项目、Manifest 和 depot 顺序。预编译前检查锁是否有效、包源码与必需的 Artifact 是否就绪、可信构建产物是否有效，以及 Julia 接口是否可用。 |
-| F2 将 CLI 切换到 Julia Base | F1 | 实现下列命令，同时删除生产代码中的 `Pkg.precompile` 调用。启用严格错误检查和逐包计时。保留 Julia 退出码，间接依赖失败时也要指出包名。 |
-| F3 控制并发与复用缓存 | F2 | 验证冷启动、重复预热、跨项目复用、与 Pkg 双向复用、只读共享 depot、并发写入、中断和重试。验证兼容的 Julia 安装可跨来源复用缓存，1.12 和 1.13 各用自己的缓存。修改源码后验证相关缓存失效。加入性能测试。 |
-| F4 验证扩展与异常恢复 | F2 | 分别测试扩展的触发条件齐全和缺失、编译期偏好变化、`__init__` 副作用和按需加载的 Artifact。失败时指出包名。修复后可重试，不额外授予权限。 |
-| F5 验收发布构建并审计 Pkg 调用 | F3、F4 | 用发布构建完成下述必需的 CI 和离线验收。审计生产代码调用及模块加载情况。发布性能报告。 |
-
-#### 计划中的命令行为
+#### 命令行为
 
 | 命令 | 预编译范围 |
 | --- | --- |
@@ -215,32 +210,34 @@ rgv remove CSV
 | `rgv sync --precompile`、`rgv instantiate --precompile` | 按原有规则恢复，再预热选定项目。加 `--workspace` 预热整个工作区。保留 `--locked` 的严格检查。 |
 | `rgv add CSV --precompile` | 预热选定项目中指定的包、有变化的包、受影响的依赖方、所需依赖和新启用的扩展。覆盖注册表、本地路径和 Git 来源。即使锁没有变化，也重新检查指定包的缓存。不接受 `--workspace`。 |
 
-恢复和添加命令默认跳过预编译。未指定 `--precompile` 时，这些命令拒绝 `--jobs` 和 `--workspace`。指定 `--jobs N` 时，N 必须为正整数，RGV 将其写入 Julia 子进程的 `JULIA_NUM_PRECOMPILE_TASKS`。否则沿用环境变量，再按 Julia 默认值处理。整个工作区共用一个并发上限。
+恢复和添加命令默认跳过预编译。未指定 `--precompile` 时，这些命令拒绝 `--jobs` 和 `--workspace`。指定 `--jobs N` 时，N 必须为正整数，RGV 将其写入 Julia 子进程的 `JULIA_NUM_PRECOMPILE_TASKS`。否则沿用环境变量，再按 Julia 默认值处理。工作区成员依次预热，共用同一个并发上限。
 
-修改文件前检查参数和运行时支持情况。安装失败时跳过预编译。安装成功后若预编译失败，保留安装结果、项目文件和锁，返回非零退出码。说明已完成的步骤，并提示用 `rgv precompile` 重试。工作区整体验证失败时停止。如果某个成员预编译失败，继续处理独立成员，最后列出失败和受阻的成员并返回非零退出码。
+RGV 在修改文件前检查参数和运行时支持情况。安装失败时跳过预编译。安装成功后若预编译失败，RGV 保留安装结果、项目文件和锁，返回非零退出码，并提示用 `rgv precompile` 重试。工作区整体验证失败时停止。如果某个成员预编译失败，RGV 继续处理独立成员，最后列出失败和受阻的成员并返回非零退出码。
 
 #### 版本兼容与执行权限
 
-- **Julia 接口。** 用同一个兼容层检查 Julia 1.12.x 和 1.13.x 的接口能力。批量入口不在 [Julia 公开 API](https://docs.julialang.org/en/v1/manual/faq/#Public-API) 范围内。本地实测中，相同的调用在 1.12.7 上返回 `nothing`，在 1.13.2 上返回 `Vector{String}`。验收要独立检查实际行为。接口不兼容时报告检测到的版本和可用的替代版本，禁止自动切换 Julia 或回退到 Pkg。Julia 提供公开批量接口后再评估迁移。
-- **可信产物。** 只有显式授权的按锁恢复才能执行构建脚本或 Artifact 选择脚本。将包身份、平台和选中的树记录在本机。校验选择脚本及相关环境输入的摘要，不保存环境变量原值。可移植的锁不保存机器路径。记录缺失、过期或产物无法验证时停止并指出包名，即使 Pkg 已完成构建也一样。可信构建提示用 `rgv sync --locked --allow-build-scripts`，可信选择脚本提示用 `rgv sync --locked --allow-artifact-hooks`。
-- **离线使用。** 支持 `rgv precompile --offline`，组合命令也要传递离线设置。RGV 禁止自身下载并设置 `JULIA_PKG_OFFLINE=true`。包代码仍可能访问网络。按锁恢复时用 `--prefetch-artifact PACKAGE:NAME` 提前备好实际需要的按需资源。生产环境的强制网络隔离留待后续评估。
-- **缓存归属。** 保留 Julia 的 depot 顺序及 `--depot`、`--reuse-depot`。Julia 判断缓存是否有效。本轮不增加缓存分发、清理或配额管理。尊重 `__precompile__(false)`，能确认跳过原因时如实报告。预编译期间可能运行包的初始化代码。额外的加载验证只在测试中执行。
+- **Julia 接口。** 兼容层检查 Julia 1.12.x 和 1.13.x 是否提供所需的内部批量入口。该入口不在 [Julia 公开 API](https://docs.julialang.org/en/v1/manual/faq/#Public-API) 范围内。同样的调用在 1.12.7 上返回 `nothing`，在 1.13.2 上返回 `Vector{String}`。测试直接检查生成的缓存。接口不兼容时，RGV 报告检测到的版本和支持的版本，不会自动切换 Julia 或回退到 Pkg。
+- **可信产物。** 只有显式授权的按锁恢复才能执行构建脚本或 Artifact 选择脚本。RGV 在本机记录包身份、平台和选中的树，校验选择脚本及相关环境输入的摘要，不保存环境变量原值。可移植的锁不保存机器路径。记录缺失、过期或产物无法验证时，RGV 停止预编译并指出包名，即使 Pkg 已完成构建也一样。审查脚本后，可信构建可用 `rgv sync --locked --allow-build-scripts`，可信选择脚本可用 `rgv sync --locked --allow-artifact-hooks`。
+- **离线使用。** 单独预编译和组合命令都支持 `--offline`。RGV 禁止自身下载并设置 `JULIA_PKG_OFFLINE=true`。包代码仍可能访问网络。按锁恢复时用 `--prefetch-artifact PACKAGE:NAME` 提前备好实际需要的按需资源。
+- **缓存归属。** RGV 保留 Julia 的 depot 顺序，支持 `--depot` 和 `--reuse-depot`。Julia 判断缓存是否有效，并尊重 `__precompile__(false)`。预编译期间可能运行包的初始化代码。额外的加载验证只在测试中执行。
 
 #### F5 验收
 
+[验收测试](https://github.com/VANvonZHANG/rgv/blob/8ed99f02e476daea44eed8f6dc7be7cf268055e5/tests/README.md#julia-base-precompilation)使用发布构建。合并前必须通过正确性和缓存复用检查。性能指标仅作参考。
+
 | 必须通过的检查 | 覆盖范围 |
 | --- | --- |
-| Julia 稳定版 | 合并前在 Linux x86-64 上测试 1.12.7、1.13.2 以及 1.12.x 和 1.13.x 各自的最新补丁版。相同版本共用一个 CI 任务。新增次版本须先通过同一套行为测试，才能声明支持。 |
-| 离线运行路径 | 先测 Pixi，再测已安装的 Juliaup 通道，两者均用 1.12.7。纯 RGV 使用 1.12.7 和 1.13.2。每条路径都覆盖下列两组输入和缓存复用。 |
-| Linux ARM64 | 使用已有 Julia 验证核心预编译和缓存复用。官方 Julia 安装器仍只覆盖 Linux x86-64。 |
+| Julia 稳定版 | Linux x86-64 CI 测试 1.12.7、1.13.2 以及 1.12.x 和 1.13.x 各自的最新补丁版。相同版本只测一次。新增次版本须先通过同一套行为测试，才能声明支持。 |
+| 离线运行路径 | Pixi 和已安装的 Juliaup 通道均用 1.12.7。纯 RGV 使用 1.12.7 和 1.13.2。每条路径都覆盖下列两组输入和缓存复用。 |
+| Linux ARM64 | CI 使用已有的 Julia 1.12.7 验证核心预编译和缓存复用。官方 Julia 安装器仍只覆盖 Linux x86-64。 |
 
-单独跟踪下一个可用的候选发布版和 Nightly。两者只预警，不阻止合并。
+CI 单独检查下一个可用的候选发布版和 Nightly。两者只预警，不阻止合并。
 
-- **输入。** 用 Julia 1.12.7 和 1.13.2 自带的 Pkg 分别生成 `Manifest-v1.12.toml` 和 `Manifest-v1.13.toml`，提交到 `tests/fixtures/precompile/StaticArrays/`。保留[历史项目](profiles/precompile/StaticArrays/)。固定 StaticArrays 1.9.24、StaticArraysCore 1.4.4、PrecompileTools 1.3.4 和 Preferences 1.6.1。随 Julia 发行的库使用对应版本。用独立副本分别从 `Project.toml` 和固定注册表快照求解、从有效锁恢复。用 Pkg 独立对照。其他补丁版使用匹配的临时输入。
-- **缓存验证。** 选择系统镜像外支持预编译的小包。新进程在空缓存下用 [`--compiled-modules=strict`](https://docs.julialang.org/en/v1/manual/command-line-interface/) 加载必须失败。预热后换新进程验证计算结果。再次预热时，缓存内容应保持不变，包的顶层代码不得重复执行。命中缓存时可能更新时间戳。
-- **离线验证。** 备齐对象后从外部阻断网络，主动连接确认拦截生效。要求恢复、预编译和运行 [StaticArrays 计算断言](profiles/precompile/StaticArrays/smoke.jl) 全程联网尝试次数为零。每组使用空的首个可写 depot。记录可执行路径、版本、Manifest 摘要和后端。保持 Pixi 前缀只读、`pixi.lock` 不变。预热前后逐字节比较项目和锁文件。
-- **Pkg 审计。** 对不依赖 Pkg 的项目，在每个受管理的 Julia 进程启动和退出时检查模块，跟踪子进程参数和模块加载事件。依赖冲突、对象损坏或不支持的钩子导致失败时，也不得导入或调用 Pkg。另用真实的 `LazyArtifacts` 项目验证备齐资源后的离线行为。包、用户脚本或可信钩子自行导入 Pkg 时，单独记录调用方。
-- **性能。** 在相同条件下对照原生 Pkg、F2 前的 RGV 和新 CLI。沿用[配对测量方法](profiles/precompile/README.md)，每种配置至少运行五次。报告冷缓存、热缓存和共享缓存下的预编译耗时、首次正确运行耗时、峰值内存、新增缓存字节数和 Julia 子进程数的中位数与范围。公开步骤和原始数据。合并前必须通过正确性和缓存复用检查。所有性能指标仅作报告，不设合并门槛。
+- **输入。** Julia 1.12.7 和 1.13.2 自带的 Pkg 能逐字节复现 `tests/fixtures/precompile/StaticArrays/` 下的 `Manifest-v1.12.toml` 和 `Manifest-v1.13.toml`。两份锁固定 StaticArrays 1.9.24、StaticArraysCore 1.4.4、PrecompileTools 1.3.4 和 Preferences 1.6.1。随 Julia 发行的库使用对应版本。其他补丁版使用临时锁。测试用独立副本分别从 `Project.toml` 和固定注册表快照求解、从有效锁恢复，再与 Pkg 对照。[历史项目](profiles/precompile/StaticArrays/)保持不变。
+- **缓存验证。** 空缓存下，新进程用 [`--compiled-modules=strict`](https://docs.julialang.org/en/v1/manual/command-line-interface/) 加载 StaticArrays 失败。预热后，另一进程通过了[计算断言](profiles/precompile/StaticArrays/smoke.jl)。再次预热时缓存内容保持不变。复用测试还检查了包的顶层代码只执行一次。命中缓存时可能更新时间戳。
+- **离线验证。** 测试从外部阻断网络，用主动连接确认拦截生效。恢复、预编译和运行期间联网尝试次数均为零。每组使用空的首个可写 depot，记录可执行路径、版本、Manifest 摘要和后端。Pixi 前缀保持只读，`pixi.lock` 不变。预热前后项目和锁文件逐字节一致。
+- **Pkg 审计。** 测试跟踪了子进程参数、模块加载事件，以及每个受管理的 Julia 进程启动和退出时的模块。对不依赖 Pkg 的项目，即使遇到依赖冲突、对象损坏或不支持的钩子，也未发现导入或调用 Pkg。独立测试验证了备齐按需资源后的离线行为，并分别确认了由 `LazyArtifacts`、用户脚本和可信选择脚本发起的 Pkg 导入。
+- **性能。** [报告和原始数据](https://github.com/VANvonZHANG/rgv/blob/8ed99f02e476daea44eed8f6dc7be7cf268055e5/profiles/precompile/base.md)对照了 Julia 1.13.2 上的 Pkg、F2 前的两个 RGV 版本和改用 Base 的新 CLI。每种配置运行五次。热缓存和共享缓存下的 80 次测量均未改变缓存内容。报告列出了冷缓存、热缓存和共享缓存下的预编译耗时、首次正确运行耗时、峰值内存、新增缓存字节数和 Julia 启动次数的中位数与范围。
 
 ## 4. 路径与锁的验收
 
@@ -254,7 +251,7 @@ rgv remove CSV
 | 平台选择与完整性 | 首版固定 Linux/glibc 的树和实际库路径。随后给相同 Artifact 名至少两个目标条目，比较目标 Julia 与 Rust 选择的树。无匹配项报平台和标签。每个宣称支持的平台都在对应 runner 加载并调用库。篡改归档、执行位或链接目标须使相应校验失败。并发安装同树、中途终止再重试，只发布完整对象。 | [Zstd 实验](docs/native-design.md)给出一个平台的预期。保留[完整性和重试测试](src/resolver/install/tests/artifacts.rs)，并在跨文件系统的环境验证并发安装。支持新平台前需在对应环境实测。 |
 | 严格恢复与版本化锁 | 普通 Manifest 与 `Manifest-vX.Y.toml` 故意锁不同树，另测仅有普通锁。用目标 Julia 对照选取，两个严格入口恢复前后逐字节比较 Project、所有 Manifest 和适用的 `pixi.lock`（备份后 `cmp`）。缺少所需锁、改变 compat 或指定错误目标时，安装前非零退出，无写锁、求解或新包落盘。 | [CLI 测试](tests/resolve.py)有文件选择与试算只读断言，[StaticArrays](profiles/precompile/StaticArrays/)有真实锁。新增双锁不同树、缺锁及运行时不匹配用例。 |
 | Pixi prefix 所有权 | 先运行 `pixi install --locked`，记录 prefix 文件清单、内容摘要和 `pixi.lock`，再用 `pixi run --as-is` 在选定环境执行 rgv 任务。核对 `Sys.BINDIR`、活动项目和实际库路径。对照前后清单、锁字节、`conda-meta/`，rgv 只向其缓存和 Julia depot 安装。换命名环境、任务工作目录和外置 prefix 重测，禁止 rgv 在 Pixi prefix 调 Installer。 | [空缓存、只读环境与迁移](tests/pixi.py) · [锁过期](tests/pixi_locks.py) |
-| 预热是否有效 | 分开计时同步、预热和首次正确执行，记录 Julia 构建、CPU 目标、preferences、编译选项、worker 数和实际缓存写入。每轮新建可写 depot，冷热交替。跨机器另计传输、解包和重编译，用同一计算断言判定可用。 | 可直接复用 [StaticArrays 项目与步骤](profiles/precompile/README.md)和[五轮原始样本](profiles/precompile/samples.csv)。历史条件为 Linux x86-64、Julia 1.13.2、CPU 目标 generic、4 workers、相同源码缓存且 Pkg 离线。跨机器数据需另采。 |
+| 预热是否有效 | 分开计时同步、预热和首次正确执行，记录 Julia 构建、CPU 目标、preferences、编译选项、worker 数和实际缓存写入。每轮新建可写 depot，冷热交替。跨机器另计传输、解包和重编译，用同一计算断言判定可用。 | 冷缓存、热缓存和共享缓存的对照见 [F5 验收](#f5-验收)。另有早期的 [StaticArrays 项目与步骤](profiles/precompile/README.md)和[五轮原始样本](profiles/precompile/samples.csv)。历史条件为 Linux x86-64、Julia 1.13.2、CPU 目标 generic、4 workers、相同源码缓存且 Pkg 离线。跨机器数据需另采。 |
 
 ## 5. 首批安装任务
 
