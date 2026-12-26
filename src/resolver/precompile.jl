@@ -13,7 +13,17 @@ function check_runtime(version, project, depots)
     join(DEPOT_PATH, ':') == depots || error("Julia selected depots $DEPOT_PATH, expected $depots")
 end
 
-function check_packages(project, manifest, args)
+function opts_out(source, name)
+    open(source) do io
+        line = strip(readline(io))
+        if line == "module $name"
+            line = strip(readline(io))
+        end
+        return line == "__precompile__(false)"
+    end
+end
+
+function check_packages(project, manifest, args, report)
     actual = Base.project_file_manifest_path(project)
     actual == normpath(manifest) || error("Julia selected Manifest $actual, expected $manifest")
     names = Base.Precompilation.ExplicitEnv().names
@@ -24,6 +34,9 @@ function check_packages(project, manifest, args)
         source = Base.locate_package(Base.PkgId(id, name))
         source !== nothing && isfile(source) && startswith(realpath(source), joinpath(realpath(root), "")) ||
             error("$name ($id) resolved to $source outside $root. Run rgv sync")
+        if report && opts_out(source, name)
+            println(stderr, "Skipping $name because it declares __precompile__(false)")
+        end
     end
     targets = Base.PkgId[]
     while !isempty(args)
@@ -35,7 +48,13 @@ function check_packages(project, manifest, args)
     return targets
 end
 
-version, project, depots, manifest = splice!(ARGS, 1:4)
+action = pop!(ARGS)
+version, project, depots = splice!(ARGS, 1:3)
 check_runtime(version, project, depots)
-check_packages(project, manifest, ARGS)
-println("ready")
+if action != "probe"
+    targets = check_packages(project, popfirst!(ARGS), ARGS, action == "run")
+    if action == "run" && (isempty(targets) || !all(Base.in_sysimage, targets))
+        Base.Precompilation.precompilepkgs(targets; strict=true, timing=true, internal_call=false)
+    end
+end
+println("rgv-precompile-complete")

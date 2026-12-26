@@ -127,14 +127,14 @@ fn ordinary_manifest(dir: &Path, allow_app: bool) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(untagged)]
 enum Links {
     Names(Vec<String>),
     Ids(BTreeMap<String, Uuid>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(untagged)]
 enum RegistryRefs {
     One(String),
@@ -174,7 +174,7 @@ pub(super) fn validate_extensions(
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct ManifestEntry {
     entryfile: Option<String>,
     uuid: Uuid,
@@ -482,6 +482,10 @@ impl<'a> ProjectSet<'a> {
             projects: locked::workspace::collect(root)?,
             git: None,
         })
+    }
+
+    pub(super) fn directories(&self) -> impl Iterator<Item = &Path> {
+        self.projects.keys().map(PathBuf::as_path)
     }
 
     pub(super) fn precompile_roots(&self, dir: &Path) -> (Option<Uuid>, &BTreeMap<String, Uuid>) {
