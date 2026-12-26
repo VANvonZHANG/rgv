@@ -274,4 +274,4 @@ CI 单独检查下一个可用的候选发布版和 Nightly。两者只预警，
 
 rgv 采用 [MIT 许可证](LICENSE)。[贡献说明](README.md#contributing-and-license)和 [Linux CI](.github/workflows/ci.yml) 使用相同的锁定构建和 CLI 检查。[夹具来源说明](profiles/README.md#fixture-sources)列出第三方输入。重放步骤提供了原始 General 压缩包的下载地址与校验和。
 
-保留已有历史，便于比较性能实验。`profile-2026-12-09` 标签标识引入缓存前的实现，`v0.1.0` 标识最初的原型快照。原生安装版本通过第 2 节的验收后，再打新的发布标签。将行为变更和相应回归测试放在同一提交；提交性能样本时附上输入和测量条件。
+保留已有历史，便于比较性能实验。`profile-2026-12-09` 标签标识引入缓存前的实现，`v0.1.0` 标识最初的原型快照。为原生版本打新标签前，先用[发布构建](zstd-smoke/README.md#check-the-native-release-build)通过第 2 节和第 4 节的首版验收用例。将行为变更和相应回归测试放在同一提交。提交性能样本时附上输入和测量条件。

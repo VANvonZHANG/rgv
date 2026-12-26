@@ -24,13 +24,51 @@ the smoke test and checks the original bytes of both TOML files. The log
 includes the successful request count for each expected object. Keep the
 mirror to repeat the test with a new empty depot.
 
+## Check the native release build
+
+Run this from the repository root with the [replay tools](#replay),
+Rust 1.92.0 via rustup, Python 3.11 or newer and Git.
+Use an unprivileged account so the read-only depot checks can detect writes.
+The [Linux CI matrix](../.github/workflows/ci.yml) runs these checks on
+x86-64 and ARM64 with glibc.
+
+```sh
+(
+  set -e
+  export JULIA=/path/to/julia-1.12.7/bin/julia
+  mirror=$(mktemp -d)
+  echo "Mirror: $mirror"
+  bash zstd-smoke/prepare.sh "$mirror"
+  RGV_ZSTD_MIRROR="$mirror" RGV_JULIA="$JULIA" \
+    cargo +1.92.0 test --release --locked --bin rgv restore_zstd_project -- --ignored --nocapture
+  cargo +1.92.0 build --release --locked
+  export RGV="$(realpath "${CARGO_TARGET_DIR:-target}/release/rgv")"
+  sha256sum "$RGV"
+  for check in tests/locked*.py; do
+    echo "Running $check"
+    python3 "$check" "$mirror"
+  done
+  python3 zstd-smoke/replay.py "$mirror" --julia "$JULIA"
+)
+```
+
+Keep the binary digest with the test log. The Python checks use `RGV` to
+select the release executable. Without it they default to `target/debug/rgv`.
+The last command runs Pkg in a separate depot for comparison.
+
+After each locked restore, Julia must load Zstd version `10507` from the
+expected Artifact and round-trip all 256 bytes. Offline rebuilds and shared
+depot hits must make no mirror requests. Invalid locks must fail before installation.
+The recovery checks must reject damaged objects and complete after a retry.
+
 ## Check the Rust installer
 
 Run `sync --locked` and `instantiate --locked` against the prepared mirror.
 Check each installation in a fresh Julia process with `rgv run`.
 
 ```sh
-cargo build --locked
+cargo build --release --locked
+export RGV="$(realpath "${CARGO_TARGET_DIR:-target}/release/rgv")"
 JULIA=/path/to/julia-1.12.7/bin/julia python3 tests/locked.py "$mirror"
 ```
 
@@ -63,7 +101,7 @@ To test the Rust installer directly, run the following check.
 
 ```sh
 RGV_ZSTD_MIRROR="$mirror" RGV_JULIA=/path/to/julia-1.12.7/bin/julia \
-  cargo +1.92.0 test --locked --bin rgv restore_zstd_project -- --ignored --nocapture
+  cargo +1.92.0 test --release --locked --bin rgv restore_zstd_project -- --ignored --nocapture
 ```
 
 The mirror must receive one request for each of the three package sources
