@@ -495,7 +495,7 @@ cargo build --release --locked
 python3 tests/resolve.py
 ```
 
-Run the [public workflow tests](tests/README.md) with Julia 1.13.5 and the [locked CLI checks](zstd-smoke/README.md#check-the-rust-installer) with Julia 1.12.7. The workflow tests use a local package server and a shared depot. They cover conflicts, cache corruption, offline recovery and project isolation.
+Run the [public workflow tests](tests/README.md) with Julia 1.13.5 and the [native release checks](zstd-smoke/README.md#check-the-native-release-build) with Julia 1.12.7. The workflow tests use a local package server and a shared depot. They cover conflicts, cache corruption, offline recovery and project isolation.
 
 Run `cargo test --release --locked --test official -- --ignored` on Linux x86-64 with glibc to download official Julia 1.12.7 and run a script with an empty `PATH`.
 
