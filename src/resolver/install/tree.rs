@@ -37,11 +37,24 @@ pub(in crate::resolver) fn verify(path: &Path, expected: ObjectId) -> Result<Ver
 }
 
 pub(in crate::resolver) fn tree_id(root: &Path, directory: &Path) -> Result<ObjectId> {
+    snapshot(root, directory, None)
+}
+
+pub(super) fn local_build_id(root: &Path, depots: &[PathBuf]) -> Result<ObjectId> {
+    snapshot(root, root, Some(depots))
+}
+
+fn snapshot(root: &Path, directory: &Path, local_depots: Option<&[PathBuf]>) -> Result<ObjectId> {
     let mut entries = Vec::new();
     for child in fs::read_dir(directory)? {
         let child = child?;
         let name = child.file_name();
         let path = child.path();
+        if let Some(depots) = local_depots
+            && (name == ".git" || depots.contains(&path))
+        {
+            continue;
+        }
         ensure!(
             name != ".git",
             "unexpected Git metadata at {}",
@@ -49,7 +62,7 @@ pub(in crate::resolver) fn tree_id(root: &Path, directory: &Path) -> Result<Obje
         );
         let meta = child.metadata()?;
         let (mode, oid) = if meta.is_dir() {
-            let id = tree_id(root, &path)?;
+            let id = snapshot(root, &path, local_depots)?;
             if id.is_empty_tree() {
                 continue;
             }

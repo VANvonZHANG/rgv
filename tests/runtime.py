@@ -313,7 +313,7 @@ end
     cli = [RGV, "--project", app, "--depot", depot, "--reuse-depot", shared]
     with mirror_server(root / "mirror") as (url, requests):
         for flags, settings in [(["--julia", default], baseline or env), (selection, env)]:
-            online = dict(settings, JULIA_PKG_SERVER=url, JULIA_PKG_OFFLINE="false")
+            online = dict(settings, JULIA_PKG_SERVER=url, JULIA_PKG_OFFLINE="false", TRACE=str(trace))
             subprocess.run([*cli, *flags, "sync", "--locked", "--allow-build-scripts"],
                            check=True, env=online, timeout=90)
         assert len(requests) == 1, requests

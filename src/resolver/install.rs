@@ -1,4 +1,5 @@
 use super::environment::locked::{GitSource, LockedEnvironment, Origin, Source};
+use super::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use artifacts::Download;
 pub(super) use artifacts::Target;
@@ -21,6 +22,7 @@ use tree::VerifiedTree;
 #[cfg(test)]
 pub(super) use tree::tree_id;
 pub(super) use tree::verify;
+use trust::ScriptEnv;
 use uuid::Uuid;
 
 mod artifacts;
@@ -31,6 +33,7 @@ mod overrides;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod trust;
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Installation {
@@ -46,6 +49,74 @@ pub(super) fn restore(
     offline: bool,
     target: Target<'_>,
     prefetch: &[crate::ArtifactRequest],
+) -> Result<Installation> {
+    let mut store = TreeStore {
+        cache,
+        offline,
+        downloads: None,
+    };
+    prepare(
+        lock,
+        depots,
+        target,
+        prefetch,
+        Access::Restore {
+            store: &mut store,
+            server,
+        },
+    )
+}
+
+type PackageRoots = BTreeMap<Uuid, PathBuf>;
+
+pub(super) fn verify_installed(
+    runtime: &Runtime,
+    project: &Path,
+    lock: &LockedEnvironment,
+    required: &BTreeSet<Uuid>,
+    offline: bool,
+) -> Result<(Vec<PathBuf>, PackageRoots)> {
+    let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
+    let target = Target {
+        arch: std::env::consts::ARCH,
+        os: std::env::consts::OS,
+        libc: "glibc",
+        julia_version: &runtime.version.to_string(),
+        tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
+        allow_build_scripts: false,
+        selector: None,
+    };
+    let mut installed = prepare(
+        lock,
+        &runtime.depots,
+        target,
+        &[],
+        Access::Verify {
+            required,
+            env: ScriptEnv { project, offline },
+        },
+    )?;
+    let depots = builds::validate(runtime, lock, &mut installed, offline)?;
+    Ok((depots, installed.roots))
+}
+
+enum Access<'a> {
+    Restore {
+        store: &'a mut TreeStore<'a>,
+        server: &'a Url,
+    },
+    Verify {
+        required: &'a BTreeSet<Uuid>,
+        env: ScriptEnv<'a>,
+    },
+}
+
+fn prepare(
+    lock: &LockedEnvironment,
+    depots: &[PathBuf],
+    target: Target<'_>,
+    prefetch: &[crate::ArtifactRequest],
+    mut access: Access<'_>,
 ) -> Result<Installation> {
     let mut requests: BTreeMap<Uuid, BTreeSet<&str>> = BTreeMap::new();
     for crate::ArtifactRequest { package, name } in prefetch {
@@ -63,14 +134,15 @@ pub(super) fn restore(
         );
         requests.entry(*uuid).or_default().insert(name);
     }
-    let mut store = TreeStore {
-        cache,
-        offline,
-        downloads: None,
-    };
+    let mut selections = Vec::new();
     let mut installed = Installation::default();
     let mut bindings = Vec::new();
     for (&uuid, package) in &lock.packages {
+        if let Access::Verify { required, .. } = &access
+            && !required.contains(&uuid)
+        {
+            continue;
+        }
         let root = match &package.source {
             Source::Stdlib => continue,
             Source::Local { root } => root.clone(),
@@ -84,15 +156,33 @@ pub(super) fn restore(
                 let slug = slug(uuid, id);
                 // Julia searches every depot for the current slug before trying the legacy four-character form.
                 let paths = [parent.join(&slug), parent.join(&slug[..4])];
-                let fetch = match origin {
-                    Origin::Registered => Fetch::Archive(
-                        server_url(server, &["package", &uuid.to_string(), &id.to_string()])?,
-                        &[],
-                    ),
-                    Origin::Git(source) => Fetch::Git(source),
+                let fetch = |server: &Url| -> Result<Fetch<'_>> {
+                    Ok(match origin {
+                        Origin::Registered => Fetch::Archive(
+                            server_url(server, &["package", &uuid.to_string(), &id.to_string()])?,
+                            &[],
+                        ),
+                        Origin::Git(source) => Fetch::Git(source),
+                    })
                 };
-                let root = store.install(depots, &paths, id, fetch).with_context(|| {
-                    format!("install {} {version} ({uuid}, {id})", package.name)
+                let root = access.tree(depots, &paths, id, fetch).with_context(|| {
+                    let mut message = format!(
+                        "{} {} {version} ({uuid}, {id})",
+                        access.action(),
+                        package.name
+                    );
+                    if matches!(access, Access::Verify { .. })
+                        && paths.iter().any(|path| {
+                            depots
+                                .iter()
+                                .any(|d| d.join(path).join("deps/build.jl").is_file())
+                        })
+                    {
+                        message.push_str(
+                            ". Restore a clean copy with rgv sync --locked --allow-build-scripts",
+                        );
+                    }
+                    message
                 })?;
                 if matches!(origin, Origin::Git(_)) {
                     package.check_git(uuid, version, &root)?;
@@ -100,7 +190,7 @@ pub(super) fn restore(
                 root
             }
         };
-        if root.join("deps/build.jl").try_exists()? {
+        if matches!(access, Access::Restore { .. }) && root.join("deps/build.jl").try_exists()? {
             ensure!(
                 target.allow_build_scripts,
                 "{} ({uuid}) requires --allow-build-scripts for deps/build.jl",
@@ -108,25 +198,66 @@ pub(super) fn restore(
             );
         }
         let requested = requests.remove(&uuid).unwrap_or_default();
-        let selected = artifacts::read(&root, target, requested).with_context(|| {
-            format!(
-                "read Artifacts for {} ({uuid}) at {}",
-                package.name,
-                root.display()
-            )
-        })?;
+        let dynamic = root.join(".pkg/select_artifacts.jl").try_exists()?;
+        let selected = if let Access::Verify { env, .. } = &access
+            && dynamic
+        {
+            trust::Selection::read(lock, depots, target, *env, uuid, &root)
+                .with_context(|| format!(
+                    "cannot verify Artifact selector for {} ({uuid}). Run rgv sync --locked --allow-artifact-hooks",
+                    package.name
+                ))?
+        } else {
+            let selected = artifacts::read(&root, target, requested).with_context(|| {
+                format!(
+                    "read Artifacts for {} ({uuid}) at {}",
+                    package.name,
+                    root.display()
+                )
+            })?;
+            if dynamic
+                && let Some((project, _)) = target.selector
+                && let Access::Restore { store, .. } = &access
+            {
+                let env = ScriptEnv {
+                    project,
+                    offline: store.offline,
+                };
+                selections.push(
+                    trust::Selection::new(lock, depots, target, env, uuid, &root, &selected)
+                        .with_context(|| {
+                            format!("record Artifact selection for {} ({uuid})", package.name)
+                        })?,
+                );
+            }
+            selected
+        };
         for artifact in selected {
-            installed
-                .artifacts
-                .push((uuid, artifact.name.clone(), artifact.tree));
-            bindings.push((&package.name, uuid, artifact));
+            if !artifact.lazy {
+                installed
+                    .artifacts
+                    .push((uuid, artifact.name.clone(), artifact.tree));
+            }
+            bindings.push((package.name.as_str(), uuid, artifact, dynamic));
         }
         installed.roots.insert(uuid, root);
     }
 
-    let Some((package, uuid, artifact)) = bindings.first() else {
-        return Ok(installed);
-    };
+    if !bindings.is_empty() {
+        resolve_artifacts(depots, &mut access, bindings)?;
+    }
+    for selection in selections {
+        selection.publish()?;
+    }
+    Ok(installed)
+}
+
+fn resolve_artifacts(
+    depots: &[PathBuf],
+    access: &mut Access<'_>,
+    bindings: Vec<(&str, Uuid, artifacts::Artifact, bool)>,
+) -> Result<()> {
+    let (package, uuid, artifact, _) = &bindings[0];
     let mut overrides = Overrides::load(depots).with_context(|| {
         format!(
             "read overrides for {package} ({uuid}) Artifact {}",
@@ -134,10 +265,10 @@ pub(super) fn restore(
         )
     })?;
     // Julia applies a package override to the hash, including aliases that precede it.
-    for (_, uuid, artifact) in &bindings {
+    for (_, uuid, artifact, _) in &bindings {
         overrides.bind(*uuid, artifact);
     }
-    for (package, uuid, artifact) in bindings {
+    for (package, uuid, artifact, dynamic) in bindings {
         let destination = overrides.resolve(artifact.tree).with_context(|| {
             format!(
                 "resolve {package} ({uuid}) Artifact {} ({})",
@@ -151,15 +282,23 @@ pub(super) fn restore(
         };
         let hash = tree.to_string();
         let path = Path::new("artifacts").join(&hash);
-        let url = server_url(server, &["artifact", &hash])?;
-        store
-            .install(depots, &[path], tree, Fetch::Archive(url, mirrors))
+        access
+            .tree(depots, &[path], tree, |server| {
+                Ok(Fetch::Archive(
+                    server_url(server, &["artifact", &hash])?,
+                    mirrors,
+                ))
+            })
             .with_context(|| {
                 let mut message = format!(
-                    "install {package} ({uuid}) Artifact {} ({hash})",
+                    "{} {package} ({uuid}) Artifact {} ({hash})",
+                    access.action(),
                     artifact.name
                 );
-                if offline && artifact.lazy {
+                if dynamic && matches!(access, Access::Verify { .. }) {
+                    message.push_str(". Run rgv sync --locked --allow-artifact-hooks");
+                }
+                if matches!(access, Access::Restore {store, ..} if store.offline) && artifact.lazy {
                     message.push_str(&format!(
                         " offline. Retry online with --prefetch-artifact {package}:{}",
                         artifact.name
@@ -168,7 +307,7 @@ pub(super) fn restore(
                 message
             })?;
     }
-    Ok(installed)
+    Ok(())
 }
 
 pub(super) fn server_url(server: &Url, segments: &[&str]) -> Result<Url> {
@@ -245,13 +384,20 @@ pub(super) fn download_registry(
     Ok(())
 }
 
-impl TreeStore<'_> {
-    fn install(
+impl Access<'_> {
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Restore { .. } => "install",
+            Self::Verify { .. } => "verify",
+        }
+    }
+
+    fn tree<'a>(
         &mut self,
         depots: &[PathBuf],
         paths: &[PathBuf],
         id: ObjectId,
-        source: Fetch<'_>,
+        source: impl FnOnce(&Url) -> Result<Fetch<'a>>,
     ) -> Result<PathBuf> {
         for relative in paths {
             for depot in depots {
@@ -261,17 +407,22 @@ impl TreeStore<'_> {
                 }
             }
         }
+        let Self::Restore { store, server } = self else {
+            anyhow::bail!("missing tree {id} in Julia depots. Run rgv sync");
+        };
         let target = depots
             .first()
             .context("no Julia depot configured")?
             .join(paths.first().context("no installation path")?);
         let _writer = lock_destination(&target)?;
         if existing(&target, id)?.is_none() {
-            self.cached_tree(id, source)?.publish(&target)?;
+            store.cached_tree(id, source(server)?)?.publish(&target)?;
         }
         Ok(target)
     }
+}
 
+impl TreeStore<'_> {
     fn cached_tree(&mut self, id: ObjectId, source: Fetch<'_>) -> Result<VerifiedTree> {
         let trees = self.cache.join("trees");
         let path = trees.join(id.to_string());

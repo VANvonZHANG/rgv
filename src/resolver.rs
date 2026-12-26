@@ -22,6 +22,12 @@ mod install;
     target_env = "gnu"
 ))]
 mod manifest;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
+mod precompile;
 mod provision;
 mod registry;
 mod resolvo;
@@ -430,7 +436,7 @@ pub fn restore(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         tags: &|| tags.as_ref().map_err(|error| anyhow::anyhow!("{error:#}")),
         allow_build_scripts,
         selector: if restore.is_some_and(|r| r.allow_artifact_hooks) {
-            Some(&select)
+            Some((directory, &select))
         } else {
             None
         },

@@ -484,6 +484,14 @@ impl<'a> ProjectSet<'a> {
         })
     }
 
+    pub(super) fn precompile_roots(&self, dir: &Path) -> (Option<Uuid>, &BTreeMap<String, Uuid>) {
+        let project = &self.projects[dir];
+        (
+            project.uuid.filter(|_| project.name.is_some()),
+            &project.deps,
+        )
+    }
+
     pub(super) fn member_ids(&self, name: &str) -> impl Iterator<Item = Uuid> {
         self.projects
             .values()

@@ -22,7 +22,7 @@ pub(crate) struct Target<'a> {
     pub(crate) julia_version: &'a str,
     pub(crate) tags: &'a dyn Fn() -> Result<&'a Tags>,
     pub(crate) allow_build_scripts: bool,
-    pub(crate) selector: Option<&'a Selector<'a>>,
+    pub(crate) selector: Option<(&'a Path, &'a Selector<'a>)>,
 }
 
 #[derive(Debug)]
@@ -196,7 +196,7 @@ struct Archive {
 }
 
 fn run_selector(hook: &Path, target: Target<'_>) -> Result<Table> {
-    let run = target.selector.context("requires --allow-artifact-hooks")?;
+    let (_, run) = target.selector.context("requires --allow-artifact-hooks")?;
     let mut selected = run(hook)?;
     ensure!(
         !selected.is_empty(),
@@ -480,7 +480,7 @@ mod tests {
         ] {
             let run = |_: &Path| Ok(toml::from_str(output)?);
             let target = Target {
-                selector: Some(&run),
+                selector: Some((root.path(), &run)),
                 tags: &|| unreachable!("the hook already selected the build"),
                 ..TARGET
             };

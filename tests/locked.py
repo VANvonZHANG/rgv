@@ -108,7 +108,8 @@ def check_dispatch(root, env):
         assert inputs(project) == before and not log.exists()
         assert not (root / "depot").exists() and not Path(env["RGV_CACHE_DIR"]).exists()
     warm = subprocess.run([*cli, "precompile"], env=env, text=True, capture_output=True)
-    assert warm.returncode == 42 and "Pkg.precompile" in log.read_text(), warm.stderr
+    assert warm.returncode == 1 and not log.exists(), warm.stderr
+    assert inputs(project) == before
 
 
 def check_cold(root, command, env, julia, requests, versioned):
