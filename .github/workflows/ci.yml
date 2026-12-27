@@ -206,6 +206,29 @@ jobs:
           done
       - name: Restore Zstd with Pkg as a reference
         run: python3 zstd-smoke/replay.py "$RUNNER_TEMP/zstd-mirror"
+      - name: Package and smoke-test the verified CLI
+        if: startsWith(github.head_ref, 'release/') || github.event_name == 'workflow_dispatch'
+        run: |
+          version=$(cargo +1.92.0 metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          name="rgv-v$version-$(uname -m)-unknown-linux-gnu"
+          mkdir -p "dist/$name" "$RUNNER_TEMP/unpacked"
+          cp target/release/rgv LICENSE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          sha256sum "dist/$name.tar.gz"
+          tar -xzf "dist/$name.tar.gz" -C "$RUNNER_TEMP/unpacked"
+          cli="$RUNNER_TEMP/unpacked/$name/rgv"
+          cmp target/release/rgv "$cli"
+          test "$("$cli" --version)" = "rgv $version"
+          "$cli" init "$RUNNER_TEMP/example"
+          test -f "$RUNNER_TEMP/example/Project.toml"
+      - name: Save the Linux release archive
+        if: startsWith(github.head_ref, 'release/') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rgv-linux-${{ runner.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
 
   precompile-versions:
     runs-on: ubuntu-24.04
