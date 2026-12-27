@@ -95,6 +95,27 @@ class Replay:
         print(output, end="", flush=True)
 
 
+def stale_compiled(case, source):
+    app = shutil.copytree(source, case.workspace / "stale", ignore=shutil.ignore_patterns(".rgv"))
+    old = case.depot
+    wrapper, = old.glob("packages/Zstd_jll/*/Artifacts.toml")
+    link = wrapper.parent / "override"
+    link.symlink_to(old / "artifacts" / ARTIFACT)
+    capture = app / "capture.jl"
+    capture.write_text('using Zstd_jll\n@assert occursin("/override/", first(zstd()))\n')
+    shutil.rmtree(old / "compiled")
+    case.run(app, "run", capture)
+    case.depot = shutil.copytree(old, case.workspace / "copied", symlinks=True,
+                                 ignore=shutil.ignore_patterns("override"))
+    original = inventory(case.depot)
+    case.run(app, "sync", "--locked", "--offline", *REUSE)
+    case.run(app, "precompile", "--offline", *REUSE)
+    case.check(app)
+    assert inventory(case.depot) == original
+    case.depot = old
+    link.unlink()
+
+
 def replay(case, a, b, native):
     case.reject(a, "mapping")
     case.run(a, "sync", "--locked", "--offline", *REUSE, "--precompile", "--jobs", "2")
@@ -128,6 +149,7 @@ def replay(case, a, b, native):
     case.check(a, mapped=False)
     case.check(a)
     assert not (case.depot / "artifacts/Overrides.toml").exists()
+    stale_compiled(case, a)
 
 
 def check(root):

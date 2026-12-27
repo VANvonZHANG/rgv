@@ -87,7 +87,7 @@ pixi run --as-is -e zstd mapped-precompile --offline
 pixi run --as-is -e zstd mapped-check
 ```
 
-For other scripts, use `rgv --project app --depot .julia run --reuse Zstd script.jl [args...]`. Put the option before the script. RGV checks the active installation, executable, product and dependency bytes, current Manifest, installed trees, effective preferences and private mapping before launching Julia. It repeats those checks for `sync --locked --reuse Zstd --precompile`. Compiled caches and native build receipts grant no permission to reuse a changed file. The checks assume that another process does not replace files between verification and loading.
+For other scripts, use `rgv --project app --depot .julia run --reuse Zstd script.jl [args...]`. Put the option before the script. RGV checks the active installation, executable, product and dependency bytes, current Manifest, installed trees, effective preferences and private mapping before launching Julia. It repeats those checks for `sync --locked --reuse Zstd --precompile`. An older compiled wrapper can retain a previous override. If a lower depot contains compiled packages from the project, Julia sees only its packages and Artifacts. This keeps bundled standard library caches available in clean installations. Native build receipts grant no permission to reuse a changed file. The checks assume that another process does not replace files between verification and loading.
 
 After moving the workspace, recreate the attached prefix with Pixi and repeat the mapped restore. A moved mapping cannot authorize a new prefix. Repair the reported input before retrying. No command repairs Pixi or falls back to native downloads on its own.
 

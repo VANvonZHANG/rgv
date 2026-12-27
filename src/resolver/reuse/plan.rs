@@ -298,7 +298,20 @@ pub(in crate::resolver) fn revalidate(
         depots == runtime.depots,
         "unexpected build depot in reuse plan"
     );
-    mapping.plan.check(project, &lock, &depots[1..], &roots)
+    mapping.plan.check(project, &lock, &depots[1..], &roots)?;
+    let [major, minor, _] = runtime.version.core;
+    let compiled = format!("compiled/v{major}.{minor}");
+    for depot in &mut runtime.depots[1..] {
+        for package in lock.packages.values() {
+            if !matches!(package.source, Source::Stdlib)
+                && depot.join(&compiled).join(&package.name).try_exists()?
+            {
+                *depot = mapping.objects_only(depot)?;
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::resolver) struct Mapping {
@@ -325,6 +338,7 @@ impl Mapping {
             "cannot write a project depot inside the Pixi prefix"
         );
         let mut key = Sha256::new();
+        key.update(b"isolated-compiled-v1");
         key.update(project.as_os_str().as_encoded_bytes());
         key.update([0]);
         key.update(Sha256::digest(fs::read(&lock.manifest)?));
@@ -361,6 +375,34 @@ impl Mapping {
             project: project.to_owned(),
             depot,
         })
+    }
+
+    // A lower compiled JLL may have captured a wrapper-local override at compile time.
+    fn objects_only(&self, depot: &Path) -> Result<PathBuf> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::symlink;
+        let source = std::path::absolute(depot)?;
+        let key = Sha256::digest(source.as_os_str().as_encoded_bytes());
+        let view = self.depot.join(format!("objects-{key:x}"));
+        fs::create_dir_all(&view)?;
+        ensure!(
+            view.symlink_metadata()?.is_dir() && !view.join("compiled").try_exists()?,
+            "unexpected compiled cache or linked object depot at {}",
+            view.display()
+        );
+        for name in ["packages", "artifacts"] {
+            let target = source.join(name);
+            let path = view.join(name);
+            if let Err(error) = symlink(&target, &path) {
+                ensure!(
+                    error.kind() == std::io::ErrorKind::AlreadyExists
+                        && fs::read_link(&path)? == target,
+                    "conflicting object link at {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        Ok(view)
     }
 
     pub(in crate::resolver) fn provider(&self, tree: ObjectId) -> Option<&Path> {
