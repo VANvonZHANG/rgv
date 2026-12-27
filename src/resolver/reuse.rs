@@ -8,10 +8,16 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-const APPROVED: &[(&str, &str)] = &[(
-    include_str!("reuse/zstd.json"),
-    "59d07bc336cf57be59aae062471371e12dec68ecff201dc2f4543cdb9c48ccf2",
-)];
+const APPROVED: &[(&str, &str)] = &[
+    (
+        include_str!("reuse/zstd.json"),
+        "59d07bc336cf57be59aae062471371e12dec68ecff201dc2f4543cdb9c48ccf2",
+    ),
+    (
+        include_str!("reuse/libiconv.json"),
+        "2f2043529d54d2db97de83f231e6b7347df750919267e57b9c907c07a2cead23",
+    ),
+];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -93,9 +99,41 @@ struct Product {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Evidence {
     source: String,
+    #[serde(flatten)]
+    comparison: Comparison,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Comparison {
+    Zstd(ZstdEvidence),
+    Libiconv(IconvEvidence),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct IconvEvidence {
+    libraries: Vec<Library>,
+    needed: Vec<String>,
+    rpath: String,
+    linker_boundaries: Vec<String>,
+    encodings: Vec<String>,
+    rejected: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Library {
+    soname: String,
+    exports: Vec<String>,
+    glibc: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ZstdEvidence {
     symbols: usize,
     exports_sha256: String,
     soname: String,
@@ -253,15 +291,34 @@ impl Record {
                 product.name
             );
         }
-        let evidence = &self.evidence;
-        ensure!(
-            evidence.symbols > 0
-                && hash(&evidence.exports_sha256, 64)
-                && evidence.roundtrip_bytes > 0
-                && !evidence.rejected.missing.is_empty()
-                && hash(&evidence.rejected.sha256, 64),
-            "incomplete qualification evidence"
-        );
+        match &self.evidence.comparison {
+            Comparison::Zstd(evidence) => ensure!(
+                self.artifact.name == "Zstd"
+                    && evidence.symbols == 189
+                    && hash(&evidence.exports_sha256, 64)
+                    && evidence.roundtrip_bytes == 256
+                    && evidence.rejected.missing == ["ZSTD_copyCCtx", "ZSTD_copyDCtx"]
+                    && hash(&evidence.rejected.sha256, 64),
+                "incomplete Zstd evidence"
+            ),
+            Comparison::Libiconv(evidence) => ensure!(
+                self.artifact.name == "Libiconv"
+                    && evidence.libraries.len() == 2
+                    && evidence
+                        .libraries
+                        .iter()
+                        .any(|lib| lib.soname == "libiconv.so.2"
+                            && lib.exports.iter().any(|name| name == "_libiconv_version"))
+                    && evidence
+                        .libraries
+                        .iter()
+                        .any(|lib| lib.soname == "libcharset.so.1"
+                            && lib.exports.iter().any(|name| name == "locale_charset"))
+                    && evidence.linker_boundaries == ["__bss_start", "_edata", "_end"]
+                    && evidence.encodings.len() == 5,
+                "incomplete Libiconv evidence"
+            ),
+        }
         Ok(())
     }
 }

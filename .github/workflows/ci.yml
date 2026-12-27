@@ -180,6 +180,7 @@ jobs:
           python3 tests/reuse_restore.py
           python3 tests/reuse_run.py
           python3 tests/pixi_zstd_reuse.py
+          python3 tests/pixi_libiconv.py
 
   zstd-reference:
     strategy:

@@ -1,0 +1,10 @@
+[deps]
+Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
+Libdl = "8f399da3-3557-5675-b5ff-fb832c97cbdb"
+Libiconv_jll = "94ce4f54-9a6c-5748-9c1c-f9c7231a4531"
+StringEncodings = "69024149-9ee7-55f6-a4c4-859efe599b68"
+
+[compat]
+Libiconv_jll = "=1.18.0"
+StringEncodings = "=0.3.7"
+julia = "=1.12.7"
