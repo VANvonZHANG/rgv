@@ -138,6 +138,11 @@ enum Julia {
 enum Reuse {
     /// Print the bundled qualification records as JSON without inspecting a project.
     Records,
+    /// Validate the complete requested set against locally available package sources.
+    Plan {
+        #[arg(required = true)]
+        artifacts: Vec<String>,
+    },
     /// Report possible reuse in the active Pixi environment without installing.
     Inspect {
         /// Look for verified objects in this cache.
@@ -366,6 +371,12 @@ impl Cli {
             return Err(format!("no Julia project file in {}", project.display()));
         }
 
+        if let Action::Reuse(Reuse::Plan { artifacts }) = &self.action {
+            let plan =
+                resolver::reuse::plan(self, &project, artifacts).map_err(|e| format!("{e:#}"))?;
+            print!("{plan}");
+            return Ok(ExitCode::SUCCESS);
+        }
         if let Action::Reuse(Reuse::Inspect { cache_dir }) = &self.action {
             resolver::reuse::inspect(self, &project, cache_dir.as_deref())
                 .map_err(|e| format!("{e:#}"))?;

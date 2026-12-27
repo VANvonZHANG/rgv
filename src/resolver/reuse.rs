@@ -340,3 +340,23 @@ pub(crate) fn inspect(
 ) -> Result<()> {
     anyhow::bail!("reuse inspection requires Linux x86-64 glibc")
 }
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
+mod plan;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
+pub(crate) use plan::plan;
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+)))]
+pub(crate) fn plan(_: &crate::Cli, _: &std::path::Path, _: &[String]) -> Result<String> {
+    anyhow::bail!("reuse planning requires Linux x86-64 glibc")
+}

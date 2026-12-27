@@ -53,3 +53,11 @@ The first command sees only the zstd environment. The second requires a separate
 An exact reviewed wrapper can use the bundled product list even with an empty Julia depot. The report counts an absent native tree once. A verified tree in a depot or the RGV cache contributes zero. The byte count stays unknown without transfer evidence. These counts describe potential downloads before any project opts in.
 
 The [other example](../examples/pixi-zstd) selects zstd 1.6.0 h5c3369b_0. The same command reports a conflict there. For unreviewed wrappers, RGV can read simple product declarations from a locally verified source tree. A matching name is a hint. The report lists missing products, marks unavailable metadata as unknown and excludes lazy resources and Julia's bundled libraries from savings.
+
+## Check a complete mapping
+
+After the Julia sources are available locally, run `rgv --project app reuse plan Zstd` inside the activated workspace. The command validates the entire request before printing the proposed mapping. It does not publish it. Use the same depot selection as the restore.
+
+Julia 1.12.7 expands a UUID and name override to tree hashes when the package loads. In the [reference test](../tests/reuse_overrides.py), that changed a second platform and made the result for a shared tree depend on import order. RGV targets only the selected tree. Every consumer of that tree still sees the override, including hash aliases. RGV scans all platform declarations in the project and locked sources and rejects other owners, incoming chains and competing overrides. A higher priority reset removes the lower priority override. Ordinary native commands retain Julia's existing override behavior.
+
+The planner rejects dynamic selectors whose aliases it cannot determine, local wrapper overrides, product path preferences and dynamic loader overrides. A path preference can split one wrapper between a native library and Pixi executables. The error names the conflicting input so you can keep using native Artifacts without changing preferences.
