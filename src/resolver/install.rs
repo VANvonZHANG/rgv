@@ -25,7 +25,7 @@ pub(super) use tree::verify;
 use trust::ScriptEnv;
 use uuid::Uuid;
 
-mod artifacts;
+pub(super) mod artifacts;
 pub(crate) mod builds;
 mod git;
 pub(super) use git::git_package;
@@ -319,7 +319,7 @@ pub(super) fn server_url(server: &Url, segments: &[&str]) -> Result<Url> {
     Ok(url)
 }
 
-fn slug(uuid: Uuid, tree: ObjectId) -> String {
+pub(super) fn slug(uuid: Uuid, tree: ObjectId) -> String {
     // Julia 1.12 hashes the native UInt128 bytes, then emits the low base-62 digit first.
     let crc = crc32c::crc32c(&uuid.as_u128().to_le_bytes());
     let mut crc = crc32c::crc32c_append(crc, tree.as_bytes());

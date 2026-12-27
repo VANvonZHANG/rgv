@@ -138,6 +138,12 @@ enum Julia {
 enum Reuse {
     /// Print the bundled qualification records as JSON without inspecting a project.
     Records,
+    /// Report possible reuse in the active Pixi environment without installing.
+    Inspect {
+        /// Look for verified objects in this cache.
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+    },
     /// Check the active Pixi prefix against an Artifact record without launching Julia.
     Verify { artifact: String },
 }
@@ -360,6 +366,11 @@ impl Cli {
             return Err(format!("no Julia project file in {}", project.display()));
         }
 
+        if let Action::Reuse(Reuse::Inspect { cache_dir }) = &self.action {
+            resolver::reuse::inspect(self, &project, cache_dir.as_deref())
+                .map_err(|e| format!("{e:#}"))?;
+            return Ok(ExitCode::SUCCESS);
+        }
         if let Action::Provision = self.action {
             if self.julia.is_some() || self.channel.is_some() || self.depot.is_some() {
                 return Err(

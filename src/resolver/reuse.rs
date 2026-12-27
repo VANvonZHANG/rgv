@@ -315,3 +315,28 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
+mod inspect;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+))]
+pub(crate) use inspect::inspect;
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_env = "gnu"
+)))]
+pub(crate) fn inspect(
+    _: &crate::Cli,
+    _: &std::path::Path,
+    _: Option<&std::path::Path>,
+) -> Result<()> {
+    anyhow::bail!("reuse inspection requires Linux x86-64 glibc")
+}
