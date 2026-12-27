@@ -7,7 +7,7 @@ also changes curl and libcurl from 8.24.0 to 8.23.0.
 
 ## Reproduce the comparison
 
-Use Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, glibc tools and
+Use Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, strace, glibc tools and
 GNU binutils. Run as an ordinary user at the repository root.
 
 ```sh

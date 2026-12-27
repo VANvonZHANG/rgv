@@ -8,7 +8,7 @@ Like [Pixi's mapping sources](https://github.com/prefix-dev/pixi/blob/v0.86.0/cr
 
 ## Reproduce the comparison
 
-Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler and GNU binutils. Run these commands at the repository root.
+Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, strace and GNU binutils. Run these commands at the repository root.
 
 ```sh
 cargo +1.92.0 build --locked
