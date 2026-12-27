@@ -42,7 +42,7 @@ def prepare(mirror):
 
 
 def install(workspace, env, source=FIXTURE):
-    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns(".pixi", ".julia", ".julia-reuse", "__pycache__"))
+    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns(".pixi", ".julia", ".julia-reuse", ".rgv", "__pycache__"))
     config = workspace / ".pixi/config.toml"
     config.parent.mkdir()
     config.write_text("detached-environments = false\n")
@@ -130,7 +130,8 @@ def compare(root, mirror):
     workspace = root / "candidate"
     control = root / "control"
     candidate = install(workspace, env)
-    assert snapshot(workspace)[0] == inputs(FIXTURE / "app")
+    expected = {Path(p.name): p.read_bytes() for p in (FIXTURE / "app").iterdir() if p.is_file()}
+    assert snapshot(workspace)[0] == expected
     negative = install(control, env, EXAMPLE)
     assert (workspace / "app/Manifest.toml").read_bytes() == (control / "app/Manifest.toml").read_bytes()
     lock = (workspace / "pixi.lock").read_text()

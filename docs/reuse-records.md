@@ -8,7 +8,7 @@ Like [Pixi's mapping sources](https://github.com/prefix-dev/pixi/blob/v0.86.0/cr
 
 ## Reproduce the comparison
 
-Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, strace and GNU binutils. Run these commands at the repository root.
+Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler and GNU binutils. Run these commands at the repository root.
 
 ```sh
 cargo +1.92.0 build --locked
@@ -67,8 +67,8 @@ The planner rejects dynamic selectors whose aliases it cannot determine, local w
 In an installed example workspace, choose the provider on each command.
 
 ```sh
-pixi run --as-is -e zstd rgv --project app sync --locked --reuse Zstd
-pixi run --as-is -e zstd rgv --project app instantiate --locked --reuse Zstd
+pixi run --as-is -e zstd rgv --project app --depot .julia sync --locked --reuse Zstd
+pixi run --as-is -e zstd rgv --project app --depot .julia instantiate --locked --reuse Zstd
 ```
 
 Both commands retain the Julia packages in the Manifest. They verify the source trees and all bindings before requesting Artifacts. A missing or altered provider stops the restore. Omit `--reuse Zstd` to restore native Artifacts. Projects requiring build scripts or dynamic selectors need the native path and its usual permissions.
