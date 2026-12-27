@@ -22,6 +22,8 @@ const APPROVED: &[(&str, &str)] = &[
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
+    #[serde(skip)]
+    approval: String,
     schema: u32,
     pixi: String,
     target: Target,
@@ -164,7 +166,8 @@ fn load(entries: &[(&str, &str)]) -> Result<Vec<Record>> {
             format!("{:x}", Sha256::digest(input)) == digest,
             "unreviewed reuse record"
         );
-        let record: Record = serde_json::from_str(input)?;
+        let mut record: Record = serde_json::from_str(input)?;
+        record.approval = digest.to_owned();
         record.check()?;
         ensure!(
             keys.insert((

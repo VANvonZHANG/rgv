@@ -94,3 +94,19 @@ After moving the workspace, recreate the attached prefix with Pixi and repeat th
 To prepare for a disconnected switch, run `pixi run --as-is -e zstd restore` while online. This explicitly downloads any missing native objects into the ordinary depot and cache. Later, run `pixi run --as-is -e zstd restore --offline` and `pixi run --as-is -e zstd check`. Without a prepared copy, offline restore reports the missing tree. The private mapping remains available for the next explicit mapped command.
 
 On Linux x86-64 with the CLI on PATH, run `python3 tests/reuse_run.py` to replay the CI checks. Preparation needs Pixi 0.86.0 and network access. The replay uses strace to deny sockets and checks that a control attempt fails.
+
+## Use two providers together
+
+The [joint project](../tests/joint/Project.toml) pairs CodecZstd with [StringEncodings](reuse-libiconv.md). With the E4 Pixi environment active, run the following commands from the repository root. Set `depot` to an empty test directory.
+
+```sh
+rgv --project tests/joint --depot "$depot" sync --locked --reuse Zstd --reuse Libiconv
+rgv --project tests/joint --depot "$depot" precompile --offline --reuse Zstd --reuse Libiconv
+rgv --project tests/joint --depot "$depot" run --reuse Zstd --reuse Libiconv tests/joint/check.jl Zstd Zstd Libiconv
+```
+
+The first script argument selects the first import. Each remaining argument names an expected Pixi provider. The [CI regression](../tests/reuse_joint.py) also checks the other import order, both locked commands, each provider alone and ordinary native execution. Every cold restore requests the seven Julia sources. Native requests both Artifact trees. Each single choice requests only the other tree. The pair requests neither.
+
+The pair requires the exact [Manifest](../tests/joint/Manifest.toml) bytes and both approved record digests. Even a formatting change to that Manifest requires a separate review. Flag order does not matter. A project with an additional local dependency passes both individual plans but fails joint selection before publication. This intentionally narrow qualification does not cover arbitrary combinations or a missing iconv command.
+
+The workload checks three loaded library paths and both Zstd commands. It exchanges GB18030 text between the two codecs and checks all 256 byte values. Both commands resolve libzstd under the chosen root. Only the Pixi commands also require libz from that prefix. The Libiconv libraries directly require libc. The libgcc package belongs to the Conda dependency check.
