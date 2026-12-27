@@ -1,0 +1,28 @@
+# Review a Pixi build for a Julia Artifact
+
+Run `rgv reuse records` to print the records shipped in this binary. This works offline, outside a project and without Julia or Pixi. It reports the scope of the tests. It does not inspect installed files or turn on reuse. Native Artifacts remain the default.
+
+The [Zstd record](../src/resolver/reuse/zstd.json) covers the Linux x86-64 glibc wrapper in Zstd_jll 1.5.7+2 and CodecZstd 0.8.7. Keep the 1.5.7+1 release fixture separate. The wrapper tree, selected Artifact, consumers and support packages identify the Julia side across projects. The Conda side lists the exact Julia, zstd and libzlib archives. File hashes cover the installed bytes at the end of each link chain. Each link records its immediate target.
+
+Like [Pixi's mapping sources](https://github.com/prefix-dev/pixi/blob/v0.86.0/crates/pypi_mapping/src/lib.rs), the record identifies where the match came from. RGV only accepts bundled evidence. A name match or a PURL can suggest a candidate. Neither changes Julia resolution.
+
+## Reproduce the comparison
+
+Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler and GNU binutils. Run these commands at the repository root.
+
+```sh
+cargo +1.92.0 build --locked
+export PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH"
+python3 tests/pixi_zstd_compat.py
+cargo +1.92.0 test --locked --offline reuse
+```
+
+The [qualification test](../tests/pixi_zstd_compat.py) downloads the native reference in a temporary workspace. It uses the two example locks, separate depots and fresh Julia processes. It compares headers, runs the [C probe](../tests/zstd_abi.c), checks dynamic dependencies and looks up the native exports on the loaded handle. The export digest covers sorted names, one per line with a final newline. CI repeats the comparison and checks the record byte for byte.
+
+Both builds round-trip all 256 byte values through CodecZstd, zstd and zstdmt. Only 1.5.7 hb78ec9c_7 provides all 189 native exports. The rejection in the evidence records the missing ZSTD_copyCCtx and ZSTD_copyDCtx exports on 1.6.0 h5c3369b_0. A rejection cannot supply a product.
+
+## Review or withdraw a build
+
+1. To capture a candidate, run `python3 tests/pixi_zstd_compat.py --emit candidate.json` with a new output path. Compare it with the bundled record. Review the wrapper declarations, target, consumers, package sources, ownership, links, digests and workload results. Check the negative control independently.
+2. If any input changes, repeat qualification. After review, include the data file and its `sha256sum` in [APPROVED](../src/resolver/reuse.rs). The digest detects edits to reviewed bytes. Code review establishes trust. Keep discovery hints outside this list.
+3. To withdraw support, remove the entry from APPROVED, keep the rejection test and update the expected catalog in the CLI test. Rebuild and check the printed list. Older binaries retain their bundled records.
