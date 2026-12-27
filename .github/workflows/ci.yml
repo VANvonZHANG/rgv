@@ -178,6 +178,7 @@ jobs:
           python3 tests/reuse_overrides.py
           python3 tests/reuse_plan.py
           python3 tests/reuse_restore.py
+          python3 tests/reuse_run.py
           python3 tests/pixi_zstd_reuse.py
 
   zstd-reference:

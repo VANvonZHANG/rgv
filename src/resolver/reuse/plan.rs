@@ -134,6 +134,11 @@ impl Plan {
         }
         for (id, root) in roots {
             let pkg = &lock.packages[id];
+            ensure!(
+                !root.join("deps/build.jl").try_exists()?,
+                "{} requires a native build",
+                pkg.name
+            );
             index(root, Some(*id), &pkg.name, &mut bindings)?;
         }
         for (&tree, record) in &self.selected {
@@ -264,6 +269,51 @@ fn index(root: &Path, id: Option<Uuid>, package: &str, trees: &mut Bindings) -> 
     Ok(())
 }
 
+#[derive(PartialEq)]
+pub(in crate::resolver) enum Use {
+    Restore,
+    Existing,
+}
+
+pub(in crate::resolver) fn revalidate(
+    cli: &crate::Cli,
+    project: &Path,
+    runtime: &mut Runtime,
+    names: &[String],
+) -> Result<()> {
+    let lock = locked::read_for(project, &runtime.version)?
+        .validate(&runtime.version, &runtime.stdlibs)?;
+    let mapping = Mapping::attach(cli, project, &lock, runtime, names, Use::Existing)?;
+    let path = mapping.depot.join("artifacts/Overrides.toml");
+    ensure!(
+        path.canonicalize().is_ok_and(|p| p == path)
+            && path.is_file()
+            && fs::read(&path)? == mapping.plan.contents()?.as_bytes(),
+        "missing or changed private mapping at {}. Repeat the locked restore with the same --reuse choices",
+        path.display()
+    );
+    let required = lock.packages.keys().copied().collect();
+    let (depots, roots) = install::verify_installed(runtime, project, &lock, &required, true)?;
+    ensure!(
+        depots == runtime.depots,
+        "unexpected build depot in reuse plan"
+    );
+    mapping.plan.check(project, &lock, &depots[1..], &roots)?;
+    let [major, minor, _] = runtime.version.core;
+    let compiled = format!("compiled/v{major}.{minor}");
+    for depot in &mut runtime.depots[1..] {
+        for package in lock.packages.values() {
+            if !matches!(package.source, Source::Stdlib)
+                && depot.join(&compiled).join(&package.name).try_exists()?
+            {
+                *depot = mapping.objects_only(depot)?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::resolver) struct Mapping {
     plan: Plan,
     project: PathBuf,
@@ -271,12 +321,13 @@ pub(in crate::resolver) struct Mapping {
 }
 
 impl Mapping {
-    pub(in crate::resolver) fn prepare(
+    pub(in crate::resolver) fn attach(
         cli: &crate::Cli,
         project: &Path,
         lock: &LockedEnvironment,
         runtime: &mut Runtime,
         names: &[String],
+        mode: Use,
     ) -> Result<Self> {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::DirBuilderExt;
@@ -287,6 +338,7 @@ impl Mapping {
             "cannot write a project depot inside the Pixi prefix"
         );
         let mut key = Sha256::new();
+        key.update(b"isolated-compiled-v1");
         key.update(project.as_os_str().as_encoded_bytes());
         key.update([0]);
         key.update(Sha256::digest(fs::read(&lock.manifest)?));
@@ -295,7 +347,13 @@ impl Mapping {
         let mut depot = project.to_owned();
         for name in [".rgv", "reuse", &id] {
             depot.push(name);
-            if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&depot) {
+            if mode == Use::Existing {
+                ensure!(
+                    depot.symlink_metadata().is_ok_and(|m| m.is_dir()),
+                    "missing private mapping in {}. Repeat the locked restore with --reuse",
+                    depot.display()
+                );
+            } else if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&depot) {
                 ensure!(
                     e.kind() == std::io::ErrorKind::AlreadyExists
                         && depot.symlink_metadata()?.is_dir(),
@@ -317,6 +375,34 @@ impl Mapping {
             project: project.to_owned(),
             depot,
         })
+    }
+
+    // A lower compiled JLL may have captured a wrapper-local override at compile time.
+    fn objects_only(&self, depot: &Path) -> Result<PathBuf> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::symlink;
+        let source = std::path::absolute(depot)?;
+        let key = Sha256::digest(source.as_os_str().as_encoded_bytes());
+        let view = self.depot.join(format!("objects-{key:x}"));
+        fs::create_dir_all(&view)?;
+        ensure!(
+            view.symlink_metadata()?.is_dir() && !view.join("compiled").try_exists()?,
+            "unexpected compiled cache or linked object depot at {}",
+            view.display()
+        );
+        for name in ["packages", "artifacts"] {
+            let target = source.join(name);
+            let path = view.join(name);
+            if let Err(error) = symlink(&target, &path) {
+                ensure!(
+                    error.kind() == std::io::ErrorKind::AlreadyExists
+                        && fs::read_link(&path)? == target,
+                    "conflicting object link at {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        Ok(view)
     }
 
     pub(in crate::resolver) fn provider(&self, tree: ObjectId) -> Option<&Path> {
