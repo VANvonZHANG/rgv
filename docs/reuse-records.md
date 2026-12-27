@@ -8,7 +8,7 @@ Like [Pixi's mapping sources](https://github.com/prefix-dev/pixi/blob/v0.86.0/cr
 
 ## Reproduce the comparison
 
-Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler and GNU binutils. Run these commands at the repository root.
+Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, strace and GNU binutils. Run these commands at the repository root.
 
 ```sh
 cargo +1.92.0 build --locked
@@ -22,6 +22,8 @@ The [qualification test](../tests/pixi_zstd_compat.py) downloads the native refe
 Both builds round-trip all 256 byte values through CodecZstd, zstd and zstdmt. Only 1.5.7 hb78ec9c_7 provides all 189 native exports. The rejection in the evidence records the missing ZSTD_copyCCtx and ZSTD_copyDCtx exports on 1.6.0 h5c3369b_0. A rejection cannot supply a product.
 
 ## Review or withdraw a build
+
+See the [coverage decision](reuse-coverage.md) for the evidence needed to reconsider a build and the steps for retiring joint approvals.
 
 1. To capture a candidate, run `python3 tests/pixi_zstd_compat.py --emit candidate.json` with a new output path. Compare it with the bundled record. Review the wrapper declarations, target, consumers, package sources, ownership, links, digests and workload results. Check the negative control independently.
 2. If any input changes, repeat qualification. After review, include the data file and its `sha256sum` in [APPROVED](../src/resolver/reuse.rs). The digest detects edits to reviewed bytes. Code review establishes trust. Keep discovery hints outside this list.

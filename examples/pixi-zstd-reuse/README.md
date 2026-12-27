@@ -5,6 +5,8 @@ glibc. Julia 1.12.7 loads CodecZstd 0.8.7 and Zstd_jll 1.5.7+2. The
 [original workspace](../pixi-zstd/) keeps its own lock. Pinning Zstd here
 also changes curl and libcurl from 8.24.0 to 8.23.0.
 
+For explicit reuse in the Rust CLI, follow the [mapped tasks and offline switch](../../docs/reuse-records.md#precompile-run-and-switch-back). The Python tasks below remain the reference for this experiment.
+
 ## Reproduce the comparison
 
 Use Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, strace, glibc tools and
