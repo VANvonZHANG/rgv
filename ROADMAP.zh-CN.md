@@ -252,11 +252,11 @@ CI 单独检查下一个可用的候选发布版和 Nightly。两者只预警，
 
 | 阶段 | 前置条件 | 交付与验收 |
 | --- | --- | --- |
-| G1 · 发现候选 | E4 | **G1.1** 从 Zstd 开始，随 RGV 提供带验证依据的构建清单。**G1.2** 根据当前环境和平台，将 `pixi.lock` 与已安装文件、归属、摘要、链接及依赖逐一核对。**G1.3** 区分已验证、仅为候选、缺少产品、配置冲突、运行时自带和资料不足。只读本地元数据，不联网、不写入、不运行钩子或加载候选代码。 |
-| G2 · 用 Rust 复用 Zstd | G1 | **G2.1** 一次检查整组请求，覆盖共享树、已有 Overrides 和产品路径偏好。**G2.2** 两个严格恢复命令共用[安装器](src/resolver/install.rs)和私有 depot。按需获取包装器源码，空缓存时也跳过已映射的 Artifact。**G2.3** 预编译和运行前重新检查。核对实际库句柄与命令，验证断网重放、项目隔离、迁移、重试和撤销。 |
-| G3 · 验证第二个库和多库组合 | 对照依赖 G1.1，接入依赖 G2 | **G3.1** 用 StringEncodings 对照 Libiconv_jll 1.18.0+0 和 conda-forge libiconv 1.18 h0cb94f2_3，审核 ABI 差异，同时核对 libiconv 和 libcharset。**G3.2** 在同一项目中交换两个库的加载顺序。来源混用或任一项失败时不发布残缺映射。未通过的构建不纳入支持范围。 |
-| G4 · 衡量真实项目收益 | G3 | 对照原生和复用两条路径，分别测全空缓存、已有 Pixi 环境但 Julia 缓存为空、双方缓存已热。公布锁定输入、实际请求、传输字节、磁盘占用和校验耗时。同一棵树只计一次，纳入没有收益的项目。 |
-| G5 · 决定扩展范围 | G4 | 按实测需求、净收益和维护成本排序。若值得扩展，用可重放的原生对照、反例和 CI 验证下一组构建。否则记录保持现有范围的理由。 |
+| G1 · 发现候选 | E4 | [G1.1](https://github.com/VANvonZHANG/rgv/issues/216) 从 Zstd 开始，随 RGV 提供带验证依据的构建清单。[G1.2](https://github.com/VANvonZHANG/rgv/issues/217) 根据当前环境和平台，将 `pixi.lock` 与已安装文件、归属、摘要、链接及依赖逐一核对。[G1.3](https://github.com/VANvonZHANG/rgv/issues/218) 区分已验证、仅为候选、缺少产品、配置冲突、运行时自带和资料不足。只读本地元数据，不联网、不写入、不运行钩子或加载候选代码。 |
+| G2 · 用 Rust 复用 Zstd | G1 | [G2.1](https://github.com/VANvonZHANG/rgv/issues/219) 一次检查整组请求，覆盖共享树、已有 Overrides 和产品路径偏好。[G2.2](https://github.com/VANvonZHANG/rgv/issues/220) 两个严格恢复命令共用[安装器](src/resolver/install.rs)和私有 depot。按需获取包装器源码，空缓存时也跳过已映射的 Artifact。[G2.3](https://github.com/VANvonZHANG/rgv/issues/221) 预编译和运行前重新检查。核对实际库句柄与命令，验证断网重放、项目隔离、迁移、重试和撤销。 |
+| G3 · 验证第二个库和多库组合 | 对照依赖 G1.1，接入依赖 G2 | [G3.1](https://github.com/VANvonZHANG/rgv/issues/222) 用 StringEncodings 对照 Libiconv_jll 1.18.0+0 和 conda-forge libiconv 1.18 h0cb94f2_3，审核 ABI 差异，同时核对 libiconv 和 libcharset。[G3.2](https://github.com/VANvonZHANG/rgv/issues/223) 在同一项目中交换两个库的加载顺序。来源混用或任一项失败时不发布残缺映射。未通过的构建不纳入支持范围。 |
+| [G4](https://github.com/VANvonZHANG/rgv/issues/224) · 衡量真实项目收益 | G3 | 对照原生和复用两条路径，分别测全空缓存、已有 Pixi 环境但 Julia 缓存为空、双方缓存已热。公布锁定输入、实际请求、传输字节、磁盘占用和校验耗时。同一棵树只计一次，纳入没有收益的项目。 |
+| [G5](https://github.com/VANvonZHANG/rgv/issues/225) · 决定扩展范围 | G4 | 按实测需求、净收益和维护成本排序。若值得扩展，用可重放的原生对照、反例和 CI 验证下一组构建。否则记录保持现有范围的理由。 |
 
 **边界。** RGV 维护清单，项目只需显式选择复用项。Conda 求解、前缀和锁由 Pixi 管理。保持两份锁、用户偏好和已有 Overrides 不变。绝对路径只存入项目本机 depot。默认使用原生 Artifact。明确请求复用后若验证失败，指出产品和原因并停止。用户本机校验候选时不得先下载原生 Artifact。原生对照下载只在资格验证测试中进行，钩子与构建脚本沿用已有授权规则。[Julia 覆盖机制](https://pkgdocs.julialang.org/v1/artifacts/#Overriding-artifact-locations) · [JLL 产品与偏好](https://docs.binarybuilder.org/stable/jll/)
 
