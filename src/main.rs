@@ -232,6 +232,10 @@ enum Action {
 
     /// Warm Julia's package caches and print per-package compilation timings.
     Precompile {
+        /// Revalidate the Pixi mapping selected during locked restore.
+        #[arg(long, value_name = "ARTIFACT")]
+        reuse: Vec<String>,
+
         /// Limit precompilation to these direct dependencies.
         #[arg(value_name = "PACKAGE", conflicts_with = "workspace")]
         packages: Vec<String>,
@@ -251,6 +255,10 @@ enum Action {
 
     /// Run a Julia script in the project environment.
     Run {
+        /// Revalidate the Pixi mapping selected during locked restore.
+        #[arg(long, value_name = "ARTIFACT")]
+        reuse: Vec<String>,
+
         script: PathBuf,
 
         /// Script arguments, including arguments beginning with a hyphen.
@@ -451,11 +459,13 @@ impl Cli {
                 Some(resolver::Request::Edit(options, edit, Some(warm)))
             }
             Action::Precompile {
+                reuse,
                 jobs,
                 offline,
                 packages,
                 workspace,
             } => Some(resolver::Request::Precompile {
+                reuse,
                 jobs: *jobs,
                 offline: *offline,
                 packages,
@@ -482,13 +492,19 @@ impl Cli {
             return Ok(ExitCode::SUCCESS);
         }
         let depots = self.depot_path()?;
-        self.create_depot()?;
-        let mut julia = resolver::julia_command(self, &project, depots.as_deref())
-            .map_err(|error| format!("{error:#}"))?;
-
-        let Action::Run { script, args } = &self.action else {
+        let Action::Run {
+            script,
+            args,
+            reuse,
+        } = &self.action
+        else {
             unreachable!()
         };
+        if reuse.is_empty() {
+            self.create_depot()?;
+        }
+        let mut julia = resolver::julia_command(self, &project, depots.as_deref(), reuse)
+            .map_err(|error| format!("{error:#}"))?;
         julia.arg("--").arg(script).args(args);
         let start = Instant::now();
         let status = julia

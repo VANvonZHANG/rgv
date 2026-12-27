@@ -311,9 +311,14 @@ pub(crate) fn julia_command(
     cli: &crate::Cli,
     project: &Path,
     depot_path: Option<&OsStr>,
+    reuse: &[String],
 ) -> anyhow::Result<Command> {
     use anyhow::Context;
 
+    anyhow::ensure!(
+        reuse.is_empty() || env::var_os("PIXI_ENVIRONMENT_NAME").is_some_and(|v| !v.is_empty()),
+        "run --reuse inside an active Pixi environment"
+    );
     let runtime = Runtime::for_cli(cli, project, depot_path)?;
     runtime.check_project(cli, project)?;
     let mut command = Command::new(&runtime.binary);
@@ -332,8 +337,23 @@ pub(crate) fn julia_command(
         any(target_arch = "x86_64", target_arch = "aarch64"),
         target_env = "gnu"
     ))]
-    super::install::builds::activate(&mut command, project, &runtime)
-        .context("load Julia builds")?;
+    if reuse.is_empty() {
+        super::install::builds::activate(&mut command, project, &runtime)
+            .context("load Julia builds")?;
+    } else {
+        let mut runtime = runtime;
+        super::reuse::plan::revalidate(cli, project, &mut runtime, reuse)?;
+        command.env("JULIA_DEPOT_PATH", env::join_paths(&runtime.depots)?);
+    }
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_env = "gnu"
+    )))]
+    anyhow::ensure!(
+        reuse.is_empty(),
+        "Pixi reuse requires x86-64 Linux with glibc"
+    );
     Ok(command)
 }
 

@@ -354,6 +354,7 @@ pub enum Request<'a> {
     Restore(&'a crate::Restore),
     Edit(&'a Options, Edit<'a>, Option<&'a crate::Warm>),
     Precompile {
+        reuse: &'a [String],
         jobs: Option<u32>,
         offline: bool,
         packages: &'a [String],
@@ -400,7 +401,12 @@ fn enabled(variable: &str) -> bool {
 ))]
 pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyhow::Result<()> {
     use precompile::{Bridge, Selection};
-    if matches!(&request, Request::Restore(r) if !r.reuse.is_empty()) {
+    let reuse = match &request {
+        Request::Restore(r) => r.reuse.as_slice(),
+        Request::Precompile { reuse, .. } => *reuse,
+        Request::Edit(..) => &[],
+    };
+    if !reuse.is_empty() {
         ensure!(
             env::var_os("PIXI_ENVIRONMENT_NAME").is_some_and(|v| !v.is_empty()),
             "run --reuse inside an active Pixi environment"
@@ -412,6 +418,7 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
     }
     let (options, restore, edit, warm, workspace) = match request {
         Request::Precompile {
+            reuse,
             jobs,
             offline,
             packages,
@@ -423,6 +430,9 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
             let offline = offline
                 || enabled("JULIA_PKG_OFFLINE")
                 || env::var_os("JULIA_PKG_SERVER").is_some_and(|s| s.is_empty());
+            if !reuse.is_empty() {
+                reuse::plan::revalidate(cli, directory, &mut runtime, reuse)?;
+            }
             let bridge = Bridge {
                 runtime: &runtime,
                 jobs,
@@ -465,21 +475,22 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
     let (server, offline) = package_server(options.offline)?;
-    let mapping = if let Some(request) = restore.filter(|r| !r.reuse.is_empty()) {
+    let mapping = if !reuse.is_empty() {
         let lock = current
             .as_ref()
             .context("reuse requires a current locked Manifest")?;
-        Some(reuse::plan::Mapping::prepare(
+        Some(reuse::plan::Mapping::attach(
             cli,
             directory,
             lock,
             &mut runtime,
-            &request.reuse,
+            reuse,
+            reuse::plan::Use::Restore,
         )?)
     } else {
         None
     };
-    if let Some(flags) = warm {
+    if let Some(flags) = warm.filter(|_| mapping.is_none()) {
         Bridge {
             runtime: &runtime,
             jobs: flags.jobs,
@@ -548,18 +559,29 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         }
     };
     if let Some(flags) = warm {
+        if mapping.is_some() {
+            runtime.depots.remove(0);
+            reuse::plan::revalidate(cli, directory, &mut runtime, reuse)?;
+        }
         let bridge = Bridge {
             runtime: &runtime,
             jobs: flags.jobs,
             offline,
         };
+        if mapping.is_some() {
+            bridge.probe(directory)?;
+        }
         bridge.precompile(directory, selection).with_context(|| {
             let retry = if workspace {
                 "rgv precompile --workspace"
             } else {
                 "rgv precompile"
             };
-            format!("installation completed. Precompilation failed. Retry with `{retry}`")
+            let flags = reuse
+                .iter()
+                .map(|name| format!(" --reuse {name}"))
+                .collect::<String>();
+            format!("installation completed. Precompilation failed. Retry with `{retry}{flags}`")
         })?;
     }
     Ok(())

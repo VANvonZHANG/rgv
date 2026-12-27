@@ -74,3 +74,23 @@ pixi run --as-is -e zstd rgv --project app --depot .julia instantiate --locked -
 Both commands retain the Julia packages in the Manifest. They verify the source trees and all bindings before requesting Artifacts. A missing or altered provider stops the restore. Omit `--reuse Zstd` to restore native Artifacts. Projects requiring build scripts or dynamic selectors need the native path and its usual permissions.
 
 RGV puts a private depot first, under `app/.rgv/reuse/`. Its key includes the project location, Manifest and complete tree mapping with the absolute prefix. Keep this directory out of version control. The ordinary depots remain available for reads. Concurrent writers publish a complete file without replacing an existing one. A conflicting file is an error. Restore the original file or move the private depot aside before retrying. The shared cache stores native objects only.
+
+## Precompile, run and switch back
+
+Use the same choices on every command. In [the example](../examples/pixi-zstd-reuse), the `mapped-*` tasks call the Rust CLI directly. The `reuse-*` tasks still run the Python reference.
+
+```sh
+pixi install --locked -e zstd
+pixi run --as-is -e zstd mapped-sync
+pixi run --as-is -e zstd mapped-instantiate --offline
+pixi run --as-is -e zstd mapped-precompile --offline
+pixi run --as-is -e zstd mapped-check
+```
+
+For other scripts, use `rgv --project app --depot .julia run --reuse Zstd script.jl [args...]`. Put the option before the script. RGV checks the active installation, executable, product and dependency bytes, current Manifest, installed trees, effective preferences and private mapping before launching Julia. It repeats those checks for `sync --locked --reuse Zstd --precompile`. Compiled caches and native build receipts grant no permission to reuse a changed file. The checks assume that another process does not replace files between verification and loading.
+
+After moving the workspace, recreate the attached prefix with Pixi and repeat the mapped restore. A moved mapping cannot authorize a new prefix. Repair the reported input before retrying. No command repairs Pixi or falls back to native downloads on its own.
+
+To prepare for a disconnected switch, run `pixi run --as-is -e zstd restore` while online. This explicitly downloads any missing native objects into the ordinary depot and cache. Later, run `pixi run --as-is -e zstd restore --offline` and `pixi run --as-is -e zstd check`. Without a prepared copy, offline restore reports the missing tree. The private mapping remains available for the next explicit mapped command.
+
+On Linux x86-64 with the CLI on PATH, run `python3 tests/reuse_run.py` to replay the CI checks. Preparation needs Pixi 0.86.0 and network access. The replay uses strace to deny sockets and checks that a control attempt fails.

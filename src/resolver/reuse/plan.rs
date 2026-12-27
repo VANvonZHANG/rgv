@@ -134,6 +134,11 @@ impl Plan {
         }
         for (id, root) in roots {
             let pkg = &lock.packages[id];
+            ensure!(
+                !root.join("deps/build.jl").try_exists()?,
+                "{} requires a native build",
+                pkg.name
+            );
             index(root, Some(*id), &pkg.name, &mut bindings)?;
         }
         for (&tree, record) in &self.selected {
@@ -264,6 +269,38 @@ fn index(root: &Path, id: Option<Uuid>, package: &str, trees: &mut Bindings) -> 
     Ok(())
 }
 
+#[derive(PartialEq)]
+pub(in crate::resolver) enum Use {
+    Restore,
+    Existing,
+}
+
+pub(in crate::resolver) fn revalidate(
+    cli: &crate::Cli,
+    project: &Path,
+    runtime: &mut Runtime,
+    names: &[String],
+) -> Result<()> {
+    let lock = locked::read_for(project, &runtime.version)?
+        .validate(&runtime.version, &runtime.stdlibs)?;
+    let mapping = Mapping::attach(cli, project, &lock, runtime, names, Use::Existing)?;
+    let path = mapping.depot.join("artifacts/Overrides.toml");
+    ensure!(
+        path.canonicalize().is_ok_and(|p| p == path)
+            && path.is_file()
+            && fs::read(&path)? == mapping.plan.contents()?.as_bytes(),
+        "missing or changed private mapping at {}. Repeat the locked restore with the same --reuse choices",
+        path.display()
+    );
+    let required = lock.packages.keys().copied().collect();
+    let (depots, roots) = install::verify_installed(runtime, project, &lock, &required, true)?;
+    ensure!(
+        depots == runtime.depots,
+        "unexpected build depot in reuse plan"
+    );
+    mapping.plan.check(project, &lock, &depots[1..], &roots)
+}
+
 pub(in crate::resolver) struct Mapping {
     plan: Plan,
     project: PathBuf,
@@ -271,12 +308,13 @@ pub(in crate::resolver) struct Mapping {
 }
 
 impl Mapping {
-    pub(in crate::resolver) fn prepare(
+    pub(in crate::resolver) fn attach(
         cli: &crate::Cli,
         project: &Path,
         lock: &LockedEnvironment,
         runtime: &mut Runtime,
         names: &[String],
+        mode: Use,
     ) -> Result<Self> {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::DirBuilderExt;
@@ -295,7 +333,13 @@ impl Mapping {
         let mut depot = project.to_owned();
         for name in [".rgv", "reuse", &id] {
             depot.push(name);
-            if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&depot) {
+            if mode == Use::Existing {
+                ensure!(
+                    depot.symlink_metadata().is_ok_and(|m| m.is_dir()),
+                    "missing private mapping in {}. Repeat the locked restore with --reuse",
+                    depot.display()
+                );
+            } else if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&depot) {
                 ensure!(
                     e.kind() == std::io::ErrorKind::AlreadyExists
                         && depot.symlink_metadata()?.is_dir(),
