@@ -78,6 +78,10 @@ struct Restore {
     #[arg(long, requires = "locked")]
     allow_build_scripts: bool,
 
+    /// Reuse a verified Pixi Artifact for this project. Requires --locked.
+    #[arg(long, requires = "locked", value_name = "ARTIFACT")]
+    reuse: Vec<String>,
+
     /// Include a lazy Artifact. Requires --locked and can be repeated.
     #[arg(long, requires = "locked", value_name = "PACKAGE:NAME")]
     prefetch_artifact: Vec<ArtifactRequest>,

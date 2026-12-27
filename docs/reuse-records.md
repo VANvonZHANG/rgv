@@ -8,7 +8,7 @@ Like [Pixi's mapping sources](https://github.com/prefix-dev/pixi/blob/v0.86.0/cr
 
 ## Reproduce the comparison
 
-Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, strace and GNU binutils. Run these commands at the repository root.
+Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler and GNU binutils. Run these commands at the repository root.
 
 ```sh
 cargo +1.92.0 build --locked
@@ -61,3 +61,16 @@ After the Julia sources are available locally, run `rgv --project app reuse plan
 Julia 1.12.7 expands a UUID and name override to tree hashes when the package loads. In the [reference test](../tests/reuse_overrides.py), that changed a second platform and made the result for a shared tree depend on import order. RGV targets only the selected tree. Every consumer of that tree still sees the override, including hash aliases. RGV scans all platform declarations in the project and locked sources and rejects other owners, incoming chains and competing overrides. A higher priority reset removes the lower priority override. Ordinary native commands retain Julia's existing override behavior.
 
 The planner rejects dynamic selectors whose aliases it cannot determine, local wrapper overrides, product path preferences and dynamic loader overrides. A path preference can split one wrapper between a native library and Pixi executables. The error names the conflicting input so you can keep using native Artifacts without changing preferences.
+
+## Restore a locked project
+
+In an installed example workspace, choose the provider on each command.
+
+```sh
+pixi run --as-is -e zstd rgv --project app --depot .julia sync --locked --reuse Zstd
+pixi run --as-is -e zstd rgv --project app --depot .julia instantiate --locked --reuse Zstd
+```
+
+Both commands retain the Julia packages in the Manifest. They verify the source trees and all bindings before requesting Artifacts. A missing or altered provider stops the restore. Omit `--reuse Zstd` to restore native Artifacts. Projects requiring build scripts or dynamic selectors need the native path and its usual permissions.
+
+RGV puts a private depot first, under `app/.rgv/reuse/`. Its key includes the project location, Manifest and complete tree mapping with the absolute prefix. Keep this directory out of version control. The ordinary depots remain available for reads. Concurrent writers publish a complete file without replacing an existing one. A conflicting file is an error. Restore the original file or move the private depot aside before retrying. The shared cache stores native objects only.

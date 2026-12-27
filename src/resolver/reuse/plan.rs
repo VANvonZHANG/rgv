@@ -56,12 +56,13 @@ pub(crate) fn plan(cli: &crate::Cli, project: &Path, names: &[String]) -> Result
         };
         roots.insert(id, path);
     }
-    plan.check(project, &lock, &runtime, &roots)?;
+    plan.check(project, &lock, &runtime.depots, &roots)?;
     plan.contents()
 }
 
 pub(super) struct Plan {
     prefix: PathBuf,
+    julia: String,
     selected: BTreeMap<ObjectId, Record>,
 }
 
@@ -104,6 +105,7 @@ impl Plan {
         );
         Ok(Self {
             prefix: active.prefix.clone(),
+            julia: runtime.version.to_string(),
             selected,
         })
     }
@@ -121,10 +123,10 @@ impl Plan {
         &self,
         project: &Path,
         lock: &LockedEnvironment,
-        runtime: &Runtime,
+        depots: &[PathBuf],
         roots: &BTreeMap<Uuid, PathBuf>,
     ) -> Result<()> {
-        let overrides = Overrides::load(&runtime.depots)?;
+        let overrides = Overrides::load(depots)?;
         let mut bindings = Bindings::new();
         for dir in environment::workspace_dirs(project)? {
             self.check_preferences(&dir)?;
@@ -157,7 +159,7 @@ impl Plan {
                 arch: "x86_64",
                 os: "linux",
                 libc: "glibc",
-                julia_version: &runtime.version.to_string(),
+                julia_version: &self.julia,
                 tags: &|| anyhow::bail!("unverified platform tags"),
                 allow_build_scripts: false,
                 selector: None,
@@ -260,4 +262,112 @@ fn index(root: &Path, id: Option<Uuid>, package: &str, trees: &mut Bindings) -> 
         break;
     }
     Ok(())
+}
+
+pub(in crate::resolver) struct Mapping {
+    plan: Plan,
+    project: PathBuf,
+    depot: PathBuf,
+}
+
+impl Mapping {
+    pub(in crate::resolver) fn prepare(
+        cli: &crate::Cli,
+        project: &Path,
+        lock: &LockedEnvironment,
+        runtime: &mut Runtime,
+        names: &[String],
+    ) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::DirBuilderExt;
+        let active = Active::read(cli)?;
+        let plan = Plan::select(&active, lock, runtime, names)?;
+        ensure!(
+            !project.starts_with(&active.prefix),
+            "cannot write a project depot inside the Pixi prefix"
+        );
+        let mut key = Sha256::new();
+        key.update(project.as_os_str().as_encoded_bytes());
+        key.update([0]);
+        key.update(Sha256::digest(fs::read(&lock.manifest)?));
+        key.update(plan.contents()?);
+        let id = format!("{:x}", key.finalize());
+        let mut depot = project.to_owned();
+        for name in [".rgv", "reuse", &id] {
+            depot.push(name);
+            if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&depot) {
+                ensure!(
+                    e.kind() == std::io::ErrorKind::AlreadyExists
+                        && depot.symlink_metadata()?.is_dir(),
+                    "unsafe private depot {}: {e}",
+                    depot.display()
+                );
+            }
+        }
+        ensure!(
+            !runtime
+                .depots
+                .iter()
+                .any(|d| d.canonicalize().is_ok_and(|d| d == depot)),
+            "private depot already in Julia depot path"
+        );
+        runtime.depots.insert(0, depot.clone());
+        Ok(Self {
+            plan,
+            project: project.to_owned(),
+            depot,
+        })
+    }
+
+    pub(in crate::resolver) fn provider(&self, tree: ObjectId) -> Option<&Path> {
+        self.plan
+            .selected
+            .contains_key(&tree)
+            .then_some(&self.plan.prefix)
+    }
+
+    pub(in crate::resolver) fn publish(
+        &self,
+        lock: &LockedEnvironment,
+        depots: &[PathBuf],
+        roots: &BTreeMap<Uuid, PathBuf>,
+    ) -> Result<()> {
+        use std::io::Write;
+        ensure!(
+            depots.first() == Some(&self.depot),
+            "private depot must be first"
+        );
+        self.plan.check(&self.project, lock, &depots[1..], roots)?;
+        let contents = self.plan.contents()?;
+        let dir = self.depot.join("artifacts");
+        fs::create_dir_all(&dir)?;
+        ensure!(
+            dir.canonicalize()? == dir,
+            "linked private artifacts directory"
+        );
+        let path = dir.join("Overrides.toml");
+        for depot in &depots[1..] {
+            ensure!(
+                !depot
+                    .join("artifacts")
+                    .canonicalize()
+                    .is_ok_and(|other| other == dir),
+                "private override also visible in {}",
+                depot.display()
+            );
+        }
+        let mut stage = tempfile::NamedTempFile::new_in(&dir)?;
+        stage.write_all(contents.as_bytes())?;
+        stage.as_file().sync_all()?;
+        if let Err(e) = fs::hard_link(stage.path(), &path) {
+            ensure!(
+                e.kind() == std::io::ErrorKind::AlreadyExists
+                    && path.symlink_metadata()?.is_file()
+                    && fs::read(&path)? == contents.as_bytes(),
+                "conflicting or unavailable private mapping {}: {e}",
+                path.display()
+            );
+        }
+        Ok(())
+    }
 }

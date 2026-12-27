@@ -345,7 +345,7 @@ pub(crate) fn inspect(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_env = "gnu"
 ))]
-mod plan;
+pub(super) mod plan;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
