@@ -206,6 +206,11 @@ impl Record {
         ensure!(
             pkg.version.to_string() == expected.version
                 && pkg.build == expected.build
+                && pkg
+                    .build
+                    .as_str()
+                    .ends_with(&format!("_{}", pkg.build_number))
+                && pkg.noarch.is_none()
                 && pkg.subdir == self.subdir
                 && url == format!("{}/{}/{archive}", self.channel, self.subdir),
             "unverified {name} {} {}, expected {archive}",

@@ -51,12 +51,8 @@ pub(super) fn verify(prefix: &Path, record: &Record) -> Result<()> {
                         == format!("{name}-{}-{}.conda", package.version, package.build)
                     && repo.channel.as_deref() == Some(&format!("{}/", record.channel))
                     && package.arch.as_ref() == Some(&record.target.arch)
-                    && package.platform.as_ref() == Some(&record.target.os)
-                    && package
-                        .build
-                        .as_str()
-                        .ends_with(&format!("_{}", package.build_number)),
-                "unexpected filename, channel, target or build number in {}",
+                    && package.platform.as_ref() == Some(&record.target.os),
+                "unexpected filename, channel, or target in {}",
                 path.display()
             );
         }

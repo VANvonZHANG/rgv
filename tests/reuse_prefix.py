@@ -129,6 +129,11 @@ def locks(workspace, env, other):
         verify(workspace, env, "linux-64")
     digest = "47d682b9f6d6ec9eb1a6e6c3e75ea6273e899e78fb7fc59f81d39745009fbc60"
     assert digest in active
+    for field in ("build_number: 9", "noarch: python"):
+        with removed(lock, workspace.parent):
+            old = f"  sha256: {digest}"
+            lock.write_text(before + "  zstd:\n" + active.replace(old, f"  {field}\n{old}"))
+            verify(workspace, env, "unverified zstd")
     with removed(lock, workspace.parent):
         lock.write_text(before + "  zstd:\n" + active.replace(digest, "0" * 64))
         verify(workspace, env, "SHA-256")
