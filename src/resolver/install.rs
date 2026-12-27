@@ -29,7 +29,7 @@ pub(super) mod artifacts;
 pub(crate) mod builds;
 mod git;
 pub(super) use git::git_package;
-mod overrides;
+pub(super) mod overrides;
 #[cfg(test)]
 mod tests;
 mod tree;

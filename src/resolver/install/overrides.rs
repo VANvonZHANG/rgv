@@ -8,7 +8,7 @@ use toml::{Table, Value};
 use uuid::Uuid;
 
 #[derive(Default)]
-pub(super) struct Overrides {
+pub(in crate::resolver) struct Overrides {
     hashes: BTreeMap<ObjectId, Destination>,
     packages: BTreeMap<Uuid, BTreeMap<String, Destination>>,
 }
@@ -20,7 +20,7 @@ pub(super) enum Destination {
 }
 
 impl Overrides {
-    pub(super) fn load(depots: &[PathBuf]) -> Result<Self> {
+    pub(in crate::resolver) fn load(depots: &[PathBuf]) -> Result<Self> {
         let mut overrides = Self::default();
         for depot in depots.iter().rev() {
             let path = depot.join("artifacts/Overrides.toml");
@@ -31,6 +31,39 @@ impl Overrides {
             }
         }
         Ok(overrides)
+    }
+
+    pub(in crate::resolver) fn check_reuse(
+        &self,
+        uuid: Uuid,
+        name: &str,
+        tree: ObjectId,
+    ) -> Result<()> {
+        ensure!(
+            !self
+                .packages
+                .get(&uuid)
+                .is_some_and(|bindings| bindings.contains_key(name)),
+            "conflicting package override for {uuid} {name}"
+        );
+        for source in self.hashes.keys() {
+            let mut current = *source;
+            let mut seen = BTreeSet::new();
+            while let Some(Destination::Tree(next)) = self.hashes.get(&current) {
+                ensure!(seen.insert(current), "Artifact override cycle at {current}");
+                current = *next;
+            }
+        }
+        ensure!(
+            !self.hashes.contains_key(&tree)
+                && !self
+                    .hashes
+                    .values()
+                    .chain(self.packages.values().flat_map(|p| p.values()))
+                    .any(|dest| matches!(dest,Destination::Tree(t) if *t==tree)),
+            "conflicting override for {name} tree {tree}"
+        );
+        Ok(())
     }
 
     fn read(&mut self, path: &Path) -> Result<()> {
