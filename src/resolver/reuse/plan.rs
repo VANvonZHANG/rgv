@@ -174,38 +174,57 @@ impl Plan {
 
     fn check_preferences(&self, dir: &Path) -> Result<()> {
         let project = environment::project_file(dir).context("missing project")?;
-        let local = ["JuliaLocalPreferences.toml", "LocalPreferences.toml"].map(|p| dir.join(p));
-        let mut sources = vec![project];
-        for file in local {
-            if file.try_exists()? {
-                sources.push(file);
+        let config: Table = toml::from_str(&fs::read_to_string(&project)?)?;
+        let check = |path: &Path, prefs: &Table| -> Result<()> {
+            for (name, values) in prefs {
+                for record in self.selected.values() {
+                    if !record.preference_name(&config, name) {
+                        continue;
+                    }
+                    let values = values.as_table().context("invalid JLL preferences")?;
+                    for product in &record.products {
+                        let key = format!("{}_path", product.name);
+                        ensure!(
+                            !values.contains_key(&key),
+                            "conflicting {name} {key} in {}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+            Ok(())
+        };
+        if let Some(exported) = config.get("preferences") {
+            check(
+                &project,
+                exported.as_table().context("invalid project preferences")?,
+            )?;
+        }
+        for name in ["JuliaLocalPreferences.toml", "LocalPreferences.toml"] {
+            let path = dir.join(name);
+            if path.try_exists()? {
+                check(&path, &toml::from_str(&fs::read_to_string(&path)?)?)?;
                 break;
             }
         }
-        for (index, path) in sources.iter().enumerate() {
-            let input: Table = toml::from_str(&fs::read_to_string(path)?)?;
-            let table = if index == 0 {
-                input.get("preferences").and_then(|v| v.as_table())
-            } else {
-                Some(&input)
-            };
-            for r in self.selected.values() {
-                let Some(values) = table.and_then(|t| t.get(&r.wrapper.name)) else {
-                    continue;
-                };
-                let values = values.as_table().context("invalid JLL preferences")?;
-                for product in &r.products {
-                    let key = format!("{}_path", product.name);
-                    ensure!(
-                        !values.contains_key(&key),
-                        "conflicting {} {key} in {}",
-                        r.wrapper.name,
-                        path.display()
-                    );
-                }
-            }
-        }
         Ok(())
+    }
+}
+
+impl Record {
+    fn preference_name(&self, project: &Table, name: &str) -> bool {
+        let matches = |value: &toml::Value| {
+            value.as_str().and_then(|id| id.parse().ok()) == Some(self.wrapper.uuid)
+        };
+        name == self.wrapper.name
+            || (project.get("name").and_then(|v| v.as_str()) == Some(name)
+                && project.get("uuid").is_some_and(matches))
+            || ["deps", "weakdeps", "extras"].iter().any(|section| {
+                project
+                    .get(*section)
+                    .and_then(|table| table.get(name))
+                    .is_some_and(matches)
+            })
     }
 }
 

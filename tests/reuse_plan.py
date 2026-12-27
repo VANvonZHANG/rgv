@@ -20,21 +20,27 @@ OTHER = "1" * 40
 CHAIN = "2" * 40
 
 
+def rewrite_project(project, deps):
+    manifest = project.with_name("Manifest.toml")
+    project.write_text("[deps]\n" + "".join(f'{name} = "{deps[name]}"\n' for name in sorted(deps)))
+    identity = "".join(f"{name}={deps[name]}\n" for name in sorted(deps))
+    identity += "\n\n" + "".join(f"{name}=*\n" for name in sorted(deps))
+    new_hash = hashlib.sha1(identity.encode()).hexdigest()
+    original = manifest.read_text()
+    manifest.write_text(original.replace(tomllib.loads(original)["project_hash"], new_hash))
+
+
 def add_alias(workspace):
     package = workspace / "Alias_jll"
     (package / "src").mkdir(parents=True)
     (package / "src/Alias_jll.jl").write_text('error("do not load Alias_jll")\n')
     (package / "Project.toml").write_text(f'name = "Alias_jll"\nuuid = "{ALIAS}"\nversion = "1.0.0"\n')
     project = workspace / "app/Project.toml"
-    manifest = workspace / "app/Manifest.toml"
     deps = tomllib.loads(project.read_text())["deps"]
     deps["Alias_jll"] = ALIAS
-    project.write_text("[deps]\n" + "".join(f'{name} = "{deps[name]}"\n' for name in sorted(deps)))
-    identity = "".join(f"{name}={deps[name]}\n" for name in sorted(deps))
-    identity += "\n\n" + "".join(f"{name}=*\n" for name in sorted(deps))
-    new_hash = hashlib.sha1(identity.encode()).hexdigest()
-    original = manifest.read_text()
-    manifest.write_text(original.replace(tomllib.loads(original)["project_hash"], new_hash) + f"""
+    rewrite_project(project, deps)
+    manifest = project.with_name("Manifest.toml")
+    manifest.write_text(manifest.read_text() + f"""
 [[deps.Alias_jll]]
 uuid = "{ALIAS}"
 path = "../Alias_jll"
@@ -114,6 +120,24 @@ def check(root):
         plan(error="override")
         override.rmdir()
         assert plan() == expected
+
+        manifest = project / "Manifest.toml"
+        project_files = config.read_bytes(), manifest.read_bytes()
+        deps = tomllib.loads(config.read_text())["deps"]
+        wrapper = deps.pop("Zstd_jll")
+        rewrite_project(config, deps)
+        with config.open("a") as out:
+            out.write(f'\n[extras]\nOtherZstd = "{wrapper}"\n')
+        plan()
+        preference = project / "LocalPreferences.toml"
+        preference.write_text("[OtherZstd]\n" + conflict)
+        plan(error="OtherZstd libzstd_path")
+        preference.unlink()
+        with config.open("a") as out:
+            out.write("\n[preferences.OtherZstd]\n" + conflict)
+        plan(error="OtherZstd libzstd_path")
+        config.write_bytes(project_files[0])
+        manifest.write_bytes(project_files[1])
 
         declaration = add_alias(workspace)
         plan()
