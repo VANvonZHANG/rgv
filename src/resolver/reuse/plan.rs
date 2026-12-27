@@ -10,6 +10,7 @@ use crate::resolver::{
 };
 use anyhow::{Context, Result, ensure};
 use gix_hash::ObjectId;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -17,6 +18,15 @@ use std::{
 };
 use toml::Table;
 use uuid::Uuid;
+
+// Manifest SHA-256 and the reviewed record digests in Artifact tree order.
+const COMBINATIONS: &[(&str, &[&str])] = &[(
+    "bfdbd5a343ca9a1f1cb1ca1802e6ce81f24e741eca03558a40bc181ca61a5ed2",
+    &[
+        "59d07bc336cf57be59aae062471371e12dec68ecff201dc2f4543cdb9c48ccf2",
+        "2f2043529d54d2db97de83f231e6b7347df750919267e57b9c907c07a2cead23",
+    ],
+)];
 
 type Bindings = BTreeMap<ObjectId, Vec<(Option<Uuid>, String, String)>>;
 
@@ -99,10 +109,19 @@ impl Plan {
                 "duplicate requested tree for {name}"
             );
         }
-        ensure!(
-            selected.len() == 1,
-            "unqualified combination of requested Artifacts"
-        );
+        if selected.len() != 1 {
+            let manifest = format!("{:x}", Sha256::digest(fs::read(&lock.manifest)?));
+            ensure!(
+                COMBINATIONS.iter().any(|(digest, approvals)| {
+                    *digest == manifest
+                        && selected
+                            .values()
+                            .map(|r| r.approval.as_str())
+                            .eq(approvals.iter().copied())
+                }),
+                "unqualified combination of requested Artifacts for Manifest {manifest}. Choose a single reviewed provider or restore natively"
+            );
+        }
         Ok(Self {
             prefix: active.prefix.clone(),
             julia: runtime.version.to_string(),
@@ -329,7 +348,6 @@ impl Mapping {
         names: &[String],
         mode: Use,
     ) -> Result<Self> {
-        use sha2::{Digest, Sha256};
         use std::os::unix::fs::DirBuilderExt;
         let active = Active::read(cli)?;
         let plan = Plan::select(&active, lock, runtime, names)?;
@@ -343,6 +361,9 @@ impl Mapping {
         key.update([0]);
         key.update(Sha256::digest(fs::read(&lock.manifest)?));
         key.update(plan.contents()?);
+        for record in plan.selected.values() {
+            key.update(&record.approval);
+        }
         let id = format!("{:x}", key.finalize());
         let mut depot = project.to_owned();
         for name in [".rgv", "reuse", &id] {
