@@ -135,7 +135,17 @@ enum Julia {
 }
 
 #[derive(Subcommand)]
+enum Reuse {
+    /// Print the bundled qualification records as JSON without inspecting a project.
+    Records,
+}
+
+#[derive(Subcommand)]
 enum Action {
+    /// Inspect reviewed Pixi builds for Julia Artifacts.
+    #[command(subcommand)]
+    Reuse(Reuse),
+
     /// Create a Julia project in a new or empty directory without launching Julia.
     Init {
         /// Project directory. Defaults to --project or the current directory.
@@ -290,6 +300,14 @@ impl Cli {
     }
 
     fn execute(&mut self) -> Result<ExitCode, String> {
+        if let Action::Reuse(Reuse::Records) = &self.action {
+            let records = resolver::reuse::records().map_err(|e| format!("{e:#}"))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&records).map_err(|e| e.to_string())?
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
         if let Action::Init { dir } = &self.action {
             let dir = dir.as_deref().unwrap_or(&self.project);
             init(dir).map_err(|e| format!("initialize {}: {e}", dir.display()))?;

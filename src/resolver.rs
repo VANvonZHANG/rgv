@@ -31,6 +31,7 @@ mod precompile;
 mod provision;
 mod registry;
 mod resolvo;
+pub(crate) mod reuse;
 mod runtime;
 #[cfg(test)]
 mod tests;

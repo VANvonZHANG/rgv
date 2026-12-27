@@ -1,6 +1,8 @@
 """Compare two locked Pixi builds with the native Zstd_jll 1.5.7+2 Artifact."""
 
+import argparse
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +20,10 @@ from pixi import inventory, pixi, readonly
 
 FIXTURE = ROOT / "examples/pixi-zstd-reuse"
 sys.path.insert(0, str(FIXTURE))
-from verify import ARTIFACT, PACKAGES, UUID, WRAPPER
+from verify import ARTIFACT, FILES, LINKS, PACKAGES, UUID, WRAPPER
+
+
+RECORD = ROOT / "src/resolver/reuse/zstd.json"
 
 
 def objects():
@@ -60,9 +65,63 @@ def compare_abi(root, native, candidate):
     for origin in (native, candidate):
         lib = origin / "lib"
         dynamic = subprocess.check_output(["readelf", "-d", lib / "libzstd.so"], text=True)
-        assert "(SONAME)" in dynamic and "[libzstd.so.1]" in dynamic
-        assert set(re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic)) == {"libpthread.so.0", "libc.so.6"}
+        soname, = re.findall(r"\(SONAME\).*?\[(.*?)\]", dynamic)
+        needed = sorted(re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic))
+        assert soname == "libzstd.so.1" and needed == ["libc.so.6", "libpthread.so.0"]
         subprocess.run([probe, lib], env=dict(os.environ, LD_LIBRARY_PATH=str(lib)), check=True)
+    command = subprocess.check_output(["readelf", "-d", candidate / "bin/zstd"], text=True)
+    command_needed = sorted(re.findall(r"\(NEEDED\).*?\[(.*?)\]", command))
+    assert command_needed == [*needed, "libz.so.1", "libzstd.so.1"]
+    return dict(soname=soname, needed=needed, command_needed=command_needed)
+
+
+def exports(prefix):
+    output = subprocess.check_output(["nm", "-D", "--defined-only", prefix / "lib/libzstd.so"],
+                                     text=True)
+    return {line.split()[-1] for line in output.splitlines()}
+
+
+def qualification(workspace, depot, prefix, evidence):
+    deps = tomllib.loads((workspace / "app/Manifest.toml").read_text())["deps"]
+
+    def package(name):
+        entry, = deps[name]
+        return dict(name=name, uuid=entry["uuid"], version=entry["version"], tree=entry["git-tree-sha1"])
+
+    artifacts, = depot.glob("packages/Zstd_jll/*/Artifacts.toml")
+    bindings = tomllib.loads(artifacts.read_text())["Zstd"]
+    binding, = [b for b in bindings if b["git-tree-sha1"] == ARTIFACT]
+    target = {key: binding[key] for key in ("os", "arch", "libc")}
+    source = (artifacts.parent / "src/wrappers/x86_64-linux-gnu.jl").read_text()
+    products = [dict(name=name, path=path, kind=kind) for kind, name, path in
+                re.findall(r'@init_(\w+)_product\(\s*(\w+),\s*"([^"]+)"', source)]
+    assert len(products) == 3 and {p["name"] for p in products} == {"libzstd", "zstd", "zstdmt"}
+
+    meta = prefix / "conda-meta"
+    pixi_info = json.loads((meta / "pixi").read_bytes())
+    assert pixi_info["pixi_version"] == "0.86.0"
+    packages = []
+    for archive in sorted(PACKAGES):
+        record = json.loads((meta / f"{archive}.json").read_bytes())
+        packages.append({k: record[k] for k in ("name", "version", "build", "sha256", "depends")})
+    files = []
+    for relative in sorted(FILES.keys() | LINKS.keys()):
+        path = prefix / relative
+        owner, digest = FILES[str(path.resolve(strict=True).relative_to(prefix))]
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+        entry = dict(path=relative, owner=owner, sha256=digest)
+        if path.is_symlink():
+            entry.update(kind="link", target=str(path.readlink()))
+        else:
+            entry.update(kind="executable" if relative.startswith("bin/") else "library")
+        files.append(entry)
+
+    return dict(schema=1, pixi=pixi_info["pixi_version"], target=target,
+                artifact=dict(name="Zstd", tree=ARTIFACT), wrapper=package("Zstd_jll"),
+                support=[package(name) for name in ("JLLWrappers", "Preferences", "TranscodingStreams")],
+                consumers=[package("CodecZstd")], channel="https://conda.anaconda.org/conda-forge",
+                subdir=pixi_info["resolved_platform"]["subdir"], packages=packages, files=files,
+                products=products, evidence=evidence)
 
 
 def compare(root, mirror):
@@ -78,6 +137,7 @@ def compare(root, mirror):
     for package, digest in PACKAGES.items():
         assert f"/{package}.conda\n  sha256: {digest}\n" in lock
     rejected = json.loads((negative / "conda-meta/zstd-1.6.0-h5c3369b_0.json").read_bytes())
+    assert (rejected["name"], rejected["version"], rejected["build"]) == ("zstd", "1.6.0", "h5c3369b_0")
     assert rejected["sha256"] == "9be09472e95d66a2785b4cea74e7705b3da1e31202d5fcf6127aaa4d8557eb61"
     symbols = root / "native.exports"
     with ExitStack() as stack:
@@ -104,22 +164,43 @@ def compare(root, mirror):
                 assert sorted(requests) == sorted(objects())
                 assert f"/package/{UUID}/{WRAPPER}" in requests
                 native = depot / "artifacts" / ARTIFACT
-                compare_abi(root, native, candidate)
-                exports = subprocess.check_output(["nm", "-D", "--defined-only", native / "lib/libzstd.so"],
-                                                  text=True)
-                names = sorted(line.split()[-1] for line in exports.splitlines())
-                assert len(set(names)) == 189
-                symbols.write_text("".join(f"{name}\n" for name in names))
+                evidence = compare_abi(root, native, candidate)
+                names = exports(native)
+                assert len(names) == 189 and names <= exports(candidate)
+                missing = sorted(names - exports(negative))
+                assert missing == ["ZSTD_copyCCtx", "ZSTD_copyDCtx"]
+                symbols.write_text("".join(f"{name}\n" for name in sorted(names)))
+                evidence.update(source="tests/pixi_zstd_compat.py", symbols=len(names),
+                                exports_sha256=hashlib.sha256(symbols.read_bytes()).hexdigest(),
+                                rejected=dict(version=rejected["version"], build=rejected["build"],
+                                              sha256=rejected["sha256"], missing=missing))
             else:
                 assert not requests, requests
             requests.clear()
-            subprocess.run([*cli, "run", workspace / "app/check.jl", mode, symbols], env=env, check=True)
+            output = subprocess.check_output([*cli, "run", workspace / "app/check.jl", mode, symbols],
+                                             env=env, text=True)
+            print(output, end="", flush=True)
+            assert "CodecZstd, zstd and zstdmt matched all 256 bytes" in output.splitlines()
+        evidence["roundtrip_bytes"] = 256
+        record = qualification(workspace, root / "depots/native", candidate, evidence)
         assert before == [(snapshot(w), inventory(p)) for w, p in ((workspace, candidate), (control, negative))]
+        return record
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--emit", type=Path, help="Write a new candidate record for review")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Qualification requires Python assertions")
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         mirror = root / "mirror"
         prepare(mirror)
-        compare(root, mirror)
+        record = compare(root, mirror)
+    data = (json.dumps(record, indent=2) + "\n").encode()
+    if args.emit:
+        with args.emit.open("xb") as stream:
+            stream.write(data)
+    else:
+        assert RECORD.read_bytes() == data, "Zstd qualification changed. Run with --emit PATH and review the diff."
