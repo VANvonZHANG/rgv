@@ -22,7 +22,22 @@ R and G stand for red and green in Julia's three-dot icon. We chose V for *viole
 
 ## Build and run
 
-Build with Rust 1.92 or later, a C and C++ toolchain, and CMake. Julia 1.12 writes Manifest 2.0 and Julia 1.13 writes Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64).
+The [v0.2.0 release](https://github.com/VANvonZHANG/rgv/releases/tag/v0.2.0) includes Linux binaries built and tested on Ubuntu 24.04 for x86-64 and ARM64. Download and verify the CLI in an empty directory. Julia is installed separately.
+
+```sh
+(
+  set -eu
+  base=https://github.com/VANvonZHANG/rgv/releases/download/v0.2.0
+  name="rgv-v0.2.0-$(uname -m)-unknown-linux-gnu"
+  curl -fLO "$base/$name.tar.gz"
+  curl -fLO "$base/SHA256SUMS"
+  awk -v file="$name.tar.gz" '$2 == file' SHA256SUMS | sha256sum --check -
+  tar -xzf "$name.tar.gz"
+  "./$name/rgv" --version
+)
+```
+
+Put the extracted `rgv` executable on your `PATH`. To build from source, use Rust 1.92 or later, a C and C++ toolchain, and CMake. Julia 1.12 writes Manifest 2.0 and Julia 1.13 writes Manifest 2.1. Native locked restores support Julia 1.12 and 1.13 on Linux with glibc (x86-64 or ARM64).
 
 When Pixi sets `PIXI_ENVIRONMENT_NAME`, RGV uses `$CONDA_PREFIX/bin/julia` even if another Julia comes first on `PATH`. An explicit `--julia` or `--channel` must resolve to a Julia executable inside that prefix. If Julia is missing, install it with Pixi. A plain Conda environment keeps the standalone selection rules below.
 
