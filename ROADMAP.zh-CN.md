@@ -61,7 +61,7 @@ sha256sum -c "$work/inputs.sha256"
 
 ## 3. 后续里程碑与依赖
 
-B1 至 B15、C7、D1 至 D5、E1 至 E3 和 [F1 至 F5](#f--julia-预热与-pkg-退出) 均已完成。E4 已完成单个 Zstd 构建的按需复用。E5 仍为可选项。
+B1 至 B15、C7、D1 至 D5、E1 至 E3 和 [F1 至 F5](#f--julia-预热与-pkg-退出) 均已完成。E4 已完成单个 Zstd 构建的按需复用。G 计划将该实验推广到其他项目和构建。E5 仍为可选项。
 
 D1 让 Pixi 任务和官方 Julia 安装器可以分别推进。Pixi 离线验收和 D5 使用不同的锁。通用项目锁定 `Zstd_jll 1.5.7+2`，[D5 样例](zstd-smoke/Manifest.toml)保留 `1.5.7+1`。
 
@@ -189,7 +189,7 @@ rgv remove CSV
 
 **E6 配置。** 由各项目显式选择。在 Pixi 任务中设置 `JULIA_CONDAPKG_BACKEND=Null`，并用 `JULIA_PYTHONCALL_EXE` 指向所选环境的 Python。在 `PATH` 中放入另一套 Python 进行测试。指定的解释器缺失或不兼容时，报错并停止，不切换解释器或另装环境。`pixi.lock` 和 Julia Manifest 均须逐字节保持不变。
 
-**E6 后续候选。** 评估用 `PYTHON` 配置 [PyCall](https://github.com/JuliaPy/PyCall.jl/blob/v1.97.0/deps/build.jl)，通过项目偏好设置指定 [RCall](https://juliainterop.github.io/RCall.jl/stable/installation/)（`Rhome`、`libR`）和 [HDF5](https://juliaio.github.io/HDF5.jl/stable/)（`libhdf5`、`libhdf5_hl`）使用的库。机器相关路径仅存于本地，保留用户已有设置。即便 Pixi 已提供外部软件，也不能修改或跳过必要的 `deps/build.jl`，执行前仍须获得[显式授权](README.md#run-trusted-julia-build-scripts)。JLL 覆盖仍由 E4 处理。
+**E6 后续候选。** 评估用 `PYTHON` 配置 [PyCall](https://github.com/JuliaPy/PyCall.jl/blob/v1.97.0/deps/build.jl)，通过项目偏好设置指定 [RCall](https://juliainterop.github.io/RCall.jl/stable/installation/)（`Rhome`、`libR`）和 [HDF5](https://juliaio.github.io/HDF5.jl/stable/)（`libhdf5`、`libhdf5_hl`）使用的库。机器相关路径仅存于本地，保留用户已有设置。即便 Pixi 已提供外部软件，也不能修改或跳过必要的 `deps/build.jl`，执行前仍须获得[显式授权](README.md#run-trusted-julia-build-scripts)。E4 记录 Zstd 示例，G 负责通用的 JLL 映射。
 
 **职责。** Conda 需求只在 Pixi 工作区声明。RGV 不往 Pixi 环境安装包，也不从 Julia 依赖中汇总另一套 Conda 约束。已有 JLL 默认使用原生 Artifact。仅凭包名、文件或版本相同无法证明兼容。[二进制复用条件](docs/native-design.md#native-libraries-and-jlls)
 
@@ -243,6 +243,22 @@ CI 单独检查下一个可用的候选发布版和 Nightly。两者只预警，
 - **离线验证。** 测试从外部阻断网络，用主动连接确认拦截生效。恢复、预编译和运行期间联网尝试次数均为零。每组使用空的首个可写 depot，记录可执行路径、版本、Manifest 摘要和后端。Pixi 前缀保持只读，`pixi.lock` 不变。预热前后项目和锁文件逐字节一致。
 - **Pkg 审计。** 测试跟踪了子进程参数、模块加载事件，以及每个受管理的 Julia 进程启动和退出时的模块。对不依赖 Pkg 的项目，即使遇到依赖冲突、对象损坏或不支持的钩子，也未发现导入或调用 Pkg。独立测试验证了备齐按需资源后的离线行为，并分别确认了由 `LazyArtifacts`、用户脚本和可信选择脚本发起的 Pkg 导入。
 - **性能。** [报告和原始数据](https://github.com/VANvonZHANG/rgv/blob/8ed99f02e476daea44eed8f6dc7be7cf268055e5/profiles/precompile/base.md)对照了 Julia 1.13.2 上的 Pkg、F2 前的两个 RGV 版本和改用 Base 的新 CLI。每种配置运行五次。热缓存和共享缓存下的 80 次测量均未改变缓存内容。报告列出了冷缓存、热缓存和共享缓存下的预编译耗时、首次正确运行耗时、峰值内存、新增缓存字节数和 Julia 启动次数的中位数与范围。
+
+### G · 在不同 Julia 项目中复用经验证的 Pixi 二进制文件
+
+**计划中。** E4 已验证[一个 Zstd 构建](examples/pixi-zstd-reuse/README.md)可以提供 JLL 所需的文件。G 让项目查看现有 Pixi 环境、显式选择已验证的构建，并能切回原生 Artifact。首批限于 Linux x86-64、glibc、Julia 1.12.7 和工作区内的 Pixi 0.86.0 环境。无需先做 E5。
+
+[Pixi 将 Conda 包映射到 PyPI 发行包](https://github.com/prefix-dev/pixi/blob/v0.86.0/docs/concepts/conda_pypi.md#solvers)，再让 uv 求解剩余依赖。RGV 借鉴它记录[映射来源](https://github.com/prefix-dev/pixi/blob/v0.86.0/crates/pypi_mapping/src/lib.rs)和报告冲突的方式。Julia Manifest 仍决定使用哪个 JLL 包装器。选定目标平台的 Artifact 后，RGV 才能判断锁定的 Conda 文件能否提供**该 Artifact 的全部产品**。同名只用于发现候选。启用复用必须有针对具体构建、经过审核的证据。
+
+| 阶段 | 前置条件 | 交付与验收 |
+| --- | --- | --- |
+| G1 · 发现候选 | E4 | **G1.1** 从 Zstd 开始，随 RGV 提供带验证依据的构建清单。**G1.2** 根据当前环境和平台，将 `pixi.lock` 与已安装文件、归属、摘要、链接及依赖逐一核对。**G1.3** 区分已验证、仅为候选、缺少产品、配置冲突、运行时自带和资料不足。只读本地元数据，不联网、不写入、不运行钩子或加载候选代码。 |
+| G2 · 用 Rust 复用 Zstd | G1 | **G2.1** 一次检查整组请求，覆盖共享树、已有 Overrides 和产品路径偏好。**G2.2** 两个严格恢复命令共用[安装器](src/resolver/install.rs)和私有 depot。按需获取包装器源码，空缓存时也跳过已映射的 Artifact。**G2.3** 预编译和运行前重新检查。核对实际库句柄与命令，验证断网重放、项目隔离、迁移、重试和撤销。 |
+| G3 · 验证第二个库和多库组合 | 对照依赖 G1.1，接入依赖 G2 | **G3.1** 用 StringEncodings 对照 Libiconv_jll 1.18.0+0 和 conda-forge libiconv 1.18 h0cb94f2_3，审核 ABI 差异，同时核对 libiconv 和 libcharset。**G3.2** 在同一项目中交换两个库的加载顺序。来源混用或任一项失败时不发布残缺映射。未通过的构建不纳入支持范围。 |
+| G4 · 衡量真实项目收益 | G3 | 对照原生和复用两条路径，分别测全空缓存、已有 Pixi 环境但 Julia 缓存为空、双方缓存已热。公布锁定输入、实际请求、传输字节、磁盘占用和校验耗时。同一棵树只计一次，纳入没有收益的项目。 |
+| G5 · 决定扩展范围 | G4 | 按实测需求、净收益和维护成本排序。若值得扩展，用可重放的原生对照、反例和 CI 验证下一组构建。否则记录保持现有范围的理由。 |
+
+**边界。** RGV 维护清单，项目只需显式选择复用项。Conda 求解、前缀和锁由 Pixi 管理。保持两份锁、用户偏好和已有 Overrides 不变。绝对路径只存入项目本机 depot。默认使用原生 Artifact。明确请求复用后若验证失败，指出产品和原因并停止。用户本机校验候选时不得先下载原生 Artifact。原生对照下载只在资格验证测试中进行，钩子与构建脚本沿用已有授权规则。[Julia 覆盖机制](https://pkgdocs.julialang.org/v1/artifacts/#Overriding-artifact-locations) · [JLL 产品与偏好](https://docs.binarybuilder.org/stable/jll/)
 
 ## 4. 路径与锁的验收
 
