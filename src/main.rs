@@ -138,6 +138,8 @@ enum Julia {
 enum Reuse {
     /// Print the bundled qualification records as JSON without inspecting a project.
     Records,
+    /// Check the active Pixi prefix against an Artifact record without launching Julia.
+    Verify { artifact: String },
 }
 
 #[derive(Subcommand)]
@@ -300,6 +302,11 @@ impl Cli {
     }
 
     fn execute(&mut self) -> Result<ExitCode, String> {
+        if let Action::Reuse(Reuse::Verify { artifact }) = &self.action {
+            let prefix = resolver::reuse::verify(self, artifact).map_err(|e| format!("{e:#}"))?;
+            println!("Verified {artifact} in {}", prefix.display());
+            return Ok(ExitCode::SUCCESS);
+        }
         if let Action::Reuse(Reuse::Records) = &self.action {
             let records = resolver::reuse::records().map_err(|e| format!("{e:#}"))?;
             println!(
