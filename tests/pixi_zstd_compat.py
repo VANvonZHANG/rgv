@@ -181,6 +181,12 @@ def compare(root, mirror):
                                              env=env, text=True)
             print(output, end="", flush=True)
             assert "CodecZstd, zstd and zstdmt matched all 256 bytes" in output.splitlines()
+        from reuse_prefix import activation, traced
+        active = activation(workspace, "zstd", dict(env, CONDA_PREFIX=str(candidate)))
+        report = traced([shutil.which("rgv"), "--project", workspace / "app", "--depot", root / "empty",
+                         "reuse", "inspect"], root, active)
+        assert report.returncode == 0 and "native tree already available" in report.stdout, report
+        assert "Potential downloads avoided: 0 unique trees" in report.stdout
         evidence["roundtrip_bytes"] = 256
         record = qualification(workspace, root / "depots/native", candidate, evidence)
         assert before == [(snapshot(w), inventory(p)) for w, p in ((workspace, candidate), (control, negative))]

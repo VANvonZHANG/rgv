@@ -8,7 +8,7 @@ Like [Pixi's mapping sources](https://github.com/prefix-dev/pixi/blob/v0.86.0/cr
 
 ## Reproduce the comparison
 
-Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler and GNU binutils. Run these commands at the repository root.
+Use Linux x86-64 with glibc, Pixi 0.86.0, Python 3.11 or later, curl, a C compiler, strace and GNU binutils. Run these commands at the repository root.
 
 ```sh
 cargo +1.92.0 build --locked
@@ -38,3 +38,18 @@ pixi run --as-is -e zstd rgv reuse verify Zstd
 RGV checks the selected environment and linux-64 entries in a version 7 lock. It compares the [Pixi environment hash](https://github.com/prefix-dev/pixi/blob/v0.86.0/crates/pixi_core/src/environment/mod.rs#L312-L364) with the installed marker. Different environments can have identical package lists, so RGV also checks the workspace, name and prefix location. It checks the qualified Conda packages, scans every installed package for conflicting owners, follows the recorded link targets and hashes the required files. It never launches Julia or a candidate product.
 
 This checks the installed provider only. Pixi owns workspace constraint checks. Run `pixi install --locked` separately after changing the workspace or moving it. RGV rejects detached prefixes and products that need prefix rewriting. A failure leaves both locks and the environment intact. Fix the reported input and repeat the command.
+
+## Inspect a project without installing anything
+
+Run these commands in an installed copy of [the example](../examples/pixi-zstd-reuse). The ordinary restore keeps native Artifacts.
+
+```sh
+pixi run --as-is -e zstd rgv --project app reuse inspect
+pixi run --as-is -e shared rgv --project app reuse inspect
+```
+
+The first command sees only the zstd environment. The second requires a separately installed shared environment. Each report names the selected Julia Manifest, prefix, wrapper tree and evidence. Inspection reads local metadata without running Julia, hooks, build scripts or products.
+
+An exact reviewed wrapper can use the bundled product list even with an empty Julia depot. The report counts an absent native tree once. A verified tree in a depot or the RGV cache contributes zero. The byte count stays unknown without transfer evidence. These counts describe potential downloads before any project opts in.
+
+The [other example](../examples/pixi-zstd) selects zstd 1.6.0 h5c3369b_0. The same command reports a conflict there. For unreviewed wrappers, RGV can read simple product declarations from a locally verified source tree. A matching name is a hint. The report lists missing products, marks unavailable metadata as unknown and excludes lazy resources and Julia's bundled libraries from savings.

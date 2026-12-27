@@ -26,9 +26,9 @@ pub(crate) struct Target<'a> {
 }
 
 #[derive(Debug)]
-pub(super) struct Artifact {
-    pub(super) name: String,
-    pub(super) tree: ObjectId,
+pub(in crate::resolver) struct Artifact {
+    pub(in crate::resolver) name: String,
+    pub(in crate::resolver) tree: ObjectId,
     pub(super) lazy: bool,
     pub(super) downloads: Vec<Download>,
 }
@@ -214,7 +214,7 @@ fn run_selector(hook: &Path, target: Target<'_>) -> Result<Table> {
     Ok(selected)
 }
 
-pub(super) fn read(
+pub(in crate::resolver) fn read(
     root: &Path,
     target: Target<'_>,
     mut requested: BTreeSet<&str>,
