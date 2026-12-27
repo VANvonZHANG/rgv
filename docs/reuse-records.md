@@ -26,3 +26,15 @@ Both builds round-trip all 256 byte values through CodecZstd, zstd and zstdmt. O
 1. To capture a candidate, run `python3 tests/pixi_zstd_compat.py --emit candidate.json` with a new output path. Compare it with the bundled record. Review the wrapper declarations, target, consumers, package sources, ownership, links, digests and workload results. Check the negative control independently.
 2. If any input changes, repeat qualification. After review, include the data file and its `sha256sum` in [APPROVED](../src/resolver/reuse.rs). The digest detects edits to reviewed bytes. Code review establishes trust. Keep discovery hints outside this list.
 3. To withdraw support, remove the entry from APPROVED, keep the rejection test and update the expected catalog in the CLI test. Rebuild and check the printed list. Older binaries retain their bundled records.
+
+## Verify an installed Pixi build
+
+Inside an attached Pixi 0.86.0 workspace, run the following command for an installed environment.
+
+```sh
+pixi run --as-is -e zstd rgv reuse verify Zstd
+```
+
+RGV checks the selected environment and linux-64 entries in a version 7 lock. It compares the [Pixi environment hash](https://github.com/prefix-dev/pixi/blob/v0.86.0/crates/pixi_core/src/environment/mod.rs#L312-L364) with the installed marker. Different environments can have identical package lists, so RGV also checks the workspace, name and prefix location. It checks the qualified Conda packages, scans every installed package for conflicting owners, follows the recorded link targets and hashes the required files. It never launches Julia or a candidate product.
+
+This checks the installed provider only. Pixi owns workspace constraint checks. Run `pixi install --locked` separately after changing the workspace or moving it. RGV rejects detached prefixes and products that need prefix rewriting. A failure leaves both locks and the environment intact. Fix the reported input and repeat the command.

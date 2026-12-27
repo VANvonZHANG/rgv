@@ -1,3 +1,7 @@
+mod pixi;
+mod prefix;
+pub(crate) use pixi::verify;
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -173,6 +173,7 @@ jobs:
           export PATH="$PWD/target/debug:$PATH"
           export PIXI_CACHE_DIR="$RUNNER_TEMP/pixi-cache"
           python3 tests/pixi_zstd_compat.py
+          python3 tests/reuse_prefix.py
           python3 tests/pixi_zstd_reuse.py
 
   zstd-reference:
