@@ -42,7 +42,7 @@ fn restore_zstd_project() -> Result<()> {
         &server.url,
         false,
         target,
-        &[],
+        Default::default(),
     )?;
     let artifact = fs::read_to_string(format!("zstd-smoke/{}-linux-gnu.sha256", target.arch))?;
     let mut expected: Vec<_> = include_str!("../../../../zstd-smoke/objects.sha256")
@@ -92,7 +92,15 @@ fn restore_zstd_project() -> Result<()> {
             .status()
     };
     assert!(chmod("a-w")?.success());
-    let reused = restore(&second, &depots, &unused, &server.url, false, target, &[]);
+    let reused = restore(
+        &second,
+        &depots,
+        &unused,
+        &server.url,
+        false,
+        target,
+        Default::default(),
+    );
     assert!(chmod("u+w")?.success());
     assert_eq!(reused?, installed);
     assert!(!fresh.exists() && !unused.exists());
@@ -105,7 +113,7 @@ fn restore_zstd_project() -> Result<()> {
         &server.url,
         true,
         target,
-        &[],
+        Default::default(),
     )?;
     assert_eq!(offline.roots.len(), 3);
     assert_eq!(server.requests().len(), expected.len());

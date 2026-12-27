@@ -143,7 +143,7 @@ fn install(root: &Path, server: &Server, offline: bool) -> anyhow::Result<PathBu
         &server.url,
         offline,
         TARGET,
-        &[],
+        Default::default(),
     )?;
     Ok(paths.roots[&ID].clone())
 }
@@ -163,7 +163,7 @@ fn concurrent_installs_fetch_once_and_preserve_the_only_directory() {
             &server.url,
             false,
             TARGET,
-            &[],
+            Default::default(),
         )
         .unwrap();
         let path = &paths.roots[&ID];
@@ -206,7 +206,7 @@ fn searches_all_current_slugs_before_reusing_a_legacy_slug() -> anyhow::Result<(
             &server.url,
             true,
             TARGET,
-            &[],
+            Default::default(),
         )
     };
     assert_eq!(lookup()?.roots[&ID], legacy);
@@ -258,8 +258,17 @@ fn refuses_to_mask_tampering_in_the_first_depot_or_the_verified_cache() -> anyho
     let first = install(root, &server, false)?;
     let cache = root.join("cache");
     let shared = root.join("shared");
-    let lookup =
-        |depots: &[PathBuf]| restore(&demo_lock(), depots, &cache, &server.url, true, TARGET, &[]);
+    let lookup = |depots: &[PathBuf]| {
+        restore(
+            &demo_lock(),
+            depots,
+            &cache,
+            &server.url,
+            true,
+            TARGET,
+            Default::default(),
+        )
+    };
     let second = lookup(std::slice::from_ref(&shared))?.roots[&ID].clone();
     fs::write(first.join("bin/tool"), "changed")?;
     assert!(lookup(&[root.join("depot"), shared]).is_err());

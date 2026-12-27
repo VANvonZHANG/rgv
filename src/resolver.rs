@@ -400,6 +400,12 @@ fn enabled(variable: &str) -> bool {
 ))]
 pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyhow::Result<()> {
     use precompile::{Bridge, Selection};
+    if matches!(&request, Request::Restore(r) if !r.reuse.is_empty()) {
+        ensure!(
+            env::var_os("PIXI_ENVIRONMENT_NAME").is_some_and(|v| !v.is_empty()),
+            "run --reuse inside an active Pixi environment"
+        );
+    }
     let mut runtime = runtime::Runtime::for_cli(cli, directory, None)?;
     if !matches!(&request, Request::Restore(r) if r.locked) {
         runtime.check_project(cli, directory)?;
@@ -436,14 +442,13 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
     };
     let locked = restore.is_some_and(|r| r.locked);
     let warm = warm.filter(|w| w.precompile);
-    let version = &runtime.version;
     let current = if restore.is_some() {
-        let state = environment::locked::read_state(directory, version, None)?;
+        let state = environment::locked::read_state(directory, &runtime.version, None)?;
         if locked || matches!(state, environment::locked::RestoreState::Current(_)) {
             Some(
                 state
                     .require_current()?
-                    .validate(version, &runtime.stdlibs)?,
+                    .validate(&runtime.version, &runtime.stdlibs)?,
             )
         } else {
             None
@@ -460,6 +465,20 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         .or_else(cache_root)
         .context("cannot locate the cache, pass --cache-dir")?;
     let (server, offline) = package_server(options.offline)?;
+    let mapping = if let Some(request) = restore.filter(|r| !r.reuse.is_empty()) {
+        let lock = current
+            .as_ref()
+            .context("reuse requires a current locked Manifest")?;
+        Some(reuse::plan::Mapping::prepare(
+            cli,
+            directory,
+            lock,
+            &mut runtime,
+            &request.reuse,
+        )?)
+    } else {
+        None
+    };
     if let Some(flags) = warm {
         Bridge {
             runtime: &runtime,
@@ -468,7 +487,9 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
         }
         .probe(directory)?;
     }
-    cli.create_depot().map_err(anyhow::Error::msg)?;
+    if mapping.is_none() {
+        cli.create_depot().map_err(anyhow::Error::msg)?;
+    }
     let tags = std::cell::LazyCell::new(|| runtime.platform_tags());
     let select = |script: &Path| runtime.select_artifacts(script, directory, offline);
     let allow_build_scripts = restore.is_some_and(|r| r.allow_build_scripts);
@@ -493,7 +514,10 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
             &server,
             offline,
             target,
-            restore.map_or(&[], |r| r.prefetch_artifact.as_slice()),
+            install::ArtifactOptions {
+                prefetch: restore.map_or(&[], |r| r.prefetch_artifact.as_slice()),
+                mapping: mapping.as_ref(),
+            },
         )?;
         if allow_build_scripts {
             install::builds::run(&runtime, lock, &installed, offline)?;
@@ -502,6 +526,7 @@ pub fn execute(cli: &crate::Cli, directory: &Path, request: Request<'_>) -> anyh
     };
     let registry = || options.open_registry(&runtime, &cache, &server, offline);
     let source = install::package_sources(&cache, &server, offline);
+    let version = &runtime.version;
     let selection = if let Some(edit) = edit {
         let before = if warm.is_some() {
             environment::locked::snapshot(directory, version)?.map(Box::new)

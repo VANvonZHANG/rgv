@@ -1,4 +1,5 @@
 use super::environment::locked::{GitSource, LockedEnvironment, Origin, Source};
+use super::reuse::plan::Mapping;
 use super::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use artifacts::Download;
@@ -41,6 +42,12 @@ pub(super) struct Installation {
     artifacts: Vec<(Uuid, String, ObjectId)>,
 }
 
+#[derive(Default)]
+pub(super) struct ArtifactOptions<'a> {
+    pub prefetch: &'a [crate::ArtifactRequest],
+    pub mapping: Option<&'a Mapping>,
+}
+
 pub(super) fn restore(
     lock: &LockedEnvironment,
     depots: &[PathBuf],
@@ -48,7 +55,7 @@ pub(super) fn restore(
     server: &Url,
     offline: bool,
     target: Target<'_>,
-    prefetch: &[crate::ArtifactRequest],
+    options: ArtifactOptions<'_>,
 ) -> Result<Installation> {
     let mut store = TreeStore {
         cache,
@@ -59,8 +66,9 @@ pub(super) fn restore(
         lock,
         depots,
         target,
-        prefetch,
+        options.prefetch,
         Access::Restore {
+            mapping: options.mapping,
             store: &mut store,
             server,
         },
@@ -104,6 +112,7 @@ enum Access<'a> {
     Restore {
         store: &'a mut TreeStore<'a>,
         server: &'a Url,
+        mapping: Option<&'a Mapping>,
     },
     Verify {
         required: &'a BTreeSet<Uuid>,
@@ -199,6 +208,19 @@ fn prepare(
         }
         let requested = requests.remove(&uuid).unwrap_or_default();
         let dynamic = root.join(".pkg/select_artifacts.jl").try_exists()?;
+        if matches!(
+            access,
+            Access::Restore {
+                mapping: Some(_),
+                ..
+            }
+        ) {
+            ensure!(
+                !dynamic && !root.join("deps/build.jl").try_exists()?,
+                "{} requires a selector or build script. Use native restore without --reuse",
+                package.name
+            );
+        }
         let selected = if let Access::Verify { env, .. } = &access
             && dynamic
         {
@@ -243,6 +265,13 @@ fn prepare(
         installed.roots.insert(uuid, root);
     }
 
+    if let Access::Restore {
+        mapping: Some(mapping),
+        ..
+    } = &access
+    {
+        mapping.publish(lock, depots, &installed.roots)?;
+    }
     if !bindings.is_empty() {
         resolve_artifacts(depots, &mut access, bindings)?;
     }
@@ -275,6 +304,18 @@ fn resolve_artifacts(
                 artifact.name, artifact.tree
             )
         })?;
+        if let Access::Restore {
+            mapping: Some(mapping),
+            ..
+        } = &access
+            && let Some(prefix) = mapping.provider(artifact.tree)
+        {
+            ensure!(
+                matches!(destination, Some(Destination::Directory(path)) if path==prefix),
+                "missing or conflicting private mapping for {}",
+                artifact.name
+            );
+        }
         let (tree, mirrors) = match destination {
             None => (artifact.tree, artifact.downloads.as_slice()),
             Some(Destination::Directory(_)) => continue,
@@ -407,7 +448,7 @@ impl Access<'_> {
                 }
             }
         }
-        let Self::Restore { store, server } = self else {
+        let Self::Restore { store, server, .. } = self else {
             anyhow::bail!("missing tree {id} in Julia depots. Run rgv sync");
         };
         let target = depots
